@@ -1,0 +1,29 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "723WRFQY27.jacksonmoody.FiveQ"
+        ],
+        "components": [
+          {
+            "/": "/profiles/*",
+            "comment": "Public 5Q profiles"
+          },
+          {
+            "/": "/profile/*",
+            "comment": "Singular profile links"
+          },
+          {
+            "/": "/reels/*",
+            "comment": "Published 5Q reels"
+          },
+          {
+            "/": "/reel/*",
+            "comment": "Singular reel links"
+          }
+        ]
+      }
+    ]
+  }
+}

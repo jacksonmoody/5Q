@@ -1,0 +1,43 @@
+### macOS ###
+# General
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Icon must end with two \r
+Icon
+# Thumbnails
+._*
+
+# iCloud generated files
+*.icloud
+
+### Xcode ###
+## User settings
+xcuserdata/
+DerivedData/
+*.xcresult
+.swiftpm/
+
+### Xcode Patch ###
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+/*.gcno
+**/xcshareddata/WorkspaceSettings.xcsettings
+
+### Backend ###
+**/node_modules/
+Backend/cdk.out/
+Backend/cdk-outputs.json
+
+### Local configuration and credentials ###
+.env
+.env.*
+!.env.example
+*.key
+*.p8
+*.pem
+!Backend/config/cloudfront-public-key.pem

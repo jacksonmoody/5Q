@@ -1,0 +1,49 @@
+{
+  "name": "fiveq-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <26"
+  },
+  "packageManager": "npm@11.6.2",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "smoke:contacts": "tsx scripts/contact-matching-smoke.ts",
+    "smoke:engagement": "tsx scripts/engagement-live-smoke.ts",
+    "smoke:live": "tsx scripts/live-contract-smoke.ts",
+    "cdk:synth": "cdk synth --strict",
+    "cdk:synth:check": "cdk synth --strict -c account=111111111111 -c region=us-east-1 -c auroraClusterArn=arn:aws:rds:us-east-1:111111111111:cluster:fiveq-production -c databaseSecretArn=arn:aws:secretsmanager:us-east-1:111111111111:secret:fiveq/production/data-api-app-ABCDEF -c cloudFrontPublicKeyPath=test/fixtures/cloudfront-public-key.pem -c webCertificateArn=arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-4000-8000-000000000000",
+    "check": "npm run typecheck && npm test && npm run cdk:synth:check"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudformation": "^3.1086.0",
+    "@aws-sdk/client-cloudfront": "^3.1086.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1086.0",
+    "@aws-sdk/client-lambda": "^3.1086.0",
+    "@aws-sdk/client-rds": "^3.1086.0",
+    "@aws-sdk/client-rds-data": "^3.1086.0",
+    "@aws-sdk/client-s3": "^3.1086.0",
+    "@aws-sdk/client-sns": "^3.1086.0",
+    "@aws-sdk/client-ssm": "^3.1086.0",
+    "@aws-sdk/cloudfront-signer": "^3.1082.0",
+    "@aws-sdk/rds-signer": "^3.1086.0",
+    "@aws-sdk/s3-request-presigner": "^3.1086.0",
+    "aws-cdk-lib": "^2.261.0",
+    "constructs": "^10.6.0",
+    "unicode-case-folding": "^1.1.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.162",
+    "@types/node": "^24.13.3",
+    "@types/pg": "^8.20.0",
+    "aws-cdk": "2.1130.0",
+    "cdk-nag": "^3.0.1",
+    "esbuild": "^0.28.1",
+    "pg": "^8.22.0",
+    "tsx": "^4.23.1",
+    "typescript": "7.0.2"
+  }
+}

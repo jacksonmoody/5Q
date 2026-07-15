@@ -1,0 +1,416 @@
+import CryptoKit
+import FiveQDomain
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+public enum ProfileImageUploadError: Error, Equatable, Sendable {
+    case emptyImage
+    case imageTooLarge
+    case invalidInstruction
+    case uploadRejected(Int)
+}
+
+public actor RESTRepository: FiveQRepository {
+    private let api: any APIClient
+    private let uploadSession: URLSession
+
+    public init(api: any APIClient, uploadSession: URLSession = .shared) {
+        self.api = api
+        self.uploadSession = uploadSession
+    }
+
+    public func currentProfile() async throws -> Profile? {
+        do {
+            return try await api.send(APIRequest<Profile>(method: .get, path: "/me"))
+        } catch APITransportError.api(let statusCode, _) where statusCode == 404 {
+            return nil
+        }
+    }
+
+    public func uploadAvatarJPEG(_ data: Data) async throws -> URL {
+        guard !data.isEmpty else { throw ProfileImageUploadError.emptyImage }
+        guard data.count <= 1_024 * 1_024 else { throw ProfileImageUploadError.imageTooLarge }
+
+        let checksum = Data(SHA256.hash(data: data))
+        let checksumHex = checksum.map { String(format: "%02x", $0) }.joined()
+        let descriptor: AvatarUploadResponse = try await api.send(try APIRequest(
+            method: .post,
+            path: "/me/avatar-upload",
+            headers: mutationHeaders(),
+            body: AvatarUploadInput(
+                byteLength: data.count,
+                checksumSHA256: checksumHex
+            )
+        ))
+        try await uploadAvatar(
+            data,
+            checksumBase64: checksum.base64EncodedString(),
+            instruction: descriptor.upload
+        )
+        return descriptor.avatarURL
+    }
+
+    public func saveCurrentProfile(_ input: ProfileInput) async throws -> Profile {
+        try await api.send(try APIRequest(
+            method: .put,
+            path: "/me",
+            headers: mutationHeaders(),
+            body: input
+        ))
+    }
+
+    public func profile(id: UUID) async throws -> Profile {
+        try await api.send(APIRequest(method: .get, path: "/profiles/\(id.uuidString)"))
+    }
+
+    public func search(
+        query: String,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ProfileSummary> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/profiles",
+            queryItems: pageQuery(cursor: cursor, limit: limit) + [
+                URLQueryItem(name: "query", value: query),
+            ]
+        ))
+    }
+
+    public func following(
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ProfileSummary> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/profiles",
+            queryItems: pageQuery(cursor: cursor, limit: limit) + [
+                URLQueryItem(name: "following", value: "true"),
+            ]
+        ))
+    }
+
+    public func setFollowing(profileID: UUID, following: Bool) async throws -> FollowResult {
+        try await api.send(APIRequest(
+            method: following ? .put : .delete,
+            path: "/profiles/\(profileID.uuidString)/follow",
+            headers: mutationHeaders()
+        ))
+    }
+
+    public func matchContacts(nameHashes: [String]) async throws -> CursorPage<ProfileSummary> {
+        try await api.send(try APIRequest(
+            method: .post,
+            path: "/contacts/matches",
+            headers: mutationHeaders(),
+            body: ContactMatchInput(nameHashes: nameHashes)
+        ))
+    }
+
+    public func registerDevice(_ input: DeviceInstallationInput) async throws {
+        let _: EmptyResponse = try await api.send(try APIRequest(
+            method: .put,
+            path: "/device-installations",
+            headers: mutationHeaders(),
+            body: input
+        ))
+    }
+
+    public func removeDevice(deviceID: String) async throws {
+        let _: EmptyResponse = try await api.send(APIRequest(
+            method: .delete,
+            path: "/device-installations/\(deviceID)",
+            headers: mutationHeaders()
+        ))
+    }
+
+    public func send(_ input: QuestionInput, idempotencyKey: UUID) async throws -> Question {
+        try await api.send(try APIRequest(
+            method: .post,
+            path: "/questions",
+            headers: mutationHeaders(idempotencyKey),
+            body: input
+        ))
+    }
+
+    public func inbox(
+        _ box: QuestionInbox,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<Question> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/questions/inbox",
+            queryItems: pageQuery(cursor: cursor, limit: limit) + [
+                URLQueryItem(name: "box", value: box.rawValue),
+            ]
+        ))
+    }
+
+    public func decline(id: UUID) async throws -> Question {
+        try await api.send(APIRequest(
+            method: .post,
+            path: "/questions/\(id.uuidString)/decline",
+            headers: mutationHeaders()
+        ))
+    }
+
+    public func withdraw(id: UUID) async throws -> Question {
+        try await api.send(APIRequest(
+            method: .post,
+            path: "/questions/\(id.uuidString)/withdraw",
+            headers: mutationHeaders()
+        ))
+    }
+
+    public func notifications(
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<AppNotification> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/notifications",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
+        ))
+    }
+
+    public func reel(id: UUID) async throws -> Reel {
+        try await api.send(APIRequest(method: .get, path: "/reels/\(id.uuidString)"))
+    }
+
+    public func feed(cursor: String?, limit: Int) async throws -> CursorPage<Reel> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/feed",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
+        ))
+    }
+
+    public func reels(
+        profileID: UUID,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<Reel> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/profiles/\(profileID.uuidString)/reels",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
+        ))
+    }
+
+    public func playbackSession(reelID: UUID) async throws -> PlaybackSession {
+        try await api.send(try APIRequest(
+            method: .post,
+            path: "/media/playback-session",
+            headers: mutationHeaders(),
+            body: ReelIDInput(reelID: reelID)
+        ))
+    }
+
+    public func setLiked(
+        reelID: UUID,
+        liked: Bool,
+        idempotencyKey: UUID
+    ) async throws -> ReelLikeResult {
+        try await api.send(APIRequest(
+            method: liked ? .put : .delete,
+            path: "/reels/\(reelID.uuidString)/like",
+            headers: mutationHeaders(idempotencyKey)
+        ))
+    }
+
+    public func comments(
+        reelID: UUID,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ReelComment> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/reels/\(reelID.uuidString)/comments",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
+        ))
+    }
+
+    public func addComment(
+        reelID: UUID,
+        text: String,
+        idempotencyKey: UUID
+    ) async throws -> ReelComment {
+        try await api.send(try APIRequest(
+            method: .post,
+            path: "/reels/\(reelID.uuidString)/comments",
+            headers: mutationHeaders(idempotencyKey),
+            body: CommentInput(text: text)
+        ))
+    }
+
+    public func recordView(reelID: UUID) async throws -> ReelViewResult {
+        try await api.send(APIRequest(
+            method: .post,
+            path: "/reels/\(reelID.uuidString)/views"
+        ))
+    }
+
+    public func recordShare(
+        reelID: UUID,
+        idempotencyKey: UUID
+    ) async throws -> ReelShareResult {
+        try await api.send(APIRequest(
+            method: .post,
+            path: "/reels/\(reelID.uuidString)/shares",
+            headers: mutationHeaders(idempotencyKey)
+        ))
+    }
+
+    public func createAttempt(
+        chapters: [PublishChapterManifest],
+        idempotencyKey: UUID
+    ) async throws -> PublishAttempt {
+        try await api.send(try APIRequest(
+            method: .post,
+            path: "/reel-publish-attempts",
+            headers: mutationHeaders(idempotencyKey),
+            body: PublishAttemptInput(chapters: chapters)
+        ))
+    }
+
+    public func attempt(id: UUID) async throws -> PublishAttempt {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/reel-publish-attempts/\(id.uuidString)"
+        ))
+    }
+
+    public func renewAttempt(id: UUID) async throws -> PublishAttempt {
+        try await mutateAttempt(id: id, action: "renew")
+    }
+
+    public func retryAttempt(id: UUID) async throws -> PublishAttempt {
+        try await mutateAttempt(id: id, action: "retry")
+    }
+
+    public func cancelAttempt(id: UUID) async throws -> PublishAttempt {
+        try await mutateAttempt(id: id, action: "cancel")
+    }
+
+    public func createUpload(
+        attemptID: UUID,
+        byteLength: Int64,
+        checksumSHA256: String
+    ) async throws -> PublishUploadResponse {
+        try await api.send(try APIRequest(
+            method: .post,
+            path: "/reel-publish-attempts/\(attemptID.uuidString)/upload",
+            headers: mutationHeaders(),
+            body: UploadInput(
+                byteLength: byteLength,
+                checksumSHA256: checksumSHA256
+            )
+        ))
+    }
+
+    private func mutateAttempt(id: UUID, action: String) async throws -> PublishAttempt {
+        try await api.send(APIRequest(
+            method: .post,
+            path: "/reel-publish-attempts/\(id.uuidString)/\(action)",
+            headers: mutationHeaders()
+        ))
+    }
+
+    private func uploadAvatar(
+        _ data: Data,
+        checksumBase64: String,
+        instruction: UploadInstruction
+    ) async throws {
+        guard instruction.method.uppercased() == "PUT",
+              instruction.url.scheme?.lowercased() == "https",
+              instruction.expiresAt > .now,
+              header(named: "content-type", in: instruction.requiredHeaders)?.lowercased()
+                == "image/jpeg",
+              header(named: "content-length", in: instruction.requiredHeaders)
+                == String(data.count),
+              header(named: "x-amz-checksum-sha256", in: instruction.requiredHeaders)
+                == checksumBase64,
+              header(named: "x-amz-server-side-encryption", in: instruction.requiredHeaders)
+                == "AES256"
+        else {
+            throw ProfileImageUploadError.invalidInstruction
+        }
+
+        var request = URLRequest(url: instruction.url)
+        request.httpMethod = "PUT"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 30
+        for (name, value) in instruction.requiredHeaders {
+            guard !name.isEmpty,
+                  !name.contains("\r"),
+                  !name.contains("\n"),
+                  !value.contains("\r"),
+                  !value.contains("\n")
+            else {
+                throw ProfileImageUploadError.invalidInstruction
+            }
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+
+        let (_, response) = try await uploadSession.upload(for: request, from: data)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProfileImageUploadError.invalidInstruction
+        }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            throw ProfileImageUploadError.uploadRejected(http.statusCode)
+        }
+    }
+
+    private func header(named target: String, in headers: [String: String]) -> String? {
+        headers.first { $0.key.caseInsensitiveCompare(target) == .orderedSame }?.value
+    }
+
+    private func mutationHeaders(_ idempotencyKey: UUID = UUID()) -> [String: String] {
+        ["Idempotency-Key": idempotencyKey.uuidString.lowercased()]
+    }
+
+    private func pageQuery(cursor: String?, limit: Int) -> [URLQueryItem] {
+        var items = [URLQueryItem(name: "limit", value: String(limit))]
+        if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return items
+    }
+}
+
+private struct ContactMatchInput: Encodable, Sendable {
+    let nameHashes: [String]
+}
+
+private struct AvatarUploadInput: Encodable, Sendable {
+    let byteLength: Int
+    let checksumSHA256: String
+
+    enum CodingKeys: String, CodingKey {
+        case byteLength
+        case checksumSHA256 = "checksumSha256"
+    }
+}
+
+private struct ReelIDInput: Encodable, Sendable {
+    let reelID: UUID
+    enum CodingKeys: String, CodingKey { case reelID = "reelId" }
+}
+
+private struct CommentInput: Encodable, Sendable {
+    let text: String
+}
+
+private struct PublishAttemptInput: Encodable, Sendable {
+    let chapters: [PublishChapterManifest]
+}
+
+private struct UploadInput: Encodable, Sendable {
+    let byteLength: Int64
+    let checksumSHA256: String
+    enum CodingKeys: String, CodingKey {
+        case byteLength
+        case checksumSHA256 = "checksumSha256"
+    }
+}

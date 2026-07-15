@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  isTransientMediaToolFailure,
+  MediaValidationError,
+  reelCoverFrameMs,
+  verifyProgressiveMp4,
+} from "../src/media-validation.js";
+
+test("ffprobe timeouts and spawn failures remain retryable infrastructure errors", () => {
+  assert.equal(isTransientMediaToolFailure(Object.assign(new Error("timed out"), {
+    code: null,
+    killed: true,
+    signal: "SIGTERM",
+  })), true);
+  assert.equal(isTransientMediaToolFailure(Object.assign(new Error("missing binary"), {
+    code: "ENOENT",
+  })), true);
+  assert.equal(isTransientMediaToolFailure(Object.assign(new Error("invalid media"), {
+    code: 1,
+    killed: false,
+    signal: null,
+  })), false);
+});
+
+function atom(type: string, payload = Buffer.alloc(0)): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(header.length + payload.length, 0);
+  header.write(type, 4, 4, "ascii");
+  return Buffer.concat([header, payload]);
+}
+
+async function withMp4(
+  bytes: Buffer,
+  assertion: (path: string) => Promise<void>,
+): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), "fiveq-mp4-"));
+  const path = join(directory, "fixture.mp4");
+  try {
+    await writeFile(path, bytes);
+    await assertion(path);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test("progressive MP4 verification requires moov before mdat", async () => {
+  await withMp4(Buffer.concat([atom("ftyp"), atom("moov"), atom("mdat")]), async (path) => {
+    await verifyProgressiveMp4(path);
+  });
+  await withMp4(Buffer.concat([atom("ftyp"), atom("mdat"), atom("moov")]), async (path) => {
+    await assert.rejects(
+      verifyProgressiveMp4(path),
+      (error: unknown) => error instanceof MediaValidationError
+        && error.code === "mp4_not_progressive",
+    );
+  });
+});
+
+test("progressive MP4 verification rejects truncated atom tables", async () => {
+  const malformed = Buffer.alloc(8);
+  malformed.writeUInt32BE(32, 0);
+  malformed.write("moov", 4, 4, "ascii");
+  await withMp4(malformed, async (path) => {
+    await assert.rejects(
+      verifyProgressiveMp4(path),
+      (error: unknown) => error instanceof MediaValidationError
+        && error.code === "invalid_mp4_atoms",
+    );
+  });
+});
+
+test("reel cover time offsets the answer-relative frame by its title card", () => {
+  assert.equal(reelCoverFrameMs({ chapters: [{
+    position: 1,
+    questionId: "11111111-1111-4111-8111-111111111111",
+    titleCardDurationMs: 3_000,
+    answerDurationMs: 8_000,
+    transitionDurationMs: 0,
+    totalDurationMs: 11_000,
+    theme: "light",
+    transition: "cut",
+    coverFrameMs: 1_250,
+  }] }), 4_250);
+});

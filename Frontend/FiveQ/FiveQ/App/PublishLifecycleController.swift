@@ -1,0 +1,239 @@
+import FiveQDomain
+import FiveQMedia
+import Foundation
+
+/// Owns upload reconciliation for the lifetime of the app, independently of
+/// whether the creator UI is currently visible.
+@MainActor
+final class PublishLifecycleController {
+    private let dependencies: AppDependencies
+    private var lastUploadLeaseRenewalByJob: [UUID: Date] = [:]
+    private var lastOrphanedUploadRecoveryByJob: [UUID: Date] = [:]
+    private let uploadLeaseRenewalInterval: TimeInterval = 5 * 60
+    private let orphanedUploadRecoveryInterval: TimeInterval = 60
+
+    init(dependencies: AppDependencies) {
+        self.dependencies = dependencies
+    }
+
+    /// Consumes transient URLSession delegate events. This is run as a
+    /// structured task by the app root, so cancellation also removes the
+    /// underlying AsyncStream subscriber.
+    func monitorUploadEvents() async {
+        await reconcileOnce()
+        let events = await dependencies.uploads.events()
+        for await event in events {
+            guard !Task.isCancelled else { return }
+            await handle(event)
+        }
+    }
+
+    /// Polls durable local jobs and the server. Upload completion can occur
+    /// while the process is suspended, so correctness does not depend on
+    /// observing a particular in-memory event.
+    func monitorRecovery() async {
+        while !Task.isCancelled {
+            await reconcileOnce()
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func reconcileOnce() async {
+        guard let jobs = try? dependencies.persistence.publishJobs(needingRecoveryOnly: true) else {
+            return
+        }
+        let snapshots = await dependencies.uploads.reconcile()
+        let snapshotsByJob = Dictionary(
+            snapshots.map { ($0.publishJobID, $0) },
+            uniquingKeysWith: { _, newest in newest }
+        )
+
+        for job in jobs {
+            switch job.stage {
+            case .uploading:
+                if let snapshot = snapshotsByJob[job.id], snapshot.phase != .completed {
+                    await renewUploadLeaseIfNeeded(for: job)
+                    let fraction = snapshot.bytesExpected > 0
+                        ? Double(snapshot.bytesSent) / Double(snapshot.bytesExpected)
+                        : job.progressFraction
+                    update(job, stage: .uploading, fraction: fraction)
+                } else {
+                    lastUploadLeaseRenewalByJob.removeValue(forKey: job.id)
+                    await reconcileServerState(for: job)
+                    if job.stage == .uploading {
+                        await recoverOrphanedUploadIfNeeded(for: job)
+                    }
+                }
+            case .validating:
+                lastUploadLeaseRenewalByJob.removeValue(forKey: job.id)
+                await reconcileServerState(for: job)
+            case .draft, .exporting, .readyToUpload, .succeeded, .failed, .canceled:
+                break
+            }
+        }
+    }
+
+    /// A force-quit cancels iOS background URLSession tasks. On the next
+    /// manual launch, a frozen waiting attempt can safely obtain a fresh URL
+    /// for the same immutable manifest and resume from the persisted render.
+    /// If the first PUT actually succeeded, the signed write-once condition
+    /// returns 412 and the normal ambiguous-result reconciliation takes over.
+    private func recoverOrphanedUploadIfNeeded(for job: PublishJobRecord) async {
+        guard let attemptID = job.attemptID,
+              let relativePath = job.renderedRelativePath,
+              let byteLength = job.byteLength,
+              let checksum = job.checksumSHA256
+        else { return }
+        let lastRecovery = lastOrphanedUploadRecoveryByJob[job.id] ?? .distantPast
+        guard Date.now.timeIntervalSince(lastRecovery) >= orphanedUploadRecoveryInterval else {
+            return
+        }
+        lastOrphanedUploadRecoveryByJob[job.id] = .now
+
+        let fileURL = dependencies.persistence.mediaRoot
+            .appendingPathComponent(relativePath)
+            .standardizedFileURL
+        let mediaRoot = dependencies.persistence.mediaRoot.standardizedFileURL.path + "/"
+        guard fileURL.path.hasPrefix(mediaRoot),
+              FileManager.default.fileExists(atPath: fileURL.path)
+        else {
+            update(job, stage: .failed, fraction: job.progressFraction)
+            job.lastErrorCode = "missing_frozen_render"
+            try? dependencies.persistence.saveChanges()
+            return
+        }
+
+        do {
+            let response = try await dependencies.repository.createUpload(
+                attemptID: attemptID,
+                byteLength: byteLength,
+                checksumSHA256: checksum
+            )
+            guard response.upload.expiresAt > .now else { return }
+            _ = try await dependencies.uploads.enqueue(
+                fileURL: fileURL,
+                instruction: response.upload,
+                publishJobID: job.id
+            )
+        } catch {
+            // Server state and connectivity are polled durably. Keep the job
+            // recoverable and retry with a new URL after the bounded interval.
+        }
+    }
+
+    private func renewUploadLeaseIfNeeded(for job: PublishJobRecord) async {
+        guard let attemptID = job.attemptID else { return }
+        let lastRenewal = lastUploadLeaseRenewalByJob[job.id] ?? .distantPast
+        guard Date.now.timeIntervalSince(lastRenewal) >= uploadLeaseRenewalInterval else {
+            return
+        }
+        do {
+            _ = try await dependencies.repository.renewAttempt(id: attemptID)
+            lastUploadLeaseRenewalByJob[job.id] = .now
+        } catch {
+            // Network and authentication failures are reconciled by the next
+            // durable polling pass; do not cancel an active URLSession upload.
+        }
+    }
+
+    private func handle(_ event: BackgroundUploadEvent) async {
+        let jobID: UUID
+        switch event {
+        case .queued(let id, _),
+             .progress(let id, _, _),
+             .succeeded(let id, _),
+             .failed(let id, _, _):
+            jobID = id
+        }
+        guard let job = try? dependencies.persistence.publishJobs().first(where: { $0.id == jobID }) else {
+            return
+        }
+
+        switch event {
+        case .queued:
+            update(job, stage: .uploading, fraction: 0)
+        case .progress(_, let sent, let expected):
+            update(
+                job,
+                stage: .uploading,
+                fraction: expected > 0 ? Double(sent) / Double(expected) : job.progressFraction
+            )
+        case .succeeded:
+            lastOrphanedUploadRecoveryByJob.removeValue(forKey: job.id)
+            update(job, stage: .validating, fraction: 1)
+            await reconcileServerState(for: job)
+        case .failed(_, let status, let transportCode):
+            if status == 412 || (status == nil && transportCode != nil) {
+                guard job.stage != .canceled else { return }
+                // A background PUT can finish at S3 while its response is lost.
+                // Retrying the conditionally protected key then returns 412.
+                // A transport completion without an HTTP status is ambiguous
+                // for the same reason. Reconcile the durable server attempt
+                // instead of treating either result as terminal failure.
+                update(job, stage: .validating, fraction: 1)
+                await reconcileServerState(for: job)
+                return
+            }
+            update(job, stage: .failed, fraction: job.progressFraction)
+            lastOrphanedUploadRecoveryByJob.removeValue(forKey: job.id)
+            job.lastErrorCode = status.map { "http_\($0)" }
+                ?? transportCode.map { "transport_\($0)" }
+                ?? "upload_failed"
+            try? dependencies.persistence.saveChanges()
+        }
+    }
+
+    private func reconcileServerState(for job: PublishJobRecord) async {
+        guard let attemptID = job.attemptID else {
+            update(job, stage: .failed, fraction: job.progressFraction)
+            job.lastErrorCode = "missing_attempt_id"
+            try? dependencies.persistence.saveChanges()
+            return
+        }
+
+        guard let attempt = try? await dependencies.repository.attempt(id: attemptID) else {
+            // Network and authentication failures are transient. Keep the
+            // durable state so the next pass can retry reconciliation.
+            return
+        }
+
+        switch attempt.state {
+        case .waitingForUpload:
+            // The S3 event and backend transition may lag the URLSession
+            // completion. Preserve the current local phase and poll again,
+            // but never spin forever if a failed task event was lost and the
+            // server has not lazily materialized its expired state yet.
+            if attempt.leaseExpiresAt <= .now {
+                await dependencies.uploads.cancel(publishJobID: job.id)
+                update(job, stage: .failed, fraction: job.progressFraction)
+                job.lastErrorCode = PublishAttemptState.expired.rawValue
+                try? dependencies.persistence.saveChanges()
+            }
+        case .validating:
+            update(job, stage: .validating, fraction: 1)
+        case .succeeded:
+            update(job, stage: .succeeded, fraction: 1)
+            job.lastErrorCode = nil
+            try? dependencies.persistence.saveChanges()
+        case .failed, .expired:
+            update(job, stage: .failed, fraction: job.progressFraction)
+            job.lastErrorCode = attempt.errorCode ?? attempt.state.rawValue
+            try? dependencies.persistence.saveChanges()
+        case .canceled:
+            update(job, stage: .canceled, fraction: job.progressFraction)
+            job.lastErrorCode = attempt.errorCode ?? attempt.state.rawValue
+            try? dependencies.persistence.saveChanges()
+        }
+    }
+
+    private func update(_ job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
+        job.stage = stage
+        job.progressFraction = min(max(fraction, 0), 1)
+        job.updatedAt = .now
+        try? dependencies.persistence.saveChanges()
+    }
+}
