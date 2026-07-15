@@ -86,6 +86,11 @@ function reelProjection(mediaBaseUrl: string): string {
           'totalDurationMs', chapter.total_duration_ms,
           'theme', chapter.theme,
           'transition', chapter.transition,
+          'transitionAccentColor', jsonb_build_object(
+            'red', chapter.transition_accent_red,
+            'green', chapter.transition_accent_green,
+            'blue', chapter.transition_accent_blue
+          ),
           'musicTrackId', chapter.music_track_id::text,
           'coverFrameMs', chapter.cover_frame_ms
         ) ORDER BY chapter.position
@@ -268,16 +273,12 @@ export class FeedRepository {
     subject: string,
     reelId: string,
     liked: boolean,
-  ): Promise<LikeResponse & {
-    notificationCreated: boolean;
-    notificationRecipientId: string | null;
-  }> {
+  ): Promise<LikeResponse & { pushRecipientId: string | null }> {
     const viewerId = await this.viewerId(subject);
-    let notificationCreated = false;
-    let notificationRecipientId: string | null = null;
     const response = await this.database.transaction(async (transaction) => {
       const reel = await this.publishedReelForUpdate(transaction, reelId);
       let likeCount = reel.likeCount;
+      let pushRecipientId: string | null = null;
 
       if (liked) {
         const inserted = await transaction.query<Row>(`
@@ -287,6 +288,9 @@ export class FeedRepository {
           RETURNING reel_id::text AS "reelId"
         `, { reelId, viewerId });
         if (inserted.length > 0) {
+          if (reel.authorId !== viewerId) {
+            pushRecipientId = reel.authorId;
+          }
           const updated = await transaction.query<Row>(`
             UPDATE app.reels SET like_count = like_count + 1
             WHERE id = CAST(:reelId AS uuid)
@@ -297,28 +301,6 @@ export class FeedRepository {
             throw new Error("Liked reel disappeared during its transaction");
           }
           likeCount = requiredNumber(updatedRow, "likeCount");
-
-          if (reel.authorId !== viewerId) {
-            const notification = await transaction.query<Row>(`
-              INSERT INTO app.notifications (
-                id, recipient_id, actor_id, type, reel_id, deduplication_key
-              ) VALUES (
-                CAST(:id AS uuid), CAST(:recipientId AS uuid),
-                CAST(:actorId AS uuid), 'like', CAST(:reelId AS uuid),
-                :deduplicationKey
-              )
-              ON CONFLICT (deduplication_key) DO NOTHING
-              RETURNING id::text AS "id"
-            `, {
-              id: randomUUID(),
-              recipientId: reel.authorId,
-              actorId: viewerId,
-              reelId,
-              deduplicationKey: `like:${reelId}:${viewerId}`,
-            });
-            notificationCreated = notification.length > 0;
-            notificationRecipientId = notificationCreated ? reel.authorId : null;
-          }
         }
       } else {
         const deleted = await transaction.query<Row>(`
@@ -341,9 +323,12 @@ export class FeedRepository {
         }
       }
 
-      return likeResponseSchema.parse({ reelId, liked, likeCount });
+      return {
+        ...likeResponseSchema.parse({ reelId, liked, likeCount }),
+        pushRecipientId,
+      };
     });
-    return { ...response, notificationCreated, notificationRecipientId };
+    return response;
   }
 
   private async commentById(
@@ -369,14 +354,8 @@ export class FeedRepository {
     reelId: string,
     request: CreateCommentRequest,
     idempotencyKey: string,
-  ): Promise<{
-    comment: Comment;
-    notificationCreated: boolean;
-    notificationRecipientId: string | null;
-  }> {
+  ): Promise<{ comment: Comment; pushRecipientId: string | null }> {
     const authorId = await this.viewerId(subject);
-    let notificationCreated = false;
-    let notificationRecipientId: string | null = null;
     const comment = await this.database.transaction(async (transaction) => {
       await transaction.query(`
         SELECT pg_advisory_xact_lock(hashtext(:lockKey)) AS "locked"
@@ -400,7 +379,13 @@ export class FeedRepository {
           );
         }
         await this.publishedReelForUpdate(transaction, reelId);
-        return this.commentById(transaction, requiredString(existingRow, "id"));
+        return {
+          comment: await this.commentById(
+            transaction,
+            requiredString(existingRow, "id"),
+          ),
+          pushRecipientId: null,
+        };
       }
 
       const reel = await this.publishedReelForUpdate(transaction, reelId);
@@ -424,32 +409,12 @@ export class FeedRepository {
         WHERE id = CAST(:reelId AS uuid)
       `, { reelId });
 
-      if (reel.authorId !== authorId) {
-        const notification = await transaction.query<Row>(`
-          INSERT INTO app.notifications (
-            id, recipient_id, actor_id, type, reel_id,
-            deduplication_key, payload
-          ) VALUES (
-            CAST(:id AS uuid), CAST(:recipientId AS uuid),
-            CAST(:actorId AS uuid), 'comment', CAST(:reelId AS uuid),
-            :deduplicationKey, CAST(:payload AS jsonb)
-          )
-          ON CONFLICT (deduplication_key) DO NOTHING
-          RETURNING id::text AS "id"
-        `, {
-          id: randomUUID(),
-          recipientId: reel.authorId,
-          actorId: authorId,
-          reelId,
-          deduplicationKey: `comment:${commentId}`,
-          payload: JSON.stringify({ commentId }),
-        });
-        notificationCreated = notification.length > 0;
-        notificationRecipientId = notificationCreated ? reel.authorId : null;
-      }
-      return this.commentById(transaction, commentId);
+      return {
+        comment: await this.commentById(transaction, commentId),
+        pushRecipientId: reel.authorId === authorId ? null : reel.authorId,
+      };
     });
-    return { comment, notificationCreated, notificationRecipientId };
+    return comment;
   }
 
   public async comments(

@@ -49,7 +49,7 @@ final class PushRegistrationController {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             authorizationStatus = settings.authorizationStatus
             guard granted else {
-                message = "Notifications are off. In-app activity remains available."
+                message = "Notifications are off."
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()

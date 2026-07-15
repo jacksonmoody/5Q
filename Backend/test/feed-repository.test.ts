@@ -80,10 +80,9 @@ function commentJson(id: string, text: string, reel = reelId): string {
   });
 }
 
-test("like set semantics keep counters stable and never notify again after a relike", async () => {
+test("like set semantics keep counters stable across replays and relikes", async () => {
   let liked = false;
   let likeCount = 0;
-  let notificationExists = false;
   const database = new ScriptedDatabase((sql) => {
     if (sql.includes("FROM app.profiles")) return profileRow();
     if (sql.includes("FROM app.reels") && sql.includes("FOR UPDATE")) {
@@ -97,11 +96,6 @@ test("like set semantics keep counters stable and never notify again after a rel
     if (sql.includes("like_count = like_count + 1")) {
       likeCount += 1;
       return [{ likeCount }];
-    }
-    if (sql.includes("INSERT INTO app.notifications")) {
-      if (notificationExists) return [];
-      notificationExists = true;
-      return [{ id: "55555555-5555-4555-8555-555555555555" }];
     }
     if (sql.includes("DELETE FROM app.reel_likes")) {
       if (!liked) return [];
@@ -126,20 +120,24 @@ test("like set semantics keep counters stable and never notify again after a rel
     reelId,
     liked: true,
     likeCount: 1,
-    notificationCreated: true,
-    notificationRecipientId: authorId,
+    pushRecipientId: authorId,
   });
   assert.equal(replayedLike.likeCount, 1);
-  assert.equal(replayedLike.notificationCreated, false);
+  assert.equal(replayedLike.pushRecipientId, null);
   assert.equal(firstUnlike.likeCount, 0);
+  assert.equal(firstUnlike.pushRecipientId, null);
   assert.equal(replayedUnlike.likeCount, 0);
+  assert.equal(replayedUnlike.pushRecipientId, null);
   assert.equal(relike.likeCount, 1);
-  assert.equal(relike.notificationCreated, false);
+  assert.equal(relike.pushRecipientId, authorId);
   assert.equal(likeCount, 1);
+  assert.equal(
+    database.calls.some(({ sql }) => sql.includes("app.notifications")),
+    false,
+  );
 });
 
-test("self likes and self comments never create durable notifications", async () => {
-  let selfLikeNotificationAttempted = false;
+test("likes and comments never write durable Activity rows", async () => {
   const likeDatabase = new ScriptedDatabase((sql) => {
     if (sql.includes("FROM app.profiles")) return profileRow();
     if (sql.includes("FROM app.reels") && sql.includes("FOR UPDATE")) {
@@ -147,22 +145,16 @@ test("self likes and self comments never create durable notifications", async ()
     }
     if (sql.includes("INSERT INTO app.reel_likes")) return [{ reelId }];
     if (sql.includes("like_count = like_count + 1")) return [{ likeCount: 1 }];
-    if (sql.includes("INSERT INTO app.notifications")) {
-      selfLikeNotificationAttempted = true;
-      return [{ id: "55555555-5555-4555-8555-555555555555" }];
-    }
     throw new Error(`Unexpected SQL in test: ${sql}`);
   });
-  const likeResult = await new FeedRepository(likeDatabase, config).setLiked(
+  const selfLike = await new FeedRepository(likeDatabase, config).setLiked(
     "subject",
     reelId,
     true,
   );
-  assert.equal(likeResult.notificationCreated, false);
-  assert.equal(selfLikeNotificationAttempted, false);
+  assert.equal(selfLike.pushRecipientId, null);
 
   let storedCommentId = "";
-  let selfCommentNotificationAttempted = false;
   const commentDatabase = new ScriptedDatabase((sql, parameters) => {
     if (sql.includes("FROM app.profiles")) return profileRow();
     if (sql.includes("pg_advisory_xact_lock")) return [{ locked: true }];
@@ -175,16 +167,12 @@ test("self likes and self comments never create durable notifications", async ()
       return [];
     }
     if (sql.includes("comment_count = comment_count + 1")) return [];
-    if (sql.includes("INSERT INTO app.notifications")) {
-      selfCommentNotificationAttempted = true;
-      return [{ id: "55555555-5555-4555-8555-555555555555" }];
-    }
     if (sql.includes("AS \"comment\"") && sql.includes("comment.id")) {
       return [{ comment: commentJson(storedCommentId, "Self comment") }];
     }
     throw new Error(`Unexpected SQL in test: ${sql}`);
   });
-  const commentResult = await new FeedRepository(
+  const selfComment = await new FeedRepository(
     commentDatabase,
     config,
   ).createComment(
@@ -193,14 +181,17 @@ test("self likes and self comments never create durable notifications", async ()
     { text: "Self comment" },
     "self-comment-key",
   );
-  assert.equal(commentResult.notificationCreated, false);
-  assert.equal(selfCommentNotificationAttempted, false);
+  assert.equal(selfComment.pushRecipientId, null);
+  assert.equal(
+    [...likeDatabase.calls, ...commentDatabase.calls]
+      .some(({ sql }) => sql.includes("app.notifications")),
+    false,
+  );
 });
 
 test("comments replay exactly, conflict on changed content, and increment once", async () => {
   let stored: { id: string; reelId: string; text: string } | undefined;
   let commentCount = 0;
-  let notifications = 0;
   const database = new ScriptedDatabase((sql, parameters) => {
     if (sql.includes("FROM app.profiles")) return profileRow();
     if (sql.includes("pg_advisory_xact_lock")) return [{ locked: true }];
@@ -226,10 +217,6 @@ test("comments replay exactly, conflict on changed content, and increment once",
       commentCount += 1;
       return [];
     }
-    if (sql.includes("INSERT INTO app.notifications")) {
-      notifications += 1;
-      return [{ id: "55555555-5555-4555-8555-555555555555" }];
-    }
     if (sql.includes("AS \"comment\"") && sql.includes("comment.id")) {
       assert.ok(stored !== undefined);
       return [{ comment: commentJson(stored.id, stored.text) }];
@@ -252,10 +239,13 @@ test("comments replay exactly, conflict on changed content, and increment once",
   );
 
   assert.deepEqual(replay.comment, first.comment);
-  assert.equal(first.notificationCreated, true);
-  assert.equal(replay.notificationCreated, false);
+  assert.equal(first.pushRecipientId, authorId);
+  assert.equal(replay.pushRecipientId, null);
   assert.equal(commentCount, 1);
-  assert.equal(notifications, 1);
+  assert.equal(
+    database.calls.some(({ sql }) => sql.includes("app.notifications")),
+    false,
+  );
   await assert.rejects(
     repository.createComment(
       "subject",
@@ -462,6 +452,7 @@ test("reel projection derives viewerHasLiked from the authenticated viewer", asy
       totalDurationMs: 7_500,
       theme: "light",
       transition: "cut",
+      transitionAccentColor: { red: 43, green: 120, blue: 183 },
       musicTrackId: null,
       coverFrameMs: 1_000,
     }],
@@ -482,6 +473,9 @@ test("reel projection derives viewerHasLiked from the authenticated viewer", asy
     if (sql.includes("AS \"reel\"")) {
       assert.equal(parameters["viewerId"], viewerId);
       assert.match(sql, /FROM app\.reel_likes viewer_like/u);
+      assert.match(sql, /chapter\.transition_accent_red/u);
+      assert.match(sql, /chapter\.transition_accent_green/u);
+      assert.match(sql, /chapter\.transition_accent_blue/u);
       return [{ reel: JSON.stringify(projectedReel) }];
     }
     throw new Error(`Unexpected SQL in test: ${sql}`);

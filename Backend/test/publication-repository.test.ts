@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { ChapterManifest } from "../src/contracts.js";
 import { PublicationRepository } from "../src/db/publication-repository.js";
+import { deterministicReelId } from "../src/ids.js";
 import type {
   Database,
   DatabaseTransaction,
@@ -43,7 +45,7 @@ const attemptId = "22222222-2222-4222-8222-222222222222";
 const questionId = "33333333-3333-4333-8333-333333333333";
 const eventId = "44444444-4444-4444-8444-444444444444";
 const future = "2099-01-01T00:00:00.000Z";
-const chapter = {
+const chapter: ChapterManifest = {
   position: 1,
   questionId,
   titleCardDurationMs: 2_500,
@@ -52,6 +54,7 @@ const chapter = {
   totalDurationMs: 7_500,
   theme: "light",
   transition: "cut",
+  transitionAccentColor: { red: 43, green: 120, blue: 183 },
   coverFrameMs: 1_000,
 };
 const waitingAttempt = {
@@ -267,4 +270,78 @@ test("renewing a frozen upload uses the upload lease and never shortens it", asy
   const leaseWrites = database.calls.filter(({ sql }) => sql.includes("GREATEST("));
   assert.equal(leaseWrites.length, 2);
   assert.ok(leaseWrites.every(({ parameters }) => parameters["leaseSeconds"] === 7_200));
+});
+
+test("publication returns asker push recipients without writing Activity rows", async () => {
+  const askerId = "55555555-5555-4555-8555-555555555555";
+  const claimToken = "66666666-6666-4666-8666-666666666666";
+  const database = new ScriptedDatabase((sql) => {
+    if (sql.includes("app.notifications")) {
+      throw new Error("publication must not write durable Activity rows");
+    }
+    if (sql.includes("FROM app.media_event_dedup") && sql.includes("claim_token")) {
+      return [{ id: eventId }];
+    }
+    if (sql.includes("FROM app.publish_attempts") && sql.includes("FOR UPDATE")) {
+      return [{ state: "validating", leaseExpiresAt: future, reelId: null }];
+    }
+    if (sql.includes("FROM app.questions q") && sql.includes("asker.handle")) {
+      return [{
+        id: questionId,
+        text: "Question?",
+        askerId,
+        askerHandle: "asker",
+        askerDisplayName: "Asker",
+        askerAvatarUrl: null,
+        state: "pending",
+        reservedByAttemptId: attemptId,
+      }];
+    }
+    if (sql.includes("state = 'answered'") && sql.includes("RETURNING id::text")) {
+      return [{ id: questionId }];
+    }
+    return [];
+  });
+  const repository = new PublicationRepository(database, config);
+
+  const published = await repository.publishValidatedMedia(eventId, {
+    eventId,
+    claimToken,
+    id: attemptId,
+    creatorId,
+    manifest: { chapters: [chapter] },
+    expectedByteLength: 123,
+    checksumSha256: "a".repeat(64),
+    incomingKey: `incoming/${attemptId}/upload.mp4`,
+    leaseExpiresAt: future,
+  }, {
+    objectVersion: "incoming-version",
+    publishedObjectVersion: "published-version",
+    publishedKey: `published/${attemptId}/media.mp4`,
+    byteLength: 123,
+    checksumSha256: "a".repeat(64),
+    width: 1_080,
+    height: 1_920,
+    durationMs: 7_500,
+    coverFrameMs: 1_000,
+  });
+
+  assert.deepEqual(published, {
+    reelId: deterministicReelId(attemptId),
+    pushRecipientIds: [askerId],
+  });
+  assert.equal(
+    database.calls.some(({ sql }) => sql.includes("app.notifications")),
+    false,
+  );
+  const chapterInsert = database.calls.find(({ sql }) =>
+    sql.includes("INSERT INTO app.reel_chapters")
+  );
+  assert.ok(chapterInsert);
+  assert.match(chapterInsert.sql, /transition_accent_red/u);
+  assert.match(chapterInsert.sql, /transition_accent_green/u);
+  assert.match(chapterInsert.sql, /transition_accent_blue/u);
+  assert.equal(chapterInsert.parameters["transitionAccentRed"], 43);
+  assert.equal(chapterInsert.parameters["transitionAccentGreen"], 120);
+  assert.equal(chapterInsert.parameters["transitionAccentBlue"], 183);
 });

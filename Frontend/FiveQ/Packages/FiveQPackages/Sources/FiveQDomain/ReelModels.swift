@@ -94,6 +94,7 @@ public struct ReelChapter: Codable, Hashable, Identifiable, Sendable {
     public let totalDurationMilliseconds: Int
     public let theme: TitleCardTheme
     public let transition: ChapterTransition
+    public let transitionAccentColor: TransitionAccentColor
     public let musicTrackID: UUID?
     public let coverFrameMilliseconds: Int?
 
@@ -110,6 +111,7 @@ public struct ReelChapter: Codable, Hashable, Identifiable, Sendable {
         totalDurationMilliseconds: Int,
         theme: TitleCardTheme,
         transition: ChapterTransition,
+        transitionAccentColor: TransitionAccentColor,
         musicTrackID: UUID? = nil,
         coverFrameMilliseconds: Int? = nil
     ) {
@@ -125,12 +127,13 @@ public struct ReelChapter: Codable, Hashable, Identifiable, Sendable {
         self.totalDurationMilliseconds = totalDurationMilliseconds
         self.theme = theme
         self.transition = transition
+        self.transitionAccentColor = transitionAccentColor
         self.musicTrackID = musicTrackID
         self.coverFrameMilliseconds = coverFrameMilliseconds
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, position, questionText, asker, theme, transition
+        case id, position, questionText, asker, theme, transition, transitionAccentColor
         case questionID = "questionId"
         case timelineStartMilliseconds = "timelineStartMs"
         case titleDurationMilliseconds = "titleDurationMs"

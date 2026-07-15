@@ -252,6 +252,8 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
     AuthorizationType: "JWT",
   });
   for (const routeKey of [
+    "GET /v1/questions/answerable",
+    "POST /v1/questions/{id}/decline",
     "PUT /v1/reels/{id}/like",
     "DELETE /v1/reels/{id}/like",
     "GET /v1/reels/{id}/comments",
@@ -286,6 +288,13 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
       Properties?: { RouteKey?: string };
     }>;
   };
+  const routeKeys = Object.values(synthesized.Resources)
+    .filter((resource) => resource.Type === "AWS::ApiGatewayV2::Route")
+    .map((resource) => resource.Properties?.RouteKey);
+  assert.ok(routeKeys.includes("GET /v1/questions/answerable"));
+  assert.equal(routeKeys.includes("GET /v1/questions/inbox"), false);
+  assert.equal(routeKeys.includes("POST /v1/questions/{id}/withdraw"), false);
+  assert.equal(routeKeys.includes("GET /v1/notifications"), false);
   const contactRouteId = Object.entries(synthesized.Resources).find(
     ([, resource]) =>
       resource.Type === "AWS::ApiGatewayV2::Route"

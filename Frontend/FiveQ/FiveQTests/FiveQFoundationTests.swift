@@ -11,7 +11,197 @@ import UIKit
 @MainActor
 @Test("The app shell exposes the four focused tabs")
 func appShellDefinesFourTabs() {
-    #expect(AppTab.allCases == [.home, .ask, .inbox, .me])
+    #expect(AppTab.allCases == [.home, .ask, .answer, .me])
+}
+
+@MainActor
+@Test("Question links open Answer")
+func questionLinksOpenAnswer() throws {
+    let questionID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    let resolution = try #require(DeepLinkResolution(
+        url: URL(string: "fiveq://questions/\(questionID)")!
+    ))
+
+    #expect(resolution.tab == .answer)
+    #expect(resolution.route == .question(questionID))
+}
+
+@MainActor
+@Test("Answer selection toggles questions and enforces the five-question limit")
+func answerSelectionEnforcesFiveQuestionLimit() throws {
+    let dependencies = try AppDependencies.mock()
+    let model = CreatorModel(draftID: nil, dependencies: dependencies)
+    let asker = ProfileSummary(
+        id: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
+        handle: "asker",
+        displayName: "Asker"
+    )
+    let recipient = ProfileSummary(
+        id: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
+        handle: "recipient",
+        displayName: "Recipient"
+    )
+    let questions = (0 ..< 6).map { index in
+        Question(
+            id: UUID(),
+            asker: asker,
+            recipient: recipient,
+            text: "Question \(index + 1)?",
+            state: .pending,
+            createdAt: .now,
+            updatedAt: .now
+        )
+    }
+
+    questions.forEach(model.toggle)
+
+    #expect(model.selectedQuestionIDs.count == FiveQLimits.maximumQuestionsPerReel)
+    #expect(!model.selectedQuestionIDs.contains(questions[5].id))
+    #expect(model.message == CreatorModel.selectionLimitMessage)
+
+    model.toggle(questions[0])
+    #expect(model.selectedQuestionIDs.count == 4)
+    #expect(model.message == nil)
+
+    model.availableQuestions = questions
+    #expect(model.createChapters())
+    #expect(model.recipe.chapters.map(\.questionID) == questions[1 ... 4].map(\.id))
+}
+
+@MainActor
+@Test("Recording advances through missing clips in chapter order")
+func recordingAdvancesThroughMissingClips() throws {
+    let dependencies = try AppDependencies.mock()
+    let model = CreatorModel(draftID: nil, dependencies: dependencies)
+    let chapters = [
+        creatorTestChapter(index: 1, hasClip: false),
+        creatorTestChapter(index: 2, hasClip: true),
+        creatorTestChapter(index: 3, hasClip: false),
+        creatorTestChapter(index: 4, hasClip: true),
+    ]
+    model.recipe = EditRecipe(
+        id: creatorTestUUID(500),
+        chapters: chapters
+    )
+
+    #expect(model.firstChapterNeedingRecordingID == chapters[0].id)
+    #expect(model.nextChapterNeedingRecordingID(after: chapters[0].id) == chapters[2].id)
+    #expect(model.nextChapterNeedingRecordingID(after: chapters[1].id) == chapters[2].id)
+    #expect(model.nextChapterNeedingRecordingID(after: chapters[2].id) == nil)
+    #expect(model.nextChapterNeedingRecordingID(after: creatorTestUUID(999)) == nil)
+
+    #expect(model.updateChapter(id: chapters[0].id) {
+        $0.clip = creatorTestClip(index: 1)
+    })
+    #expect(model.firstChapterNeedingRecordingID == chapters[2].id)
+
+    #expect(model.updateChapter(id: chapters[2].id) {
+        $0.clip = creatorTestClip(index: 3)
+    })
+    #expect(model.firstChapterNeedingRecordingID == nil)
+}
+
+@MainActor
+@Test("Reordering chapters preserves question clip pairs and persists the recipe")
+func reorderingChaptersPreservesQuestionClipPairs() throws {
+    let dependencies = try AppDependencies.mock()
+    let model = CreatorModel(draftID: nil, dependencies: dependencies)
+    let recipeID = creatorTestUUID(600)
+    let chapters = (1 ... 3).map {
+        creatorTestChapter(index: $0, hasClip: true)
+    }
+    model.recipe = EditRecipe(id: recipeID, chapters: chapters)
+    let clipPathByQuestionID = Dictionary(uniqueKeysWithValues: chapters.map {
+        ($0.questionID, $0.clip!.source.relativePath)
+    })
+
+    model.move(from: IndexSet(integer: 0), to: 3)
+
+    let expectedOrder = [chapters[1], chapters[2], chapters[0]]
+    #expect(model.recipe.chapters.map(\.id) == expectedOrder.map(\.id))
+    #expect(model.recipe.chapters.map(\.questionID) == expectedOrder.map(\.questionID))
+    for chapter in model.recipe.chapters {
+        #expect(chapter.clip?.source.relativePath == clipPathByQuestionID[chapter.questionID])
+    }
+
+    let storedRecipe = try dependencies.persistence.recipe(id: recipeID)
+    let persisted = try #require(storedRecipe)
+    #expect(persisted.id == model.recipe.id)
+    #expect(persisted.version == model.recipe.version)
+    #expect(persisted.chapters == model.recipe.chapters)
+    #expect(persisted.chapters.map(\.id) == expectedOrder.map(\.id))
+    for chapter in persisted.chapters {
+        #expect(chapter.clip?.source.relativePath == clipPathByQuestionID[chapter.questionID])
+    }
+}
+
+@MainActor
+@Test("Updating a chapter persists its custom transition accent without changing neighbors")
+func updatingChapterPersistsOnlyItsTransitionAccent() throws {
+    let dependencies = try AppDependencies.mock()
+    let model = CreatorModel(draftID: nil, dependencies: dependencies)
+    let recipeID = creatorTestUUID(700)
+    let chapters = (1 ... 3).map {
+        creatorTestChapter(index: $0, hasClip: true)
+    }
+    let targetChapterID = chapters[1].id
+    let customAccent = TransitionAccentColor(red: 196, green: 52, blue: 121)
+    model.recipe = EditRecipe(id: recipeID, chapters: chapters)
+
+    #expect(model.updateChapter(id: targetChapterID) {
+        $0.transitionAccentColor = customAccent
+    })
+
+    #expect(model.recipe.chapters.map(\.transitionAccentColor) == [
+        .fiveQBlue,
+        customAccent,
+        .fiveQBlue,
+    ])
+
+    let persistedRecipe = try dependencies.persistence.recipe(id: recipeID)
+    let storedRecipe = try #require(persistedRecipe)
+    #expect(storedRecipe.chapters.map(\.id) == chapters.map(\.id))
+    #expect(storedRecipe.chapters.map(\.transitionAccentColor) == [
+        .fiveQBlue,
+        customAccent,
+        .fiveQBlue,
+    ])
+}
+
+@MainActor
+@Test("Question links preselect an answerable question and explain unavailable links")
+func questionLinksPreselectAnswerableQuestion() async throws {
+    let dependencies = try AppDependencies.mock()
+    let answerableID = UUID(uuidString: "6AD606D3-F175-4CE1-84DC-C3AD8F0348C1")!
+    let answerableModel = CreatorModel(
+        draftID: nil,
+        highlightedQuestionID: answerableID,
+        dependencies: dependencies
+    )
+
+    await answerableModel.load()
+
+    #expect(answerableModel.selectedQuestionIDs == Set([answerableID]))
+    #expect(answerableModel.message == nil)
+
+    let selectedQuestion = try #require(
+        answerableModel.availableQuestions.first { $0.id == answerableID }
+    )
+    answerableModel.toggle(selectedQuestion)
+    await answerableModel.refresh()
+    #expect(answerableModel.selectedQuestionIDs.isEmpty)
+    await answerableModel.load()
+    #expect(answerableModel.selectedQuestionIDs.isEmpty)
+
+    let unavailableModel = CreatorModel(
+        draftID: nil,
+        highlightedQuestionID: UUID(),
+        dependencies: dependencies
+    )
+    await unavailableModel.load()
+
+    #expect(unavailableModel.selectedQuestionIDs.isEmpty)
+    #expect(unavailableModel.message == CreatorModel.unavailableQuestionMessage)
 }
 
 @MainActor
@@ -195,6 +385,24 @@ func peopleDiscoveryGatesOnboardingContinuation() {
 }
 
 @MainActor
+@Test("Trying people discovery persists that the Ask card should stay hidden")
+func peopleDiscoveryAttemptPersists() throws {
+    let suiteName = "FiveQTests.PeopleDiscovery.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let repository = InMemoryFiveQRepository()
+
+    let initial = PeopleSuggestionsModel(repository: repository, defaults: defaults)
+    #expect(!initial.hasAttemptedDiscovery)
+
+    initial.recordDiscoveryAttempt()
+
+    #expect(initial.hasAttemptedDiscovery)
+    let restored = PeopleSuggestionsModel(repository: repository, defaults: defaults)
+    #expect(restored.hasAttemptedDiscovery)
+}
+
+@MainActor
 @Test("Playback sound starts muted and remembers the user's choice")
 func playbackSoundPreferencePersists() {
     let suiteName = "FiveQTests.PlaybackSound.\(UUID().uuidString)"
@@ -263,6 +471,38 @@ private func engagementTestReel() -> Reel {
         shareCount: 1,
         viewerHasLiked: false,
         publishedAt: .now
+    )
+}
+
+private func creatorTestUUID(_ value: Int) -> UUID {
+    UUID(
+        uuidString: "00000000-0000-4000-8000-\(String(format: "%012d", value))"
+    )!
+}
+
+private func creatorTestClip(index: Int) -> ClipEdit {
+    ClipEdit(
+        source: LocalMediaReference(
+            relativePath: "clips/chapter-\(index).mov",
+            originalFilename: "chapter-\(index).mov"
+        ),
+        trimEndMilliseconds: index * 1_000,
+        sourceDurationMilliseconds: index * 1_000,
+        filter: index.isMultiple(of: 2) ? .warm : .cool
+    )
+}
+
+private func creatorTestChapter(index: Int, hasClip: Bool) -> EditChapter {
+    EditChapter(
+        id: creatorTestUUID(index),
+        questionID: creatorTestUUID(100 + index),
+        questionText: "Question \(index)?",
+        asker: ProfileSummary(
+            id: creatorTestUUID(200 + index),
+            handle: "asker_\(index)",
+            displayName: "Asker \(index)"
+        ),
+        clip: hasClip ? creatorTestClip(index: index) : nil
     )
 }
 

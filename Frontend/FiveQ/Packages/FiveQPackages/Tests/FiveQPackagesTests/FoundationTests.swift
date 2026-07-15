@@ -143,6 +143,30 @@ import FoundationNetworking
     #expect(await client.recordedRequests() == [request.key])
 }
 
+@Test func answerableQuestionsUseTheFocusedCollectionRoute() async throws {
+    let request = APIRequest<CursorPage<Question>>(
+        method: .get,
+        path: "/questions/answerable"
+    )
+    let fixture = try MockAPIFixture(
+        for: request,
+        response: CursorPage<Question>(items: [], nextCursor: nil)
+    )
+    let client = MockAPIClient(fixtures: [fixture])
+    let repository = RESTRepository(api: client)
+
+    _ = try await repository.answerableQuestions(cursor: "next-page", limit: 25)
+
+    let requests = await client.recordedRequestDetails()
+    let recorded = try #require(requests.first)
+    #expect(recorded.key == request.key)
+    #expect(recorded.queryItems == [
+        RecordedQueryItem(name: "limit", value: "25"),
+        RecordedQueryItem(name: "cursor", value: "next-page"),
+    ])
+    #expect(!recorded.queryItems.contains { $0.name == "box" })
+}
+
 @Test func engagementRepositoryUsesVersionedMutationContracts() async throws {
     let reelID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
     let author = ProfileSummary(
@@ -405,6 +429,49 @@ import FoundationNetworking
     #expect(FiveQSpacing.medium == 16)
 }
 
+@Test func transitionAccentColorRoundTripsWithTheColorDipWireValue() throws {
+    let custom = TransitionAccentColor(red: 17, green: 83, blue: 241)
+
+    let encoded = try JSONEncoder().encode(custom)
+    let decoded = try JSONDecoder().decode(TransitionAccentColor.self, from: encoded)
+
+    #expect(decoded == custom)
+    #expect(ChapterTransition.colorDip.rawValue == "colorDip")
+    #expect(try JSONDecoder().decode(
+        ChapterTransition.self,
+        from: Data(#""colorDip""#.utf8)
+    ) == .colorDip)
+}
+
+@Test func reelChaptersPreservePublishedTransitionAccentColors() throws {
+    let accent = TransitionAccentColor(red: 221, green: 72, blue: 146)
+    let chapter = ReelChapter(
+        id: UUID(),
+        position: 1,
+        questionID: UUID(),
+        questionText: "What should the transition feel like?",
+        asker: ProfileSummary(id: UUID(), handle: "asker", displayName: "Asker"),
+        timelineStartMilliseconds: 0,
+        titleDurationMilliseconds: 3_000,
+        answerDurationMilliseconds: 10_000,
+        transitionDurationMilliseconds: 300,
+        totalDurationMilliseconds: 13_300,
+        theme: .dark,
+        transition: .colorDip,
+        transitionAccentColor: accent
+    )
+
+    let encoded = try FiveQJSON.encoder().encode(chapter)
+    let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    let encodedAccent = try #require(object["transitionAccentColor"] as? [String: Any])
+    let decoded = try FiveQJSON.decoder().decode(ReelChapter.self, from: encoded)
+
+    #expect(encodedAccent["red"] as? Int == 221)
+    #expect(encodedAccent["green"] as? Int == 72)
+    #expect(encodedAccent["blue"] as? Int == 146)
+    #expect(decoded.transitionAccentColor == accent)
+}
+
 @Test func contactNameNormalizationMatchesBackendFixtures() {
     let fixtures: [(String, String)] = [
         ("José García", "9296e1d84b951e31a83a4b212c607e4502e4d378efc85850477e31a0ae01a75f"),
@@ -464,6 +531,35 @@ import FoundationNetworking
         PublishChapterManifest(position: $0.offset + 1, chapter: $0.element)
     }
     #expect(manifests.map(\.position) == [1, 2])
+}
+
+@Test func publishManifestUsesTheColorDipWireContract() throws {
+    let customAccent = TransitionAccentColor(red: 204, green: 51, blue: 153)
+    let chapter = EditChapter(
+        questionID: UUID(),
+        questionText: "Which color fits this answer?",
+        asker: ProfileSummary(id: UUID(), handle: "asker", displayName: "Asker"),
+        clip: ClipEdit(
+            source: LocalMediaReference(relativePath: "imports/color-dip.mov"),
+            trimEndMilliseconds: 1_000
+        ),
+        transition: .colorDip,
+        transitionAccentColor: customAccent
+    )
+    let manifest = PublishChapterManifest(position: 1, chapter: chapter)
+
+    let data = try FiveQJSON.encoder().encode(manifest)
+    let object = try #require(
+        JSONSerialization.jsonObject(with: data) as? [String: Any]
+    )
+    let encodedAccent = try #require(
+        object["transitionAccentColor"] as? [String: Any]
+    )
+
+    #expect(object["transition"] as? String == "colorDip")
+    #expect(encodedAccent["red"] as? Int == Int(customAccent.red))
+    #expect(encodedAccent["green"] as? Int == Int(customAccent.green))
+    #expect(encodedAccent["blue"] as? Int == Int(customAccent.blue))
 }
 
 @Test func shortenedClipCanReextendTowardItsSourceDuration() {

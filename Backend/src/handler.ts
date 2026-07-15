@@ -15,7 +15,6 @@ import {
   errorResponse,
   healthResponseSchema,
   idempotencyKeySchema,
-  inboxQuerySchema,
   jsonResponse,
   pageQuerySchema,
   playbackSessionRequestSchema,
@@ -71,10 +70,8 @@ const knownRoutes = new Set([
   "PUT /v1/device-installations",
   "DELETE /v1/device-installations/{deviceId}",
   "POST /v1/questions",
-  "GET /v1/questions/inbox",
+  "GET /v1/questions/answerable",
   "POST /v1/questions/{id}/decline",
-  "POST /v1/questions/{id}/withdraw",
-  "GET /v1/notifications",
   "POST /v1/reel-publish-attempts",
   "GET /v1/reel-publish-attempts/{id}",
   "POST /v1/reel-publish-attempts/{id}/renew",
@@ -131,8 +128,8 @@ async function publishPushBestEffort(
     const endpoints = await dependencies.repository.pushEndpointsForProfiles(profileIds);
     await dependencies.pushNotifier.publish(endpoints, eventType, deepLink);
   } catch {
-    // Durable in-app notifications are already committed. Push is an optional
-    // wake-up and must never roll back or fail the originating API mutation.
+    // Push is an optional wake-up and must never roll back or fail the
+    // originating API mutation.
   }
 }
 
@@ -328,12 +325,12 @@ async function dispatch(
       profileId,
       following,
     );
-    if (result.notificationCreated) {
+    if (result.pushActorId !== null) {
       await publishPushBestEffort(
         dependencies,
-        [profileId],
+        [result.profileId],
         "follow",
-        "fiveq://notifications",
+        `fiveq://profiles/${result.pushActorId}`,
       );
     }
     return {
@@ -400,7 +397,7 @@ async function dispatch(
       createQuestionRequestSchema.parse(body(event)),
       idempotencyKey(event),
     );
-    if (result.notificationCreated) {
+    if (result.pushRequired) {
       await publishPushBestEffort(
         dependencies,
         [result.question.recipient.id],
@@ -413,48 +410,23 @@ async function dispatch(
       value: result.question,
     };
   }
-  if (route === "GET /v1/questions/inbox") {
-    const query = inboxQuerySchema.parse(event.queryStringParameters ?? {});
+  if (route === "GET /v1/questions/answerable") {
+    const query = pageQuerySchema.parse(event.queryStringParameters ?? {});
     return {
       statusCode: 200,
-      value: await dependencies.repository.questionInbox(
+      value: await dependencies.repository.answerableQuestions(
         authenticatedSubject,
-        query.box,
         query.cursor,
         query.limit,
       ),
     };
   }
-  if (route === "POST /v1/questions/{id}/decline" || route === "POST /v1/questions/{id}/withdraw") {
-    const transition = route.endsWith("/decline") ? "declined" : "withdrawn";
-    const result = await dependencies.repository.transitionQuestion(
-      authenticatedSubject,
-      pathId(event, "id"),
-      transition,
-    );
-    if (result.notificationCreated) {
-      await publishPushBestEffort(
-        dependencies,
-        [transition === "declined"
-          ? result.question.asker.id
-          : result.question.recipient.id],
-        transition === "declined" ? "questionDeclined" : "questionWithdrawn",
-        `fiveq://questions/${result.question.id}`,
-      );
-    }
+  if (route === "POST /v1/questions/{id}/decline") {
     return {
       statusCode: 200,
-      value: result.question,
-    };
-  }
-  if (route === "GET /v1/notifications") {
-    const query = pageQuerySchema.parse(event.queryStringParameters ?? {});
-    return {
-      statusCode: 200,
-      value: await dependencies.repository.notifications(
+      value: await dependencies.repository.declineQuestion(
         authenticatedSubject,
-        query.cursor,
-        query.limit,
+        pathId(event, "id"),
       ),
     };
   }
@@ -520,10 +492,10 @@ async function dispatch(
       reelId,
       route.startsWith("PUT"),
     );
-    if (result.notificationCreated && result.notificationRecipientId !== null) {
+    if (result.pushRecipientId !== null) {
       await publishPushBestEffort(
         dependencies,
-        [result.notificationRecipientId],
+        [result.pushRecipientId],
         "like",
         `fiveq://reels/${reelId}`,
       );
@@ -557,10 +529,10 @@ async function dispatch(
       createCommentRequestSchema.parse(body(event)),
       idempotencyKey(event),
     );
-    if (result.notificationCreated && result.notificationRecipientId !== null) {
+    if (result.pushRecipientId !== null) {
       await publishPushBestEffort(
         dependencies,
-        [result.notificationRecipientId],
+        [result.pushRecipientId],
         "comment",
         `fiveq://reels/${reelId}`,
       );

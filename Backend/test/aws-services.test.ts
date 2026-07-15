@@ -165,7 +165,7 @@ test("push payloads carry a validated top-level deep link", async () => {
   );
 });
 
-test("engagement pushes use canonical like and comment event payloads", async () => {
+test("follow, like, and comment pushes retain their supported destinations", async () => {
   const calls: PublishCommand[] = [];
   const client = {
     send: async (command: unknown): Promise<Record<string, unknown>> => {
@@ -179,20 +179,46 @@ test("engagement pushes use canonical like and comment event payloads", async ()
   }, client);
   const endpoint =
     "arn:aws:sns:us-east-1:111111111111:endpoint/APNS/fiveq/device";
-  const deepLink = "fiveq://reels/11111111-1111-4111-8111-111111111111";
+  const profileId = "11111111-1111-4111-8111-111111111111";
+  // Swift's UUID.uuidString is uppercase, so APN destinations must accept it.
+  const reelId = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
 
-  await notifier.publish([endpoint], "like", deepLink);
-  await notifier.publish([endpoint], "comment", deepLink);
+  await notifier.publish([endpoint], "follow", `fiveq://profiles/${profileId}`);
+  await notifier.publish([endpoint], "like", `fiveq://reels/${reelId}`);
+  await notifier.publish([endpoint], "comment", `fiveq://reels/${reelId}`);
 
+  assert.equal(calls.length, 3);
   assert.deepEqual(calls.map((command) => {
     const message = JSON.parse(command.input.Message ?? "{}") as { APNS?: string };
     const apns = JSON.parse(message.APNS ?? "{}") as {
-      aps?: { alert?: { body?: string } };
       fiveq?: { type?: string };
+      deepLink?: string;
     };
-    return { body: apns.aps?.alert?.body, type: apns.fiveq?.type };
+    return { type: apns.fiveq?.type, deepLink: apns.deepLink };
   }), [
-    { body: "Someone liked your video on 5Q.", type: "like" },
-    { body: "Someone commented on your video on 5Q.", type: "comment" },
+    { type: "follow", deepLink: `fiveq://profiles/${profileId}` },
+    { type: "like", deepLink: `fiveq://reels/${reelId}` },
+    { type: "comment", deepLink: `fiveq://reels/${reelId}` },
   ]);
+});
+
+test("push deep links no longer accept the retired Activity destination", async () => {
+  const calls: PublishCommand[] = [];
+  const client = {
+    send: async (command: unknown): Promise<Record<string, unknown>> => {
+      assert.ok(command instanceof PublishCommand);
+      calls.push(command);
+      return {};
+    },
+  } as unknown as SNSClient;
+  const notifier = new PushNotifier({
+    production: "arn:aws:sns:us-east-1:111111111111:app/APNS/fiveq",
+  }, client);
+  const endpoint =
+    "arn:aws:sns:us-east-1:111111111111:endpoint/APNS/fiveq/device";
+  await assert.rejects(
+    notifier.publish([endpoint], "questionReceived", "fiveq://notifications"),
+    /not an allowed 5Q destination/u,
+  );
+  assert.equal(calls.length, 0);
 });

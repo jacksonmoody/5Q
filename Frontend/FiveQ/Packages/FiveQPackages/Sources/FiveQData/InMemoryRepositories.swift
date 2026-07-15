@@ -91,7 +91,8 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             transitionDurationMilliseconds: 0,
             totalDurationMilliseconds: 15_000,
             theme: .light,
-            transition: .cut
+            transition: .cut,
+            transitionAccentColor: .fiveQBlue
         )
         let reel = Reel(
             id: reelID,
@@ -205,24 +206,20 @@ public actor InMemoryFiveQRepository: FiveQRepository {
         return question
     }
 
-    public func inbox(_ box: QuestionInbox, cursor: String?, limit: Int) async throws -> CursorPage<Question> {
+    public func answerableQuestions(cursor: String?, limit: Int) async throws -> CursorPage<Question> {
         let profileID = current?.id
         let filtered = questions.values
-            .filter { box == .received ? $0.recipient.id == profileID : $0.asker.id == profileID }
+            .filter {
+                $0.recipient.id == profileID
+                    && $0.state == .pending
+                    && $0.reservedUntil.map { $0 <= .now } != false
+            }
             .sorted { $0.createdAt > $1.createdAt }
         return CursorPage(items: Array(filtered.prefix(limit)), nextCursor: nil)
     }
 
     public func decline(id: UUID) async throws -> Question {
         try transitionQuestion(id: id, state: .declined)
-    }
-
-    public func withdraw(id: UUID) async throws -> Question {
-        try transitionQuestion(id: id, state: .withdrawn)
-    }
-
-    public func notifications(cursor: String?, limit: Int) async throws -> CursorPage<AppNotification> {
-        CursorPage(items: [], nextCursor: nil)
     }
 
     public func reel(id: UUID) async throws -> Reel {

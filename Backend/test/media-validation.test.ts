@@ -83,6 +83,7 @@ test("reel cover time offsets the answer-relative frame by its title card", () =
     totalDurationMs: 11_000,
     theme: "light",
     transition: "cut",
+    transitionAccentColor: { red: 43, green: 120, blue: 183 },
     coverFrameMs: 1_250,
   }] }), 4_250);
 });

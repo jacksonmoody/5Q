@@ -110,7 +110,7 @@ private struct MainTabView: View {
     @State private var selectedTab = AppTab.home
     @State private var homeRouter = TabRouter()
     @State private var askRouter = TabRouter()
-    @State private var inboxRouter = TabRouter()
+    @State private var answerRouter = TabRouter()
     @State private var meRouter = TabRouter()
 
     var body: some View {
@@ -128,9 +128,9 @@ private struct MainTabView: View {
                     )
                 }
             }
-            Tab("Inbox", systemImage: AppTab.inbox.systemImage, value: AppTab.inbox) {
-                tabStack(tab: .inbox, router: inboxRouter) {
-                    InboxView(dependencies: dependencies)
+            Tab("Answer", systemImage: AppTab.answer.systemImage, value: AppTab.answer) {
+                tabStack(tab: .answer, router: answerRouter) {
+                    CreatorView(draftID: nil, dependencies: dependencies)
                 }
             }
             Tab("Me", systemImage: AppTab.me.systemImage, value: AppTab.me) {
@@ -184,11 +184,13 @@ private struct MainTabView: View {
         case .reel(let id):
             ReelDetailView(reelID: id, dependencies: dependencies)
         case .question(let id):
-            InboxView(dependencies: dependencies, highlightedQuestionID: id)
+            CreatorView(
+                draftID: nil,
+                highlightedQuestionID: id,
+                dependencies: dependencies
+            )
         case .creator(let id):
             CreatorView(draftID: id, dependencies: dependencies)
-        case .notifications:
-            InboxView(dependencies: dependencies)
         case .settings:
             MeView(session: session, dependencies: dependencies)
         }
@@ -210,14 +212,14 @@ private struct MainTabView: View {
     }
 
     private var allRouters: [TabRouter] {
-        [homeRouter, askRouter, inboxRouter, meRouter]
+        [homeRouter, askRouter, answerRouter, meRouter]
     }
 
     private func router(for tab: AppTab) -> TabRouter {
         switch tab {
         case .home: homeRouter
         case .ask: askRouter
-        case .inbox: inboxRouter
+        case .answer: answerRouter
         case .me: meRouter
         }
     }

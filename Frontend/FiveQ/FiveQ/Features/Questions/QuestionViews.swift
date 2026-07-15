@@ -10,6 +10,7 @@ private final class FollowingProfilesModel {
     var isLoading = false
     var isLoadingMore = false
     var errorMessage: String?
+    private(set) var hasLoaded = false
 
     private let repository: any ProfileRepository
     private var nextCursor: String?
@@ -18,20 +19,17 @@ private final class FollowingProfilesModel {
         self.repository = repository
     }
 
-    func load() async {
-        guard profiles.isEmpty, !isLoading else { return }
-        await reload()
-    }
-
     func reload() async {
         guard !isLoading else { return }
         isLoading = true
+        hasLoaded = false
         errorMessage = nil
         defer { isLoading = false }
         do {
             let page = try await repository.following(cursor: nil, limit: 25)
             profiles = page.items
             nextCursor = page.nextCursor
+            hasLoaded = true
         } catch {
             errorMessage = "The people you follow are unavailable right now."
         }
@@ -78,10 +76,14 @@ struct AskView: View {
             LazyVStack(alignment: .leading, spacing: FiveQSpacing.medium) {
                 if normalizedQuery.isEmpty {
                     followedPeople
-                    PeopleSuggestionsCard(model: suggestions) { profile in
-                        select(profile)
+                    if !suggestions.hasAttemptedDiscovery {
+                        PeopleSuggestionsCard(model: suggestions) { profile in
+                            select(profile)
+                        }
                     }
-                    searchHint
+                    if following.hasLoaded && following.profiles.isEmpty {
+                        searchHint
+                    }
                 } else {
                     searchResults
                 }
@@ -96,7 +98,7 @@ struct AskView: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "Search by handle"
         )
-        .task { await following.load() }
+        .task { await following.reload() }
         .task(id: query) { await search.search(query) }
         .onChange(of: suggestions.followedProfileIDs) { _, _ in
             Task { await following.reload() }
@@ -107,11 +109,6 @@ struct AskView: View {
 
     @ViewBuilder
     private var followedPeople: some View {
-        FiveQSectionHeader(
-            "People You Follow",
-            message: "Choose someone to ask a question."
-        )
-
         if following.isLoading && following.profiles.isEmpty {
             HStack(spacing: FiveQSpacing.small) {
                 ProgressView()
@@ -134,14 +131,6 @@ struct AskView: View {
                 .frame(maxWidth: .infinity)
                 .fiveQSecondaryAction()
             }
-        } else if following.profiles.isEmpty {
-            FiveQEmptyStateView(
-                title: "Follow Someone to Ask",
-                message: "Search by handle or check your contact suggestions below.",
-                systemImage: "person.badge.plus"
-            )
-            .frame(maxWidth: .infinity)
-            .fiveQCard()
         } else {
             ForEach(following.profiles) { profile in
                 Button {
@@ -410,488 +399,6 @@ struct QuestionComposerView: View {
             dismiss()
         } catch {
             message = "You must follow this person before asking them a question!"
-        }
-    }
-}
-
-@MainActor
-@Observable
-final class InboxModel {
-    var selectedBox = QuestionInbox.received
-    var questions: [Question] = []
-    var notifications: [AppNotification] = []
-    var isLoading = false
-    var isLoadingMore = false
-    var message: String?
-
-    private let repository: any QuestionRepository
-    private let notificationRepository: any NotificationRepository
-    private var nextQuestionCursor: String?
-    private var nextNotificationCursor: String?
-
-    init(
-        repository: any QuestionRepository,
-        notifications: any NotificationRepository
-    ) {
-        self.repository = repository
-        notificationRepository = notifications
-    }
-
-    func loadQuestions() async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            let box = selectedBox
-            let page = try await repository.inbox(box, cursor: nil, limit: 50)
-            guard selectedBox == box else { return }
-            questions = page.items
-            nextQuestionCursor = page.nextCursor
-            message = nil
-        } catch {
-            message = "Questions could not be loaded."
-        }
-    }
-
-    func loadNotifications() async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            let page = try await notificationRepository.notifications(cursor: nil, limit: 50)
-            notifications = page.items
-            nextNotificationCursor = page.nextCursor
-            message = nil
-        } catch {
-            message = "Activity could not be loaded."
-        }
-    }
-
-    func loadMoreQuestionsIfNeeded(after question: Question) async {
-        guard question.id == questions.last?.id,
-              let cursor = nextQuestionCursor,
-              !isLoadingMore
-        else { return }
-        let box = selectedBox
-        isLoadingMore = true
-        defer { isLoadingMore = false }
-        do {
-            let page = try await repository.inbox(box, cursor: cursor, limit: 50)
-            guard selectedBox == box else { return }
-            let knownIDs = Set(questions.map(\.id))
-            questions.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
-            nextQuestionCursor = page.nextCursor
-        } catch {
-            guard selectedBox == box else { return }
-            message = "More questions could not be loaded."
-        }
-    }
-
-    func loadMoreNotificationsIfNeeded(after notification: AppNotification) async {
-        guard notification.id == notifications.last?.id,
-              let cursor = nextNotificationCursor,
-              !isLoadingMore
-        else { return }
-        isLoadingMore = true
-        defer { isLoadingMore = false }
-        do {
-            let page = try await notificationRepository.notifications(cursor: cursor, limit: 50)
-            let knownIDs = Set(notifications.map(\.id))
-            notifications.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
-            nextNotificationCursor = page.nextCursor
-        } catch {
-            message = "More activity could not be loaded."
-        }
-    }
-
-    func decline(_ question: Question) async {
-        do {
-            let updated = try await repository.decline(id: question.id)
-            replace(updated)
-        } catch { message = "The question could not be declined." }
-    }
-
-    func withdraw(_ question: Question) async {
-        do {
-            let updated = try await repository.withdraw(id: question.id)
-            replace(updated)
-        } catch { message = "The question could not be withdrawn." }
-    }
-
-    private func replace(_ question: Question) {
-        guard let index = questions.firstIndex(where: { $0.id == question.id }) else { return }
-        questions[index] = question
-    }
-}
-
-@MainActor
-struct InboxView: View {
-    private enum SectionMode: String, CaseIterable, Identifiable {
-        case received = "Received"
-        case sent = "Sent"
-        case activity = "Activity"
-        var id: Self { self }
-
-        var systemImage: String {
-            switch self {
-            case .received: "tray.and.arrow.down.fill"
-            case .sent: "paperplane.fill"
-            case .activity: "bell.fill"
-            }
-        }
-
-        var accessibilityIdentifier: String {
-            switch self {
-            case .received: "inbox.section.received"
-            case .sent: "inbox.section.sent"
-            case .activity: "inbox.section.activity"
-            }
-        }
-    }
-
-    let dependencies: AppDependencies
-    let highlightedQuestionID: UUID?
-    @State private var model: InboxModel
-    @State private var mode = SectionMode.received
-    @State private var savedDrafts: [EditRecipe] = []
-    @Environment(TabRouter.self) private var router
-
-    init(
-        dependencies: AppDependencies,
-        highlightedQuestionID: UUID? = nil
-    ) {
-        self.dependencies = dependencies
-        self.highlightedQuestionID = highlightedQuestionID
-        _model = State(initialValue: InboxModel(
-            repository: dependencies.repository,
-            notifications: dependencies.repository
-        ))
-    }
-
-    var body: some View {
-        List {
-            FiveQChoiceDeck(
-                "Inbox section",
-                selection: $mode,
-                choices: SectionMode.allCases.map { option in
-                    FiveQChoice(
-                        value: option,
-                        title: option.rawValue,
-                        systemImage: option.systemImage,
-                        accessibilityIdentifier: option.accessibilityIdentifier
-                    )
-                }
-            )
-            .accessibilityIdentifier("inbox.section-picker")
-            .listRowInsets(EdgeInsets(
-                top: FiveQSpacing.large,
-                leading: FiveQSpacing.medium,
-                bottom: FiveQSpacing.small,
-                trailing: FiveQSpacing.medium
-            ))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            if mode == .received, !savedDrafts.isEmpty {
-                Section {
-                    ForEach(savedDrafts) { draft in
-                        Button {
-                            router.navigate(to: .creator(draft.id))
-                        } label: {
-                            SavedDraftRow(draft: draft)
-                        }
-                        .buttonStyle(.plain)
-                        .fiveQListRow()
-                    }
-                } header: {
-                    FiveQSectionHeader("Saved Drafts", message: "Pick up where you left off.")
-                }
-            }
-
-            if model.isLoading {} else if mode == .activity {
-                if model.notifications.isEmpty {
-                    FiveQEmptyStateView(
-                        title: "No Activity Yet",
-                        message: "Start asking and answering questions to get started!",
-                        systemImage: "bell"
-                    )
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-                ForEach(model.notifications) { notification in
-                    NotificationRow(notification: notification)
-                        .fiveQListRow(emphasis: notification.readAt == nil)
-                        .task { await model.loadMoreNotificationsIfNeeded(after: notification) }
-                }
-            } else {
-                if model.questions.isEmpty {
-                    FiveQEmptyStateView(
-                        title: mode == .received ? "No Questions Received" : "No Questions Asked",
-                        message: mode == .received
-                            ? "Questions from people who follow you will appear here."
-                            : "Questions you send will appear here.",
-                        systemImage: "tray"
-                    )
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-                ForEach(model.questions) { question in
-                    QuestionRow(
-                        question: question,
-                        box: model.selectedBox,
-                        onDecline: { Task { await model.decline(question) } },
-                        onWithdraw: { Task { await model.withdraw(question) } }
-                    )
-                    .fiveQListRow(emphasis: question.id == highlightedQuestionID)
-                    .task { await model.loadMoreQuestionsIfNeeded(after: question) }
-                }
-            }
-
-            if let message = model.message {
-                FiveQInlineNotice(
-                    message: message,
-                    systemImage: "exclamationmark.triangle.fill",
-                    tint: .red
-                )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Inbox")
-        .fiveQScreenBackground()
-        .toolbar {
-            if mode == .received, model.questions.contains(where: { $0.state == .pending }) {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        router.navigate(to: .creator(nil))
-                    } label: {
-                        Label("Create Video", systemImage: "plus")
-                    }
-                }
-            }
-        }
-        .task(id: mode) {
-            switch mode {
-            case .received:
-                model.selectedBox = .received
-                loadSavedDrafts()
-                await model.loadQuestions()
-                if let highlightedQuestionID,
-                   !model.questions.contains(where: { $0.id == highlightedQuestionID })
-                {
-                    mode = .sent
-                }
-            case .sent:
-                model.selectedBox = .sent
-                await model.loadQuestions()
-            case .activity:
-                await model.loadNotifications()
-            }
-        }
-        .refreshable {
-            if mode == .activity { await model.loadNotifications() }
-            else { await model.loadQuestions() }
-        }
-    }
-
-    private func loadSavedDrafts() {
-        do {
-            let completedRecipeIDs = Set(
-                try dependencies.persistence.publishJobs()
-                    .filter { $0.stage == .succeeded }
-                    .map(\.recipeID)
-            )
-            savedDrafts = try dependencies.persistence.recipes()
-                .filter { !completedRecipeIDs.contains($0.id) }
-        } catch {
-            savedDrafts = []
-        }
-    }
-}
-
-private struct SavedDraftRow: View {
-    let draft: EditRecipe
-
-    var body: some View {
-        HStack(spacing: FiveQSpacing.medium) {
-            Image(systemName: "film.stack")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(FiveQColor.action)
-                .frame(width: 42, height: 42)
-                .background(FiveQColor.wash, in: .rect(cornerRadius: FiveQRadius.small))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(FiveQColor.ink)
-
-                Text("Updated \(draft.updatedAt, style: .relative)")
-                    .font(.caption)
-                    .foregroundStyle(FiveQColor.secondary)
-            }
-
-            Spacer(minLength: FiveQSpacing.small)
-
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(FiveQColor.secondary)
-                .accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    private var title: String {
-        guard !draft.chapters.isEmpty else { return "Unfinished Video" }
-        return "\(draft.chapters.count) Chapter\(draft.chapters.count == 1 ? "" : "s") Ready to Edit"
-    }
-}
-
-private struct QuestionRow: View {
-    let question: Question
-    let box: QuestionInbox
-    let onDecline: () -> Void
-    let onWithdraw: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: FiveQSpacing.small) {
-                    ProfileSummaryRow(profile: counterpart)
-                    Spacer(minLength: FiveQSpacing.small)
-                    timestamp
-                }
-
-                VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                    ProfileSummaryRow(profile: counterpart)
-                    timestamp
-                }
-            }
-
-            Text(question.text)
-                .font(.body)
-                .foregroundStyle(FiveQColor.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                    statusBadge
-                    pendingAction
-                }
-            } else {
-                HStack(spacing: FiveQSpacing.small) {
-                    statusBadge
-                    Spacer(minLength: FiveQSpacing.small)
-                    pendingAction
-                }
-            }
-        }
-        .padding(.vertical, FiveQSpacing.small)
-    }
-
-    private var counterpart: ProfileSummary {
-        box == .received ? question.asker : question.recipient
-    }
-
-    private var timestamp: some View {
-        Text(question.createdAt, style: .relative)
-            .font(.caption)
-            .foregroundStyle(FiveQColor.secondary)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var statusBadge: some View {
-        FiveQStatusBadge(text: statusText, tint: statusTint)
-    }
-
-    @ViewBuilder
-    private var pendingAction: some View {
-        if question.state == .pending {
-            if box == .received {
-                Button("Decline", role: .destructive, action: onDecline)
-                    .accessibilityLabel("Decline question from \(question.asker.displayName)")
-            } else {
-                Button("Withdraw", role: .destructive, action: onWithdraw)
-                    .accessibilityLabel("Withdraw question to \(question.recipient.displayName)")
-            }
-        }
-    }
-
-    private var statusText: String {
-        switch question.state {
-        case .pending: "Pending"
-        case .answered: "Answered"
-        case .declined: "Declined"
-        case .withdrawn: "Withdrawn"
-        }
-    }
-
-    private var statusTint: Color {
-        switch question.state {
-        case .pending: FiveQColor.action
-        case .answered: .green
-        case .declined: .orange
-        case .withdrawn: FiveQColor.secondary
-        }
-    }
-}
-
-private struct NotificationRow: View {
-    let notification: AppNotification
-    var body: some View {
-        HStack(spacing: FiveQSpacing.medium) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(FiveQColor.action)
-                .frame(width: 40, height: 40)
-                .background(FiveQColor.wash, in: .circle)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                Text(label)
-                    .foregroundStyle(FiveQColor.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(notification.createdAt, style: .relative)
-                    .font(.caption)
-                    .foregroundStyle(FiveQColor.secondary)
-            }
-
-            Spacer(minLength: FiveQSpacing.small)
-
-            if notification.readAt == nil {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 7))
-                    .foregroundStyle(FiveQColor.action)
-                    .accessibilityLabel("Unread")
-            }
-        }
-        .padding(.vertical, FiveQSpacing.xSmall)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var label: String {
-        let actor = notification.actor?.displayName ?? "Someone"
-        return switch notification.type {
-        case .follow: "\(actor) followed you"
-        case .questionReceived: "\(actor) asked a question"
-        case .questionDeclined: "A question was declined"
-        case .questionWithdrawn: "A question was withdrawn"
-        case .reelPublished: "\(actor) published an answer"
-        case .like: "\(actor) liked a video"
-        case .comment: "\(actor) commented on a video"
-        }
-    }
-
-    private var icon: String {
-        switch notification.type {
-        case .follow: "person.badge.plus"
-        case .questionReceived, .questionDeclined, .questionWithdrawn: "questionmark.bubble"
-        case .reelPublished: "play.rectangle"
-        case .like: "heart"
-        case .comment: "bubble"
         }
     }
 }

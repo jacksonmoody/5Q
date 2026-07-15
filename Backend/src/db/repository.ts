@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   chapterManifestSchema,
-  notificationSchema,
-  notificationPageSchema,
   profilePageSchema,
   profileSchema,
   profileSummarySchema,
@@ -366,10 +364,9 @@ export class FiveQRepository {
   ): Promise<{
     profileId: string;
     following: boolean;
-    notificationCreated: boolean;
+    pushActorId: string | null;
   }> {
     const viewerId = await this.profileIdForSubject(subject);
-    let notificationCreated = false;
     if (viewerId === followedProfileId) {
       throw new DomainError(422, "cannot_follow_self", "You cannot follow yourself.");
     }
@@ -381,31 +378,18 @@ export class FiveQRepository {
     if (target.length === 0) {
       throw new DomainError(404, "profile_not_found", "The profile does not exist.");
     }
+    let pushActorId: string | null = null;
     if (following) {
-      await this.database.transaction(async (transaction) => {
-        const inserted = await transaction.query<Row>(`
-          INSERT INTO app.follows (follower_id, followed_id)
-          VALUES (CAST(:viewerId AS uuid), CAST(:followedId AS uuid))
-          ON CONFLICT DO NOTHING
-          RETURNING followed_id::text AS "followedId"
-        `, { viewerId, followedId: followedProfileId });
-        if (inserted.length > 0) {
-          notificationCreated = true;
-          await transaction.query(`
-            INSERT INTO app.notifications (
-              id, recipient_id, actor_id, type, deduplication_key
-            ) VALUES (
-              CAST(:id AS uuid), CAST(:followedId AS uuid),
-              CAST(:viewerId AS uuid), 'follow', :deduplicationKey
-            ) ON CONFLICT (deduplication_key) DO NOTHING
-          `, {
-            id: randomUUID(),
-            followedId: followedProfileId,
-            viewerId,
-            deduplicationKey: `follow:${viewerId}:${followedProfileId}`,
-          });
-        }
-      });
+      const inserted = await this.database.query<Row>(`
+        INSERT INTO app.follows (follower_id, followed_id)
+        VALUES (CAST(:viewerId AS uuid), CAST(:followedId AS uuid))
+        ON CONFLICT DO NOTHING
+        RETURNING follower_id::text AS "followerId"
+      `, { viewerId, followedId: followedProfileId });
+      const insertedRow = inserted[0];
+      if (insertedRow !== undefined) {
+        pushActorId = requiredString(insertedRow, "followerId");
+      }
     } else {
       await this.database.query(`
         DELETE FROM app.follows
@@ -413,7 +397,7 @@ export class FiveQRepository {
           AND followed_id = CAST(:followedId AS uuid)
       `, { viewerId, followedId: followedProfileId });
     }
-    return { profileId: followedProfileId, following, notificationCreated };
+    return { profileId: followedProfileId, following, pushActorId };
   }
 
   public async contactMatches(
@@ -580,9 +564,9 @@ export class FiveQRepository {
     subject: string,
     request: CreateQuestionRequest,
     idempotencyKey: string,
-  ): Promise<{ question: Question; notificationCreated: boolean }> {
+  ): Promise<{ question: Question; pushRequired: boolean }> {
     let questionId = "";
-    let notificationCreated = false;
+    let pushRequired = false;
     const askerId = await this.profileIdForSubject(subject);
     await this.database.transaction(async (transaction) => {
       await transaction.query(`
@@ -640,7 +624,7 @@ export class FiveQRepository {
       }
 
       questionId = randomUUID();
-      notificationCreated = true;
+      pushRequired = true;
       await transaction.query(`
         INSERT INTO app.questions (
           id, asker_id, recipient_id, idempotency_key, text, source_chapter_id
@@ -656,31 +640,18 @@ export class FiveQRepository {
         text: request.text,
         sourceChapterId: request.sourceChapterId ?? null,
       });
-      await transaction.query(`
-        INSERT INTO app.notifications (
-          id, recipient_id, actor_id, type, question_id, deduplication_key
-        ) VALUES (
-          CAST(:id AS uuid), CAST(:recipientId AS uuid), CAST(:askerId AS uuid),
-          'questionReceived', CAST(:questionId AS uuid), :deduplicationKey
-        ) ON CONFLICT (deduplication_key) DO NOTHING
-      `, {
-        id: randomUUID(), recipientId: request.recipientId, askerId,
-        questionId, deduplicationKey: `question:${questionId}:received`,
-      });
     });
     return {
       question: await this.questionById(questionId, askerId),
-      notificationCreated,
+      pushRequired,
     };
   }
 
-  public async transitionQuestion(
+  public async declineQuestion(
     subject: string,
     questionId: string,
-    transition: "declined" | "withdrawn",
-  ): Promise<{ question: Question; notificationCreated: boolean }> {
+  ): Promise<Question> {
     const viewerId = await this.profileIdForSubject(subject);
-    let notificationCreated = false;
     await this.database.transaction(async (transaction) => {
       const rows = await transaction.query<Row>(`
         SELECT asker_id::text AS "askerId", recipient_id::text AS "recipientId",
@@ -694,14 +665,11 @@ export class FiveQRepository {
       if (row === undefined) {
         throw new DomainError(404, "question_not_found", "The question does not exist.");
       }
-      const requiredActor = transition === "declined"
-        ? requiredString(row, "recipientId")
-        : requiredString(row, "askerId");
-      if (requiredActor !== viewerId) {
+      if (requiredString(row, "recipientId") !== viewerId) {
         throw new DomainError(403, "question_action_forbidden", "You cannot perform that action.");
       }
       const state = requiredString(row, "state");
-      if (state === transition) {
+      if (state === "declined") {
         return;
       }
       if (state !== "pending") {
@@ -734,34 +702,15 @@ export class FiveQRepository {
       }
       await transaction.query(`
         UPDATE app.questions SET
-          state = :transition,
+          state = 'declined',
           reserved_by_attempt_id = NULL,
           reserved_until = NULL,
           version = version + 1,
           updated_at = now()
         WHERE id = CAST(:questionId AS uuid)
-      `, { transition, questionId });
-      const notificationRecipient = transition === "declined"
-        ? requiredString(row, "askerId")
-        : requiredString(row, "recipientId");
-      await transaction.query(`
-        INSERT INTO app.notifications (
-          id, recipient_id, actor_id, type, question_id, deduplication_key
-        ) VALUES (
-          CAST(:id AS uuid), CAST(:recipientId AS uuid), CAST(:actorId AS uuid),
-          :type, CAST(:questionId AS uuid), :deduplicationKey
-        ) ON CONFLICT (deduplication_key) DO NOTHING
-      `, {
-        id: randomUUID(), recipientId: notificationRecipient, actorId: viewerId,
-        type: transition === "declined" ? "questionDeclined" : "questionWithdrawn",
-        questionId, deduplicationKey: `question:${questionId}:${transition}`,
-      });
-      notificationCreated = true;
+      `, { questionId });
     });
-    return {
-      question: await this.questionById(questionId, viewerId),
-      notificationCreated,
-    };
+    return this.questionById(questionId, viewerId);
   }
 
   public async pushEndpointsForProfiles(
@@ -785,15 +734,13 @@ export class FiveQRepository {
     return rows.map((row) => requiredString(row, "endpointArn"));
   }
 
-  public async questionInbox(
+  public async answerableQuestions(
     subject: string,
-    box: "received" | "sent",
     cursorValue: string | undefined,
     limit: number,
   ): Promise<{ items: unknown[]; nextCursor: string | null }> {
     const viewerId = await this.profileIdForSubject(subject);
     const cursor = decodeTimelineCursor(cursorValue);
-    const participantColumn = box === "received" ? "q.recipient_id" : "q.asker_id";
     const rows = await this.database.query<Row>(`
       SELECT jsonb_build_object(
         'id', q.id::text,
@@ -809,7 +756,13 @@ export class FiveQRepository {
       FROM app.questions q
       JOIN app.profiles asker ON asker.id = q.asker_id
       JOIN app.profiles recipient ON recipient.id = q.recipient_id
-      WHERE ${participantColumn} = CAST(:viewerId AS uuid)
+      WHERE q.recipient_id = CAST(:viewerId AS uuid)
+        AND q.state = 'pending'
+        AND (
+          q.reserved_by_attempt_id IS NULL
+          OR q.reserved_until IS NULL
+          OR q.reserved_until <= now()
+        )
         AND (
           CAST(:cursorTimestamp AS timestamptz) IS NULL
           OR (q.created_at, q.id) < (CAST(:cursorTimestamp AS timestamptz), CAST(:cursorId AS uuid))
@@ -826,55 +779,6 @@ export class FiveQRepository {
     const items = visible.map((row) => questionSchema.parse(jsonColumn(row, "question")));
     const last = items.at(-1);
     return questionPageSchema.parse({
-      items,
-      nextCursor: rows.length > limit && last !== undefined
-        ? encodeCursor({
-            timestamp: last.createdAt,
-            id: last.id,
-          })
-        : null,
-    });
-  }
-
-  public async notifications(
-    subject: string,
-    cursorValue: string | undefined,
-    limit: number,
-  ): Promise<{ items: unknown[]; nextCursor: string | null }> {
-    const viewerId = await this.profileIdForSubject(subject);
-    const cursor = decodeTimelineCursor(cursorValue);
-    const rows = await this.database.query<Row>(`
-      SELECT jsonb_build_object(
-        'id', n.id::text,
-        'type', n.type,
-        'actor', CASE WHEN actor.id IS NULL THEN NULL ELSE ${profileSummaryProjection("actor")} END,
-        'questionId', n.question_id::text,
-        'reelId', n.reel_id::text,
-        'chapterId', n.chapter_id::text,
-        'createdAt', n.created_at,
-        'readAt', n.read_at
-      ) AS "notification"
-      FROM app.notifications n
-      LEFT JOIN app.profiles actor ON actor.id = n.actor_id
-      WHERE n.recipient_id = CAST(:viewerId AS uuid)
-        AND (
-          CAST(:cursorTimestamp AS timestamptz) IS NULL
-          OR (n.created_at, n.id) < (CAST(:cursorTimestamp AS timestamptz), CAST(:cursorId AS uuid))
-        )
-      ORDER BY n.created_at DESC, n.id DESC
-      LIMIT :rowLimit
-    `, {
-      viewerId,
-      cursorTimestamp: cursor?.timestamp ?? null,
-      cursorId: cursor?.id ?? null,
-      rowLimit: limit + 1,
-    }, { retryTransient: true });
-    const visible = rows.slice(0, limit);
-    const items = visible.map((row) =>
-      notificationSchema.parse(jsonColumn(row, "notification"))
-    );
-    const last = items.at(-1);
-    return notificationPageSchema.parse({
       items,
       nextCursor: rows.length > limit && last !== undefined
         ? encodeCursor({

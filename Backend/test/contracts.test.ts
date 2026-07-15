@@ -6,8 +6,8 @@ import {
   createAvatarUploadRequestSchema,
   createPublishAttemptRequestSchema,
   likeResponseSchema,
-  notificationSchema,
   profileSearchQuerySchema,
+  questionStateSchema,
   shareResponseSchema,
   upsertProfileRequestSchema,
   viewResponseSchema,
@@ -37,6 +37,7 @@ function chapter(overrides: Record<string, unknown> = {}): Record<string, unknow
     totalDurationMs: 7_800,
     theme: "light",
     transition: "crossfade",
+    transitionAccentColor: { red: 43, green: 120, blue: 183 },
     coverFrameMs: 1_000,
     ...overrides,
   };
@@ -56,22 +57,39 @@ test("publish manifests enforce canonical transitions and exact chapter sums", (
     chapters: [chapter({ transition: "cut", transitionDurationMs: 0, totalDurationMs: 7_500 })],
   }).success, true);
   assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transition: "colorDip" })],
+  }).success, true);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transition: "dipToBlack" })],
+  }).success, false);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
     chapters: [chapter({ answerDurationMs: 500, coverFrameMs: 501, totalDurationMs: 3_300 })],
   }).success, false);
 });
 
-test("notification contracts use only the canonical wire values", () => {
-  const base = {
-    id: "22222222-2222-4222-8222-222222222222",
-    actor: null,
-    questionId: null,
-    reelId: null,
-    chapterId: null,
-    createdAt: "2026-07-14T00:00:00.000Z",
-    readAt: null,
-  };
-  assert.equal(notificationSchema.safeParse({ ...base, type: "reelPublished" }).success, true);
-  assert.equal(notificationSchema.safeParse({ ...base, type: "answered" }).success, false);
+test("publish manifests require integer RGB transition accent colors", () => {
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transitionAccentColor: { red: 0, green: 128, blue: 255 } })],
+  }).success, true);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transitionAccentColor: undefined })],
+  }).success, false);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transitionAccentColor: { red: -1, green: 0, blue: 0 } })],
+  }).success, false);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transitionAccentColor: { red: 0, green: 256, blue: 0 } })],
+  }).success, false);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter({ transitionAccentColor: { red: 0, green: 0, blue: 1.5 } })],
+  }).success, false);
+});
+
+test("question state contracts exclude the retired withdrawn state", () => {
+  assert.equal(questionStateSchema.safeParse("pending").success, true);
+  assert.equal(questionStateSchema.safeParse("answered").success, true);
+  assert.equal(questionStateSchema.safeParse("declined").success, true);
+  assert.equal(questionStateSchema.safeParse("withdrawn").success, false);
 });
 
 test("profile upserts accept legacy discoverability values but default to enabled", () => {

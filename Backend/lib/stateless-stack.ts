@@ -592,10 +592,8 @@ export class StatelessStack extends Stack {
     addRoute("/v1/device-installations", [HttpMethod.PUT]);
     addRoute("/v1/device-installations/{deviceId}", [HttpMethod.DELETE]);
     addRoute("/v1/questions", [HttpMethod.POST]);
-    addRoute("/v1/questions/inbox", [HttpMethod.GET]);
+    addRoute("/v1/questions/answerable", [HttpMethod.GET]);
     addRoute("/v1/questions/{id}/decline", [HttpMethod.POST]);
-    addRoute("/v1/questions/{id}/withdraw", [HttpMethod.POST]);
-    addRoute("/v1/notifications", [HttpMethod.GET]);
     addRoute("/v1/reel-publish-attempts", [HttpMethod.POST]);
     addRoute("/v1/reel-publish-attempts/{id}", [HttpMethod.GET]);
     addRoute("/v1/reel-publish-attempts/{id}/renew", [HttpMethod.POST]);

@@ -265,7 +265,7 @@ async function processRecord(
     });
     try {
       const endpoints = await profileRepository.pushEndpointsForProfiles(
-        published.notificationRecipientIds,
+        published.pushRecipientIds,
       );
       await pushNotifier.publish(
         endpoints,
@@ -273,8 +273,8 @@ async function processRecord(
         `fiveq://reels/${published.reelId}`,
       );
     } catch {
-      // The reel and durable notifications are committed. APNs remains an
-      // optional best-effort wake-up and cannot roll back publication.
+      // The reel is committed. APNs remains an optional best-effort wake-up and
+      // cannot roll back publication.
     }
   } catch (error) {
     if (error instanceof MediaValidationError || error instanceof DomainError) {

@@ -259,8 +259,6 @@ export type PushEnvironment = "sandbox" | "production";
 export type PushEventType =
   | "follow"
   | "questionReceived"
-  | "questionDeclined"
-  | "questionWithdrawn"
   | "reelPublished"
   | "like"
   | "comment";
@@ -347,14 +345,12 @@ export class PushNotifier {
     const bodyByType: Record<PushEventType, string> = {
       follow: "Someone followed you on 5Q.",
       questionReceived: "You received a new question on 5Q.",
-      questionDeclined: "A question was declined on 5Q.",
-      questionWithdrawn: "A question was withdrawn on 5Q.",
       reelPublished: "A question you asked was answered on 5Q.",
       like: "Someone liked your video on 5Q.",
       comment: "Someone commented on your video on 5Q.",
     };
     const body = bodyByType[eventType];
-    if (!/^fiveq:\/\/(?:notifications|questions\/[0-9a-f-]+|reels\/[0-9a-f-]+)$/u.test(deepLink)) {
+    if (!/^fiveq:\/\/(?:profiles\/[0-9a-f-]+|questions\/[0-9a-f-]+|reels\/[0-9a-f-]+)$/iu.test(deepLink)) {
       throw new Error("Push deep link is not an allowed 5Q destination");
     }
     const apnsPayload = JSON.stringify({

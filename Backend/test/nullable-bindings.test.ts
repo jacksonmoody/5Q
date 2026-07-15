@@ -76,17 +76,74 @@ test("followed-profile listing is scoped to the viewer and supports pagination",
   assert.equal(call.parameters["cursorId"], null);
 });
 
-test("first-page timeline queries cast nullable Data API cursor parameters", async () => {
+test("follow push metadata is emitted only for a newly inserted follow", async () => {
+  const viewerId = "11111111-1111-4111-8111-111111111111";
+  const followedId = "22222222-2222-4222-8222-222222222222";
+  let following = false;
+  const database = new class implements Database {
+    public readonly calls: Array<{ sql: string; parameters: SqlParameters }> = [];
+
+    public async query<T extends Row>(
+      sql: string,
+      parameters: SqlParameters = {},
+      _options: QueryOptions = {},
+    ): Promise<T[]> {
+      this.calls.push({ sql, parameters });
+      if (sql.includes("WHERE cognito_sub = :subject")) {
+        return [{
+          id: viewerId,
+          handle: "viewer",
+          displayName: "Viewer",
+        }] as unknown as T[];
+      }
+      if (sql.includes("WHERE id = CAST(:profileId AS uuid)")) {
+        return [{ id: followedId }] as unknown as T[];
+      }
+      if (sql.includes("INSERT INTO app.follows")) {
+        if (following) return [];
+        following = true;
+        return [{ followerId: viewerId }] as unknown as T[];
+      }
+      if (sql.includes("DELETE FROM app.follows")) {
+        following = false;
+        return [];
+      }
+      throw new Error(`Unexpected SQL in test: ${sql}`);
+    }
+
+    public async transaction<T>(
+      work: (transaction: DatabaseTransaction) => Promise<T>,
+    ): Promise<T> {
+      return work(this);
+    }
+  }();
+  const repository = new FiveQRepository(database, repositoryConfig);
+
+  const first = await repository.setFollowing("subject", followedId, true);
+  const replay = await repository.setFollowing("subject", followedId, true);
+  const removed = await repository.setFollowing("subject", followedId, false);
+  const followedAgain = await repository.setFollowing("subject", followedId, true);
+
+  assert.equal(first.pushActorId, viewerId);
+  assert.equal(replay.pushActorId, null);
+  assert.equal(removed.pushActorId, null);
+  assert.equal(followedAgain.pushActorId, viewerId);
+  assert.equal(
+    database.calls.some(({ sql }) => sql.includes("app.notifications")),
+    false,
+  );
+});
+
+test("the first answerable page casts nullable Data API cursor parameters", async () => {
   const database = new RecordingDatabase();
   const repository = new FiveQRepository(database, repositoryConfig);
 
-  await repository.questionInbox("subject", "received", undefined, 20);
-  await repository.notifications("subject", undefined, 20);
+  await repository.answerableQuestions("subject", undefined, 20);
 
   const timelineCalls = database.calls.filter(({ sql }) =>
     sql.includes("CAST(:cursorTimestamp AS timestamptz) IS NULL")
   );
-  assert.equal(timelineCalls.length, 2);
+  assert.equal(timelineCalls.length, 1);
   for (const call of timelineCalls) {
     assert.match(
       call.sql,

@@ -411,10 +411,10 @@ public actor MediaCompositionBuilder {
             let chapter = recipe.chapters[index]
             let item = timeline.chapters[index]
             let priorTransition = index > 0 ? recipe.chapters[index - 1].transition : .cut
-            let enterDuration = priorTransition == .crossfade
-                ? recipe.chapters[index - 1].transition.durationMilliseconds
-                : 0
-            let enterStart = item.titleRange.start - enterDuration
+            let timing = Self.titleCardAnimationTiming(
+                priorTransition: priorTransition,
+                titleRange: item.titleRange
+            )
 
             let card = Self.makeTitleCardLayer(
                 chapter: chapter,
@@ -425,29 +425,41 @@ public actor MediaCompositionBuilder {
             card.opacity = 0
             card.add(
                 Self.visibilityAnimation(
-                    enterDurationMilliseconds: enterDuration,
-                    visibleDurationMilliseconds: item.titleRange.duration,
-                    beginMilliseconds: enterStart
+                    enterDurationMilliseconds: timing.enterDurationMilliseconds,
+                    visibleDurationMilliseconds: timing.visibleDurationMilliseconds,
+                    beginMilliseconds: timing.beginMilliseconds
                 ),
                 forKey: "fiveq-title-visibility"
             )
             parentLayer.addSublayer(card)
+        }
 
-            if chapter.transition == .dipToBlack
-                || (chapter.transition == .crossfade && index == recipe.chapters.count - 1)
-            {
-                let black = CALayer()
-                black.frame = frame
-                black.backgroundColor = CGColor(gray: 0, alpha: 1)
-                black.opacity = 0
-                black.add(
-                    Self.blackTransitionAnimation(
-                        beginMilliseconds: item.transitionRange.start,
-                        durationMilliseconds: item.transitionRange.duration
-                    ),
-                    forKey: "fiveq-black-transition"
+        for index in recipe.chapters.indices {
+            let chapter = recipe.chapters[index]
+            let item = timeline.chapters[index]
+            let isLastChapter = index == recipe.chapters.count - 1
+            if let transitionColor = Self.transitionOverlayColor(
+                for: chapter,
+                isLastChapter: isLastChapter
+            ) {
+                let overlay = CALayer()
+                overlay.frame = frame
+                overlay.backgroundColor = CGColor(
+                    srgbRed: CGFloat(transitionColor.redComponent),
+                    green: CGFloat(transitionColor.greenComponent),
+                    blue: CGFloat(transitionColor.blueComponent),
+                    alpha: 1
                 )
-                parentLayer.addSublayer(black)
+                overlay.opacity = 0
+                overlay.add(
+                    Self.dipTransitionAnimation(
+                        beginMilliseconds: item.transitionRange.start,
+                        durationMilliseconds: item.transitionRange.duration,
+                        revealsNextChapter: !isLastChapter
+                    ),
+                    forKey: "fiveq-color-transition"
+                )
+                parentLayer.addSublayer(overlay)
             }
         }
 
@@ -524,18 +536,70 @@ public actor MediaCompositionBuilder {
         return animation
     }
 
-    private static func blackTransitionAnimation(
+    struct TitleCardAnimationTiming: Equatable, Sendable {
+        let enterDurationMilliseconds: Int
+        let visibleDurationMilliseconds: Int
+        let beginMilliseconds: Int
+    }
+
+    static func titleCardAnimationTiming(
+        priorTransition: ChapterTransition,
+        titleRange: MillisecondRange
+    ) -> TitleCardAnimationTiming {
+        switch priorTransition {
+        case .cut:
+            return TitleCardAnimationTiming(
+                enterDurationMilliseconds: 0,
+                visibleDurationMilliseconds: titleRange.duration,
+                beginMilliseconds: titleRange.start
+            )
+        case .crossfade:
+            return TitleCardAnimationTiming(
+                enterDurationMilliseconds: priorTransition.durationMilliseconds,
+                visibleDurationMilliseconds: titleRange.duration,
+                beginMilliseconds: titleRange.start - priorTransition.durationMilliseconds
+            )
+        case .colorDip:
+            let leadIn = priorTransition.durationMilliseconds / 2
+            return TitleCardAnimationTiming(
+                enterDurationMilliseconds: 0,
+                visibleDurationMilliseconds: titleRange.duration + leadIn,
+                beginMilliseconds: titleRange.start - leadIn
+            )
+        }
+    }
+
+    static func transitionOverlayColor(
+        for chapter: EditChapter,
+        isLastChapter: Bool
+    ) -> TransitionAccentColor? {
+        switch chapter.transition {
+        case .colorDip:
+            chapter.transitionAccentColor
+        case .crossfade where isLastChapter:
+            .black
+        case .cut, .crossfade:
+            nil
+        }
+    }
+
+    private static func dipTransitionAnimation(
         beginMilliseconds: Int,
-        durationMilliseconds: Int
+        durationMilliseconds: Int,
+        revealsNextChapter: Bool
     ) -> CAKeyframeAnimation {
         let animation = CAKeyframeAnimation(keyPath: "opacity")
-        animation.values = [0, 1, 1, 0]
-        animation.keyTimes = [0, 0.5, 0.999_999, 1]
+        animation.values = dipOpacityValues(revealsNextChapter: revealsNextChapter)
+        animation.keyTimes = [0, 0.5, 1]
         animation.beginTime = AVCoreAnimationBeginTimeAtZero + Double(beginMilliseconds) / 1_000
         animation.duration = Double(max(1, durationMilliseconds)) / 1_000
         animation.fillMode = .both
         animation.isRemovedOnCompletion = false
         return animation
+    }
+
+    static func dipOpacityValues(revealsNextChapter: Bool) -> [Double] {
+        revealsNextChapter ? [0, 1, 0] : [0, 1, 1]
     }
 
     private static func apply(filter: VideoFilter, to image: CIImage) -> CIImage {

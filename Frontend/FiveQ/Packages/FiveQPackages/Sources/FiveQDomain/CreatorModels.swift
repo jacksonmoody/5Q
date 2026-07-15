@@ -17,14 +17,33 @@ public enum VideoFilter: String, Codable, CaseIterable, Sendable {
 public enum ChapterTransition: String, Codable, CaseIterable, Sendable {
     case cut
     case crossfade
-    case dipToBlack
+    case colorDip
 
     public var durationMilliseconds: Int {
         switch self {
         case .cut: 0
-        case .crossfade, .dipToBlack: 300
+        case .crossfade, .colorDip: 300
         }
     }
+}
+
+public struct TransitionAccentColor: Codable, Hashable, Sendable {
+    public let red: UInt8
+    public let green: UInt8
+    public let blue: UInt8
+
+    public init(red: UInt8, green: UInt8, blue: UInt8) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public static let black = Self(red: 0, green: 0, blue: 0)
+    public static let fiveQBlue = Self(red: 43, green: 120, blue: 183)
+
+    public var redComponent: Double { Double(red) / 255 }
+    public var greenComponent: Double { Double(green) / 255 }
+    public var blueComponent: Double { Double(blue) / 255 }
 }
 
 public struct LocalMediaReference: Codable, Hashable, Sendable {
@@ -130,6 +149,7 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
     public var titleCardDurationMilliseconds: Int
     public var theme: TitleCardTheme
     public var transition: ChapterTransition
+    public var transitionAccentColor: TransitionAccentColor
     public var music: MusicSelection?
     public var coverFrameMilliseconds: Int
 
@@ -142,6 +162,7 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
         titleCardDurationMilliseconds: Int = 3_000,
         theme: TitleCardTheme = .dark,
         transition: ChapterTransition = .cut,
+        transitionAccentColor: TransitionAccentColor = .fiveQBlue,
         music: MusicSelection? = nil,
         coverFrameMilliseconds: Int = 0
     ) {
@@ -153,6 +174,7 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
         self.titleCardDurationMilliseconds = titleCardDurationMilliseconds
         self.theme = theme
         self.transition = transition
+        self.transitionAccentColor = transitionAccentColor
         self.music = music
         self.coverFrameMilliseconds = coverFrameMilliseconds
     }
@@ -165,7 +187,7 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
 }
 
 public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
 
     public let id: UUID
     public let version: Int
@@ -303,6 +325,7 @@ public struct PublishChapterManifest: Codable, Equatable, Sendable {
     public let totalDurationMilliseconds: Int
     public let theme: TitleCardTheme
     public let transition: ChapterTransition
+    public let transitionAccentColor: TransitionAccentColor
     public let musicTrackID: UUID?
     public let coverFrameMilliseconds: Int
 
@@ -315,12 +338,13 @@ public struct PublishChapterManifest: Codable, Equatable, Sendable {
         totalDurationMilliseconds = chapter.totalDurationMilliseconds
         theme = chapter.theme
         transition = chapter.transition
+        transitionAccentColor = chapter.transitionAccentColor
         musicTrackID = chapter.music?.trackID
         coverFrameMilliseconds = chapter.coverFrameMilliseconds
     }
 
     enum CodingKeys: String, CodingKey {
-        case position, theme, transition
+        case position, theme, transition, transitionAccentColor
         case questionID = "questionId"
         case titleCardDurationMilliseconds = "titleCardDurationMs"
         case answerDurationMilliseconds = "answerDurationMs"

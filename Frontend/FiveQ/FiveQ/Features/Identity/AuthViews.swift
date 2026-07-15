@@ -641,7 +641,7 @@ struct OnboardingView: View {
 
             case .denied:
                 FiveQInlineNotice(
-                    message: "Notifications are off. You can still see recent activity in Inbox.",
+                    message: "Notifications are off. You can enable them later in iOS Settings.",
                     systemImage: "bell.slash.fill",
                     tint: FiveQColor.secondary
                 )

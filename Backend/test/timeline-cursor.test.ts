@@ -91,6 +91,7 @@ test("feed cursors use the RFC 3339 timestamp inside the parsed reel", async () 
       totalDurationMs: 7_500,
       theme: "light",
       transition: "cut",
+      transitionAccentColor: { red: 43, green: 120, blue: 183 },
       musicTrackId: null,
       coverFrameMs: 1_000,
     }],
@@ -133,7 +134,7 @@ test("feed cursors use the RFC 3339 timestamp inside the parsed reel", async () 
   assert.deepEqual(secondPage.items.map(({ id }) => id), [itemIds[2]]);
 });
 
-test("question cursors use the RFC 3339 timestamp inside the parsed question", async () => {
+test("answerable question cursors use the parsed RFC 3339 timestamp", async () => {
   const question = (id: string): Record<string, unknown> => ({
     id,
     asker: profileSummary(authorId),
@@ -150,6 +151,9 @@ test("question cursors use the RFC 3339 timestamp inside the parsed question", a
       return profileLookup();
     }
     if (sql.includes("FROM app.questions q")) {
+      assert.match(sql, /q\.recipient_id = CAST\(:viewerId AS uuid\)/u);
+      assert.match(sql, /q\.state = 'pending'/u);
+      assert.match(sql, /q\.reserved_until <= now\(\)/u);
       if (parameters["cursorTimestamp"] === null) {
         return itemIds.map((id) => ({
           question: JSON.stringify(question(id)),
@@ -165,60 +169,15 @@ test("question cursors use the RFC 3339 timestamp inside the parsed question", a
   });
   const repository = new FiveQRepository(database, repositoryConfig);
 
-  const firstPage = await repository.questionInbox("subject", "received", undefined, 2);
+  const firstPage = await repository.answerableQuestions("subject", undefined, 2);
   assert.deepEqual(decodeCursor(firstPage.nextCursor), {
     timestamp: postgresJsonTimestamp,
     id: itemIds[1],
   });
-  const secondPage = await repository.questionInbox(
+  const secondPage = await repository.answerableQuestions(
     "subject",
-    "received",
     firstPage.nextCursor ?? undefined,
     2,
   );
   assert.deepEqual(secondPage.items, [question(itemIds[2])]);
-});
-
-test("notification cursors use the RFC 3339 timestamp inside the parsed notification", async () => {
-  const notification = (id: string): Record<string, unknown> => ({
-    id,
-    type: "like",
-    actor: profileSummary(authorId),
-    questionId: null,
-    reelId,
-    chapterId: null,
-    createdAt: postgresJsonTimestamp,
-    readAt: null,
-  });
-  const database = new ScriptedDatabase((sql, parameters) => {
-    if (sql.includes("FROM app.profiles") && sql.includes("cognito_sub")) {
-      return profileLookup();
-    }
-    if (sql.includes("FROM app.notifications n")) {
-      if (parameters["cursorTimestamp"] === null) {
-        return itemIds.map((id) => ({
-          notification: JSON.stringify(notification(id)),
-          sortTimestamp: postgresScalarTimestamp,
-          sortId: id,
-        }));
-      }
-      assert.equal(parameters["cursorTimestamp"], postgresJsonTimestamp);
-      assert.equal(parameters["cursorId"], itemIds[1]);
-      return [{ notification: JSON.stringify(notification(itemIds[2])) }];
-    }
-    throw new Error(`Unexpected SQL in test: ${sql}`);
-  });
-  const repository = new FiveQRepository(database, repositoryConfig);
-
-  const firstPage = await repository.notifications("subject", undefined, 2);
-  assert.deepEqual(decodeCursor(firstPage.nextCursor), {
-    timestamp: postgresJsonTimestamp,
-    id: itemIds[1],
-  });
-  const secondPage = await repository.notifications(
-    "subject",
-    firstPage.nextCursor ?? undefined,
-    2,
-  );
-  assert.deepEqual(secondPage.items, [notification(itemIds[2])]);
 });

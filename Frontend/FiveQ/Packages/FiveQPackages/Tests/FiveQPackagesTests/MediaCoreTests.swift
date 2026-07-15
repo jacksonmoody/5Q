@@ -1,7 +1,7 @@
 import Foundation
 import FiveQDomain
-import FiveQMedia
 import Testing
+@testable import FiveQMedia
 
 @Test func chapterTimelineIncludesTitleAnswerAndTransitionAtSixtySecondBoundary() throws {
     let chapter = makeChapter(answerDurationMilliseconds: 57_200, transition: .crossfade)
@@ -53,6 +53,51 @@ import Testing
     #expect(throws: MediaTimelineValidationError.invalidCrop(invalidChapter.id)) {
         try MediaTimelineBuilder.build(for: EditRecipe(chapters: [invalidChapter]))
     }
+}
+
+@Test func transitionOverlayColorUsesOnlyTheApplicableTransitionColor() {
+    let selectedAccent = TransitionAccentColor(red: 210, green: 45, blue: 130)
+    var colorDip = makeChapter(transition: .colorDip)
+    colorDip.transitionAccentColor = selectedAccent
+
+    let terminalCrossfade = makeChapter(transition: .crossfade)
+    let nonterminalCrossfade = makeChapter(transition: .crossfade)
+    let cut = makeChapter(transition: .cut)
+
+    #expect(MediaCompositionBuilder.transitionOverlayColor(
+        for: colorDip,
+        isLastChapter: false
+    ) == selectedAccent)
+    #expect(MediaCompositionBuilder.transitionOverlayColor(
+        for: terminalCrossfade,
+        isLastChapter: true
+    ) == .black)
+    #expect(MediaCompositionBuilder.transitionOverlayColor(
+        for: nonterminalCrossfade,
+        isLastChapter: false
+    ) == nil)
+    #expect(MediaCompositionBuilder.transitionOverlayColor(
+        for: cut,
+        isLastChapter: false
+    ) == nil)
+    #expect(MediaCompositionBuilder.transitionOverlayColor(
+        for: cut,
+        isLastChapter: true
+    ) == nil)
+}
+
+@Test func colorDipRevealsTheIncomingTitleCardDuringItsSecondHalf() {
+    let titleRange = MillisecondRange(start: 13_300, duration: 3_000)
+    let timing = MediaCompositionBuilder.titleCardAnimationTiming(
+        priorTransition: .colorDip,
+        titleRange: titleRange
+    )
+
+    #expect(timing.enterDurationMilliseconds == 0)
+    #expect(timing.beginMilliseconds == 13_150)
+    #expect(timing.visibleDurationMilliseconds == 3_150)
+    #expect(MediaCompositionBuilder.dipOpacityValues(revealsNextChapter: true) == [0, 1, 0])
+    #expect(MediaCompositionBuilder.dipOpacityValues(revealsNextChapter: false) == [0, 1, 1])
 }
 
 @Test func mediaFileInspectorComputesChecksumAndRequiresFastStart() async throws {

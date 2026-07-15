@@ -97,7 +97,6 @@ export const questionStateSchema = z.enum([
   "pending",
   "answered",
   "declined",
-  "withdrawn",
 ]);
 
 export const questionSchema = z.object({
@@ -118,44 +117,14 @@ export const createQuestionRequestSchema = z.object({
   sourceChapterId: uuidSchema.nullable().optional(),
 });
 
-export const inboxQuerySchema = z.object({
-  box: z.enum(["received", "sent"]).default("received"),
-  cursor: cursorSchema.optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
-});
-
 export const questionPageSchema = z.object({
   items: z.array(questionSchema),
   nextCursor: z.string().nullable(),
 });
 
-export const notificationSchema = z.object({
-  id: uuidSchema,
-  type: z.enum([
-    "follow",
-    "questionReceived",
-    "questionDeclined",
-    "questionWithdrawn",
-    "reelPublished",
-    "like",
-    "comment",
-  ]),
-  actor: profileSummarySchema.nullable(),
-  questionId: uuidSchema.nullable(),
-  reelId: uuidSchema.nullable(),
-  chapterId: uuidSchema.nullable(),
-  createdAt: timestampSchema,
-  readAt: timestampSchema.nullable(),
-});
-
 export const pageQuerySchema = z.object({
   cursor: cursorSchema.optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-});
-
-export const notificationPageSchema = z.object({
-  items: z.array(notificationSchema),
-  nextCursor: z.string().nullable(),
 });
 
 export const deviceInstallationRequestSchema = z.object({
@@ -169,6 +138,12 @@ export const deviceInstallationResponseSchema = z.object({
   registered: z.boolean(),
 });
 
+export const transitionAccentColorSchema = z.object({
+  red: z.number().int().min(0).max(255),
+  green: z.number().int().min(0).max(255),
+  blue: z.number().int().min(0).max(255),
+});
+
 export const chapterManifestSchema = z
   .object({
     position: z.number().int().min(1).max(5),
@@ -178,7 +153,8 @@ export const chapterManifestSchema = z
     transitionDurationMs: z.number().int().min(0).max(5_000),
     totalDurationMs: z.number().int().min(1).max(60_000),
     theme: z.enum(["light", "dark", "accent"]),
-    transition: z.enum(["cut", "crossfade", "dipToBlack"]),
+    transition: z.enum(["cut", "crossfade", "colorDip"]),
+    transitionAccentColor: transitionAccentColorSchema,
     musicTrackId: uuidSchema.nullable().optional(),
     coverFrameMs: z.number().int().nonnegative(),
   })
@@ -308,7 +284,8 @@ export const reelChapterSchema = z.object({
   transitionDurationMs: z.number().int().nonnegative(),
   totalDurationMs: z.number().int().min(1).max(60_000),
   theme: z.enum(["light", "dark", "accent"]),
-  transition: z.enum(["cut", "crossfade", "dipToBlack"]),
+  transition: z.enum(["cut", "crossfade", "colorDip"]),
+  transitionAccentColor: transitionAccentColorSchema,
   musicTrackId: uuidSchema.nullable(),
   coverFrameMs: z.number().int().nonnegative().nullable(),
 });

@@ -135,17 +135,14 @@ public actor RESTRepository: FiveQRepository {
         ))
     }
 
-    public func inbox(
-        _ box: QuestionInbox,
+    public func answerableQuestions(
         cursor: String?,
         limit: Int
     ) async throws -> CursorPage<Question> {
         try await api.send(APIRequest(
             method: .get,
-            path: "/questions/inbox",
-            queryItems: pageQuery(cursor: cursor, limit: limit) + [
-                URLQueryItem(name: "box", value: box.rawValue),
-            ]
+            path: "/questions/answerable",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
         ))
     }
 
@@ -154,25 +151,6 @@ public actor RESTRepository: FiveQRepository {
             method: .post,
             path: "/questions/\(id.uuidString)/decline",
             headers: mutationHeaders()
-        ))
-    }
-
-    public func withdraw(id: UUID) async throws -> Question {
-        try await api.send(APIRequest(
-            method: .post,
-            path: "/questions/\(id.uuidString)/withdraw",
-            headers: mutationHeaders()
-        ))
-    }
-
-    public func notifications(
-        cursor: String?,
-        limit: Int
-    ) async throws -> CursorPage<AppNotification> {
-        try await api.send(APIRequest(
-            method: .get,
-            path: "/notifications",
-            queryItems: pageQuery(cursor: cursor, limit: limit)
         ))
     }
 

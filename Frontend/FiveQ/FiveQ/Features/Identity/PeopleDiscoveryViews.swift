@@ -10,6 +10,8 @@ import UIKit
 @MainActor
 @Observable
 final class PeopleSuggestionsModel {
+    static let discoveryAttemptedStorageKey = "people.discovery.hasAttempted"
+
     enum Phase: Equatable {
         case idle
         case loading
@@ -24,12 +26,16 @@ final class PeopleSuggestionsModel {
     private(set) var authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
     private(set) var followedProfileIDs: Set<UUID> = []
     private(set) var followingProfileIDs: Set<UUID> = []
+    private(set) var hasAttemptedDiscovery: Bool
 
     private let repository: any ProfileRepository
     private let store = CNContactStore()
+    private let defaults: UserDefaults
 
-    init(repository: any ProfileRepository) {
+    init(repository: any ProfileRepository, defaults: UserDefaults = .standard) {
         self.repository = repository
+        self.defaults = defaults
+        hasAttemptedDiscovery = defaults.bool(forKey: Self.discoveryAttemptedStorageKey)
     }
 
     var canContinueOnboarding: Bool {
@@ -63,6 +69,7 @@ final class PeopleSuggestionsModel {
 
     func findMatches(requestPermission: Bool = true) async {
         guard phase != .loading else { return }
+        recordDiscoveryAttempt()
         authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
 
         do {
@@ -116,6 +123,12 @@ final class PeopleSuggestionsModel {
         authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
         followedProfileIDs = []
         followingProfileIDs = []
+    }
+
+    func recordDiscoveryAttempt() {
+        guard !hasAttemptedDiscovery else { return }
+        hasAttemptedDiscovery = true
+        defaults.set(true, forKey: Self.discoveryAttemptedStorageKey)
     }
 
     private func contactNameHashes() throws -> [String] {
@@ -206,6 +219,7 @@ struct PeopleSuggestionsCard: View {
 
             if model.authorizationStatus == .limited {
                 Button {
+                    model.recordDiscoveryAttempt()
                     showingContactAccessPicker = true
                 } label: {
                     Label("Choose More Contacts", systemImage: "person.crop.circle.badge.plus")
@@ -362,6 +376,7 @@ struct PeopleSuggestionsCard: View {
         } else if model.authorizationStatus == .denied {
             if shouldShowOpenSettings {
                 Button {
+                    model.recordDiscoveryAttempt()
                     guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
                     openURL(settingsURL)
                 } label: {

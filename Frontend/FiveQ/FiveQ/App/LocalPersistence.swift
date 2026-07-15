@@ -108,7 +108,12 @@ final class LocalPersistenceController {
                 updatedAt: recipe.updatedAt
             ))
         }
-        try context.save()
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     func recipe(id: UUID) throws -> EditRecipe? {

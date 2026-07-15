@@ -55,13 +55,8 @@ public protocol ProfileRepository: Sendable {
 
 public protocol QuestionRepository: Sendable {
     func send(_ input: QuestionInput, idempotencyKey: UUID) async throws -> Question
-    func inbox(_ box: QuestionInbox, cursor: String?, limit: Int) async throws -> CursorPage<Question>
+    func answerableQuestions(cursor: String?, limit: Int) async throws -> CursorPage<Question>
     func decline(id: UUID) async throws -> Question
-    func withdraw(id: UUID) async throws -> Question
-}
-
-public protocol NotificationRepository: Sendable {
-    func notifications(cursor: String?, limit: Int) async throws -> CursorPage<AppNotification>
 }
 
 public protocol ReelRepository: Sendable {
@@ -112,7 +107,6 @@ public protocol PublishRepository: Sendable {
 public protocol FiveQRepository:
     ProfileRepository,
     QuestionRepository,
-    NotificationRepository,
     ReelRepository,
     EngagementRepository,
     PublishRepository

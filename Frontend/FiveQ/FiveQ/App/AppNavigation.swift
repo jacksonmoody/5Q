@@ -5,7 +5,7 @@ import SwiftUI
 enum AppTab: String, CaseIterable, Hashable, Identifiable, Sendable {
     case home
     case ask
-    case inbox
+    case answer
     case me
 
     var id: Self { self }
@@ -14,7 +14,7 @@ enum AppTab: String, CaseIterable, Hashable, Identifiable, Sendable {
         switch self {
         case .home: "Home"
         case .ask: "Ask"
-        case .inbox: "Inbox"
+        case .answer: "Answer"
         case .me: "Me"
         }
     }
@@ -23,7 +23,7 @@ enum AppTab: String, CaseIterable, Hashable, Identifiable, Sendable {
         switch self {
         case .home: "house"
         case .ask: "plus.bubble"
-        case .inbox: "tray"
+        case .answer: "video"
         case .me: "person.crop.circle"
         }
     }
@@ -65,8 +65,7 @@ struct DeepLinkResolution {
         switch route {
         case .profile: tab = .ask
         case .reel: tab = .home
-        case .question, .notifications: tab = .inbox
-        case .creator: tab = .inbox
+        case .question, .creator: tab = .answer
         case .settings: tab = .me
         }
     }

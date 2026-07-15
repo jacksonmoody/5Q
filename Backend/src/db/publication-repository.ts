@@ -894,9 +894,9 @@ export class PublicationRepository {
     eventId: string,
     attempt: ValidatorAttempt,
     media: ValidatedMedia,
-  ): Promise<{ reelId: string; notificationRecipientIds: string[] }> {
+  ): Promise<{ reelId: string; pushRecipientIds: string[] }> {
     let reelId = "";
-    let notificationRecipientIds: string[] = [];
+    let pushRecipientIds: string[] = [];
     await this.database.transaction(async (transaction) => {
       const ownedEvent = await transaction.query<Row>(`
         SELECT id::text AS "id"
@@ -963,7 +963,7 @@ export class PublicationRepository {
       ) {
         throw new DomainError(409, "question_reservation_lost", "A question reservation was lost.");
       }
-      notificationRecipientIds = [
+      pushRecipientIds = [
         ...new Set(questions.map((row) => requiredString(row, "askerId"))),
       ];
 
@@ -1029,13 +1029,16 @@ export class PublicationRepository {
             asker_id, asker_handle, asker_display_name, asker_avatar_url,
             timeline_start_ms, title_duration_ms,
             answer_duration_ms, transition_duration_ms, total_duration_ms,
-            theme, transition, music_track_id, cover_frame_ms
+            theme, transition,
+            transition_accent_red, transition_accent_green, transition_accent_blue,
+            music_track_id, cover_frame_ms
           ) VALUES (
             CAST(:chapterId AS uuid), CAST(:reelId AS uuid), :position,
             CAST(:questionId AS uuid), :questionText, CAST(:askerId AS uuid),
             :askerHandle, :askerDisplayName, :askerAvatarUrl,
             :timelineStartMs, :titleDurationMs, :answerDurationMs,
             :transitionDurationMs, :totalDurationMs, :theme, :transition,
+            :transitionAccentRed, :transitionAccentGreen, :transitionAccentBlue,
             CAST(:musicTrackId AS uuid), :coverFrameMs
           )
         `, {
@@ -1055,26 +1058,11 @@ export class PublicationRepository {
           totalDurationMs: chapter.totalDurationMs,
           theme: chapter.theme,
           transition: chapter.transition,
+          transitionAccentRed: chapter.transitionAccentColor.red,
+          transitionAccentGreen: chapter.transitionAccentColor.green,
+          transitionAccentBlue: chapter.transitionAccentColor.blue,
           musicTrackId: chapter.musicTrackId ?? null,
           coverFrameMs: chapter.coverFrameMs,
-        });
-        await transaction.query(`
-          INSERT INTO app.notifications (
-            id, recipient_id, actor_id, type, question_id, reel_id,
-            chapter_id, deduplication_key
-          ) VALUES (
-            CAST(:notificationId AS uuid), CAST(:recipientId AS uuid),
-            CAST(:creatorId AS uuid), 'reelPublished', CAST(:questionId AS uuid),
-            CAST(:reelId AS uuid), CAST(:chapterId AS uuid), :deduplicationKey
-          ) ON CONFLICT (deduplication_key) DO NOTHING
-        `, {
-          notificationId: randomUUID(),
-          recipientId: requiredString(question, "askerId"),
-          creatorId: attempt.creatorId,
-          questionId: chapter.questionId,
-          reelId,
-          chapterId,
-          deduplicationKey: `attempt:${attempt.id}:question:${chapter.questionId}:answered`,
         });
         timelineStartMs += chapter.totalDurationMs;
       }
@@ -1101,6 +1089,6 @@ export class PublicationRepository {
         WHERE id = CAST(:eventId AS uuid)
       `, { eventId });
     });
-    return { reelId, notificationRecipientIds };
+    return { reelId, pushRecipientIds };
   }
 }

@@ -7,7 +7,6 @@ public enum FiveQRoute: Hashable, Sendable {
     case reel(UUID)
     case question(UUID)
     case creator(UUID?)
-    case notifications
     case settings
 
     public init?(url: URL) {
@@ -36,7 +35,6 @@ public enum FiveQRoute: Hashable, Sendable {
             self = .question(id)
         case "creator":
             self = .creator(parts.count > 1 ? UUID(uuidString: String(parts[1])) : nil)
-        case "notifications": self = .notifications
         case "settings": self = .settings
         default: return nil
         }

@@ -32,6 +32,10 @@ private let previewFriendID = UUID(
     uuidString: "64D1FA3B-701A-4A92-B8A4-3BCB73A4B157"
 )!
 
+private let previewQuestionID = UUID(
+    uuidString: "6AD606D3-F175-4CE1-84DC-C3AD8F0348C1"
+)!
+
 private let previewReelID = UUID(
     uuidString: "9CB3DF4B-10AA-4711-97A8-A94F064AE95A"
 )!
@@ -176,18 +180,22 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("09 · Inbox · Received") {
+#Preview("09 · Answer · Questions") {
     FiveQPreviewHost { dependencies in
         NavigationStack {
-            InboxView(dependencies: dependencies)
+            CreatorView(draftID: nil, dependencies: dependencies)
         }
     }
 }
 
-#Preview("10 · Creator · Questions") {
+#Preview("10 · Answer · Highlighted Question") {
     FiveQPreviewHost { dependencies in
         NavigationStack {
-            CreatorView(draftID: nil, dependencies: dependencies)
+            CreatorView(
+                draftID: nil,
+                highlightedQuestionID: previewQuestionID,
+                dependencies: dependencies
+            )
         }
     }
 }

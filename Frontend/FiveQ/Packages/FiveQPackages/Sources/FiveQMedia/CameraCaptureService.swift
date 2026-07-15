@@ -45,6 +45,7 @@ public actor CameraCaptureService: CameraCaptureServicing {
     private let recordingDelegate = MovieRecordingDelegate()
     private var isConfigured = false
     private var activeDestination: URL?
+    private var activeSessionOwnerID: UUID?
 
     public init() {}
 
@@ -58,13 +59,30 @@ public actor CameraCaptureService: CameraCaptureServicing {
     }
 
     public func startSession() {
+        activeSessionOwnerID = nil
         guard isConfigured, !session.isRunning else { return }
         session.startRunning()
     }
 
     public func stopSession() async {
+        activeSessionOwnerID = nil
         await cancelRecording()
         guard session.isRunning else { return }
+        session.stopRunning()
+    }
+
+    public func startSession(ownerID: UUID) {
+        guard isConfigured else { return }
+        activeSessionOwnerID = ownerID
+        guard !session.isRunning else { return }
+        session.startRunning()
+    }
+
+    public func stopSession(ownerID: UUID) async {
+        guard activeSessionOwnerID == ownerID else { return }
+        activeSessionOwnerID = nil
+        await cancelRecording()
+        guard activeSessionOwnerID == nil, session.isRunning else { return }
         session.stopRunning()
     }
 
