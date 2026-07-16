@@ -357,6 +357,74 @@ export class FiveQRepository {
     });
   }
 
+  public async followersForProfile(
+    subject: string,
+    profileId: string,
+    cursorValue: string | undefined,
+    limit: number,
+  ): Promise<{ items: unknown[]; nextCursor: string | null }> {
+    return this.relationshipProfiles(subject, profileId, "followers", cursorValue, limit);
+  }
+
+  public async followingForProfile(
+    subject: string,
+    profileId: string,
+    cursorValue: string | undefined,
+    limit: number,
+  ): Promise<{ items: unknown[]; nextCursor: string | null }> {
+    return this.relationshipProfiles(subject, profileId, "following", cursorValue, limit);
+  }
+
+  private async relationshipProfiles(
+    subject: string,
+    profileId: string,
+    relationship: "followers" | "following",
+    cursorValue: string | undefined,
+    limit: number,
+  ): Promise<{ items: unknown[]; nextCursor: string | null }> {
+    await this.profileIdForSubject(subject);
+    const cursor = decodeSearchCursor(cursorValue);
+    const profileJoin = relationship === "followers"
+      ? "p.id = f.follower_id"
+      : "p.id = f.followed_id";
+    const profileFilter = relationship === "followers"
+      ? "f.followed_id = CAST(:profileId AS uuid)"
+      : "f.follower_id = CAST(:profileId AS uuid)";
+    const rows = await this.database.query<Row>(`
+      SELECT ${profileSummaryProjection("p")} AS "profile",
+             lower(p.handle) AS "sortHandle", p.id::text AS "sortId"
+      FROM app.follows f
+      JOIN app.profiles p ON ${profileJoin}
+      WHERE ${profileFilter}
+        AND p.account_state = 'active'
+        AND p.handle IS NOT NULL AND p.display_name IS NOT NULL
+        AND (
+          CAST(:cursorHandle AS text) IS NULL
+          OR (lower(p.handle), p.id) > (
+            CAST(:cursorHandle AS text), CAST(:cursorId AS uuid)
+          )
+        )
+      ORDER BY lower(p.handle), p.id
+      LIMIT :rowLimit
+    `, {
+      profileId,
+      cursorHandle: cursor?.handle ?? null,
+      cursorId: cursor?.id ?? null,
+      rowLimit: limit + 1,
+    }, { retryTransient: true });
+    const visible = rows.slice(0, limit);
+    const last = visible.at(-1);
+    return profilePageSchema.parse({
+      items: visible.map((row) => jsonColumn(row, "profile")),
+      nextCursor: rows.length > limit && last !== undefined
+        ? encodeCursor({
+            handle: requiredString(last, "sortHandle"),
+            id: requiredString(last, "sortId"),
+          })
+        : null,
+    });
+  }
+
   public async setFollowing(
     subject: string,
     followedProfileId: string,

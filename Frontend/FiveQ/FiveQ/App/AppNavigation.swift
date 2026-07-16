@@ -63,7 +63,7 @@ struct DeepLinkResolution {
         guard let route = FiveQRoute(url: url) else { return nil }
         self.route = route
         switch route {
-        case .profile: tab = .ask
+        case .profile, .followers, .following: tab = .ask
         case .reel: tab = .home
         case .question, .creator: tab = .answer
         case .settings: tab = .me

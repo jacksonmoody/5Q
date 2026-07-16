@@ -344,7 +344,13 @@ private struct CommentRow: View {
                         .foregroundStyle(FiveQColor.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Text(comment.createdAt, style: .relative)
+                    Text(
+                        comment.createdAt,
+                        format: .relative(
+                            presentation: .numeric,
+                            unitsStyle: .abbreviated
+                        )
+                    )
                         .font(.caption2)
                         .foregroundStyle(FiveQColor.secondary)
                 }

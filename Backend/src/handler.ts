@@ -64,6 +64,8 @@ const knownRoutes = new Set([
   "POST /v1/me/avatar-upload",
   "GET /v1/profiles",
   "GET /v1/profiles/{id}",
+  "GET /v1/profiles/{id}/followers",
+  "GET /v1/profiles/{id}/following",
   "PUT /v1/profiles/{id}/follow",
   "DELETE /v1/profiles/{id}/follow",
   "POST /v1/contacts/matches",
@@ -314,6 +316,30 @@ async function dispatch(
       value: await dependencies.repository.getProfile(
         authenticatedSubject,
         pathId(event, "id"),
+      ),
+    };
+  }
+  if (route === "GET /v1/profiles/{id}/followers") {
+    const query = pageQuerySchema.parse(event.queryStringParameters ?? {});
+    return {
+      statusCode: 200,
+      value: await dependencies.repository.followersForProfile(
+        authenticatedSubject,
+        pathId(event, "id"),
+        query.cursor,
+        query.limit,
+      ),
+    };
+  }
+  if (route === "GET /v1/profiles/{id}/following") {
+    const query = pageQuerySchema.parse(event.queryStringParameters ?? {});
+    return {
+      statusCode: 200,
+      value: await dependencies.repository.followingForProfile(
+        authenticatedSubject,
+        pathId(event, "id"),
+        query.cursor,
+        query.limit,
       ),
     };
   }

@@ -44,6 +44,19 @@ public struct TransitionAccentColor: Codable, Hashable, Sendable {
     public var redComponent: Double { Double(red) / 255 }
     public var greenComponent: Double { Double(green) / 255 }
     public var blueComponent: Double { Double(blue) / 255 }
+
+    public var usesDarkForeground: Bool {
+        let luminance = 0.2126 * Self.linearized(redComponent)
+            + 0.7152 * Self.linearized(greenComponent)
+            + 0.0722 * Self.linearized(blueComponent)
+        return luminance > 0.179
+    }
+
+    private static func linearized(_ component: Double) -> Double {
+        component <= 0.04045
+            ? component / 12.92
+            : pow((component + 0.055) / 1.055, 2.4)
+    }
 }
 
 public struct LocalMediaReference: Codable, Hashable, Sendable {

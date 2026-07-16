@@ -1,5 +1,7 @@
+@preconcurrency import AVFoundation
 import FiveQDesign
 import FiveQDomain
+import FiveQMedia
 import Observation
 import SwiftUI
 
@@ -63,6 +65,110 @@ final class ProfileSearchModel {
         } catch {
             guard currentQuery == query else { return }
             errorMessage = "More search results could not be loaded."
+        }
+    }
+}
+
+enum ProfileConnectionKind: Hashable, Sendable {
+    case followers
+    case following
+
+    var title: String {
+        switch self {
+        case .followers: "Followers"
+        case .following: "Following"
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .followers: "No one follows this profile yet."
+        case .following: "This profile isn’t following anyone yet."
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class ProfileConnectionsModel {
+    var profiles: [ProfileSummary] = []
+    var isLoading = false
+    var isLoadingMore = false
+    var hasLoaded = false
+    var errorMessage: String?
+
+    private let repository: any ProfileRepository
+    private var nextCursor: String?
+
+    init(repository: any ProfileRepository) {
+        self.repository = repository
+    }
+
+    func load(profileID: UUID, kind: ProfileConnectionKind) async {
+        isLoading = true
+        hasLoaded = false
+        errorMessage = nil
+        defer {
+            isLoading = false
+            hasLoaded = true
+        }
+        do {
+            let page = try await page(
+                profileID: profileID,
+                kind: kind,
+                cursor: nil
+            )
+            guard !Task.isCancelled else { return }
+            profiles = page.items
+            nextCursor = page.nextCursor
+        } catch is CancellationError {
+            return
+        } catch {
+            profiles = []
+            nextCursor = nil
+            errorMessage = "This list could not be loaded."
+        }
+    }
+
+    func loadMoreIfNeeded(
+        after profile: ProfileSummary,
+        profileID: UUID,
+        kind: ProfileConnectionKind
+    ) async {
+        guard profile.id == profiles.last?.id,
+              let cursor = nextCursor,
+              !isLoadingMore
+        else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        do {
+            let nextPage = try await page(
+                profileID: profileID,
+                kind: kind,
+                cursor: cursor
+            )
+            guard !Task.isCancelled else { return }
+            let knownIDs = Set(profiles.map(\.id))
+            profiles.append(contentsOf: nextPage.items.filter { !knownIDs.contains($0.id) })
+            nextCursor = nextPage.nextCursor
+            errorMessage = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = "More profiles could not be loaded."
+        }
+    }
+
+    private func page(
+        profileID: UUID,
+        kind: ProfileConnectionKind,
+        cursor: String?
+    ) async throws -> CursorPage<ProfileSummary> {
+        switch kind {
+        case .followers:
+            try await repository.followers(profileID: profileID, cursor: cursor, limit: 25)
+        case .following:
+            try await repository.following(profileID: profileID, cursor: cursor, limit: 25)
         }
     }
 }
@@ -173,12 +279,19 @@ private final class ProfileDetailModel {
 @MainActor
 struct ProfileDetailView: View {
     let profileID: UUID
+    let viewerProfileID: UUID?
     let dependencies: AppDependencies
     @State private var model: ProfileDetailModel
+    @State private var selectedReel: Reel?
     @Environment(TabRouter.self) private var router
 
-    init(profileID: UUID, dependencies: AppDependencies) {
+    init(
+        profileID: UUID,
+        viewerProfileID: UUID? = nil,
+        dependencies: AppDependencies
+    ) {
         self.profileID = profileID
+        self.viewerProfileID = viewerProfileID
         self.dependencies = dependencies
         _model = State(initialValue: ProfileDetailModel(
             profiles: dependencies.repository,
@@ -190,7 +303,11 @@ struct ProfileDetailView: View {
         List {
             if let profile = model.profile {
                 VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-                    ProfileHeader(profile: profile)
+                    ProfileHeader(
+                        profile: profile,
+                        showFollowers: { router.navigate(to: .followers(profile.id)) },
+                        showFollowing: { router.navigate(to: .following(profile.id)) }
+                    )
 
                     if profile.isFollowedByViewer {
                         HStack(spacing: FiveQSpacing.small) {
@@ -209,6 +326,7 @@ struct ProfileDetailView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .fiveQSecondaryAction()
+                            .disabled(profile.id == viewerProfileID)
                         }
                     } else {
                         Button {
@@ -218,6 +336,7 @@ struct ProfileDetailView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .fiveQPrimaryAction()
+                        .disabled(profile.id == viewerProfileID)
                     }
                 }
                 .fiveQCard()
@@ -230,7 +349,13 @@ struct ProfileDetailView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-                if model.reels.isEmpty {
+                if model.isLoading && model.reels.isEmpty {
+                    ProgressView("Loading videos…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, FiveQSpacing.xLarge)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                } else if model.reels.isEmpty {
                     FiveQEmptyStateView(
                         title: "No Videos Yet",
                         message: "Published answers will appear here.",
@@ -239,16 +364,17 @@ struct ProfileDetailView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
-                ForEach(model.reels) { reel in
-                    Button {
-                        router.navigate(to: .reel(reel.id))
-                    } label: {
-                        ReelSummaryRow(reel: reel)
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(.rect)
-                    .listRowBackground(FiveQColor.surface)
-                    .task { await model.loadMoreIfNeeded(after: reel) }
+
+                if !model.reels.isEmpty {
+                    ProfileVideoGrid(
+                        reels: model.reels,
+                        repository: dependencies.repository,
+                        select: { selectedReel = $0 },
+                        loadMore: { await model.loadMoreIfNeeded(after: $0) }
+                    )
+                    .listRowInsets(.init())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
                 if model.isLoadingMore {
                     ProgressView()
@@ -286,6 +412,9 @@ struct ProfileDetailView: View {
         .fiveQScreenBackground()
         .navigationTitle(model.profile.map { "@\($0.handle)" } ?? "Profile")
         .task(id: profileID) { await model.load(id: profileID) }
+        .fullScreenCover(item: $selectedReel) { reel in
+            ProfileReelPlayerView(reelID: reel.id, dependencies: dependencies)
+        }
     }
 }
 
@@ -295,6 +424,7 @@ struct MeView: View {
     let dependencies: AppDependencies
     @Environment(TabRouter.self) private var router
     @State private var model: ProfileDetailModel
+    @State private var selectedReel: Reel?
 
     init(session: SessionController, dependencies: AppDependencies) {
         self.session = session
@@ -309,7 +439,11 @@ struct MeView: View {
         List {
             if let profile = session.authenticatedProfile {
                 VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-                    ProfileHeader(profile: profile)
+                    ProfileHeader(
+                        profile: profile,
+                        showFollowers: { router.navigate(to: .followers(profile.id)) },
+                        showFollowing: { router.navigate(to: .following(profile.id)) }
+                    )
 
                     HStack(spacing: FiveQSpacing.small) {
                         Button {
@@ -360,16 +494,16 @@ struct MeView: View {
                     .listRowSeparator(.hidden)
                 }
 
-                ForEach(model.reels) { reel in
-                    Button {
-                        router.navigate(to: .reel(reel.id))
-                    } label: {
-                        ReelSummaryRow(reel: reel)
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(.rect)
-                    .listRowBackground(FiveQColor.surface)
-                    .task { await model.loadMoreIfNeeded(after: reel) }
+                if !model.reels.isEmpty {
+                    ProfileVideoGrid(
+                        reels: model.reels,
+                        repository: dependencies.repository,
+                        select: { selectedReel = $0 },
+                        loadMore: { await model.loadMoreIfNeeded(after: $0) }
+                    )
+                    .listRowInsets(.init())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
                 if model.isLoadingMore {
                     ProgressView()
@@ -395,6 +529,90 @@ struct MeView: View {
         .task(id: session.authenticatedProfile?.id) {
             guard let profileID = session.authenticatedProfile?.id else { return }
             await model.loadReels(id: profileID)
+        }
+        .fullScreenCover(item: $selectedReel) { reel in
+            ProfileReelPlayerView(reelID: reel.id, dependencies: dependencies)
+        }
+    }
+}
+
+@MainActor
+struct ProfileConnectionsView: View {
+    let profileID: UUID
+    let kind: ProfileConnectionKind
+    @State private var model: ProfileConnectionsModel
+    @Environment(TabRouter.self) private var router
+
+    init(profileID: UUID, kind: ProfileConnectionKind, dependencies: AppDependencies) {
+        self.profileID = profileID
+        self.kind = kind
+        _model = State(initialValue: ProfileConnectionsModel(
+            repository: dependencies.repository
+        ))
+    }
+
+    var body: some View {
+        List {
+            if model.isLoading && model.profiles.isEmpty {
+                ProgressView("Loading \(kind.title.lowercased())…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, FiveQSpacing.xLarge)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else if model.hasLoaded && model.profiles.isEmpty {
+                FiveQEmptyStateView(
+                    title: "No \(kind.title) Yet",
+                    message: model.errorMessage ?? kind.emptyMessage,
+                    systemImage: "person.2"
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+
+            ForEach(model.profiles) { profile in
+                Button {
+                    router.navigate(to: .profile(profile.id))
+                } label: {
+                    ProfileSummaryRow(profile: profile)
+                }
+                .buttonStyle(.plain)
+                .contentShape(.rect)
+                .listRowBackground(FiveQColor.surface)
+                .task {
+                    await model.loadMoreIfNeeded(
+                        after: profile,
+                        profileID: profileID,
+                        kind: kind
+                    )
+                }
+            }
+
+            if model.isLoadingMore {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+
+            if let message = model.errorMessage, !model.profiles.isEmpty {
+                FiveQInlineNotice(
+                    message: message,
+                    systemImage: "info.circle",
+                    tint: FiveQColor.secondary
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .fiveQScreenBackground()
+        .navigationTitle(kind.title)
+        .task(id: profileID) {
+            await model.load(profileID: profileID, kind: kind)
+        }
+        .refreshable {
+            await model.load(profileID: profileID, kind: kind)
         }
     }
 }
@@ -522,6 +740,8 @@ struct ProfileSummaryRow: View {
 
 private struct ProfileHeader: View {
     let profile: Profile
+    let showFollowers: () -> Void
+    let showFollowing: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
@@ -550,13 +770,21 @@ private struct ProfileHeader: View {
             }
 
             HStack(spacing: 0) {
-                ProfileMetric(value: profile.followerCount, label: "Followers")
+                ProfileMetric(
+                    value: profile.followerCount,
+                    label: "Followers",
+                    action: showFollowers
+                )
 
                 Rectangle()
                     .fill(FiveQColor.divider)
                     .frame(width: 1, height: 34)
 
-                ProfileMetric(value: profile.followingCount, label: "Following")
+                ProfileMetric(
+                    value: profile.followingCount,
+                    label: "Following",
+                    action: showFollowing
+                )
             }
             .padding(.top, FiveQSpacing.xSmall)
         }
@@ -566,47 +794,157 @@ private struct ProfileHeader: View {
 private struct ProfileMetric: View {
     let value: Int
     let label: String
+    let action: () -> Void
 
     var body: some View {
-        VStack(spacing: FiveQSpacing.xSmall) {
-            Text(value, format: .number)
-                .font(.headline.monospacedDigit())
-                .foregroundStyle(FiveQColor.ink)
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(FiveQColor.secondary)
+        Button(action: action) {
+            VStack(spacing: FiveQSpacing.xSmall) {
+                Text(value, format: .number)
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(FiveQColor.ink)
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(FiveQColor.secondary)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(.plain)
+        .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(value) \(label.lowercased())")
+        .accessibilityHint("Shows \(label.lowercased())")
     }
 }
 
-struct ReelSummaryRow: View {
-    let reel: Reel
+@MainActor
+private struct ProfileVideoGrid: View {
+    let reels: [Reel]
+    let repository: any ReelRepository
+    let select: (Reel) -> Void
+    let loadMore: (Reel) async -> Void
+
+    @State private var thumbnails: [UUID: CGImage] = [:]
+    @State private var loadingReelIDs: Set<UUID> = []
+    @State private var failedReelIDs: Set<UUID> = []
+
+    private let columns = Array(
+        repeating: GridItem(.flexible(minimum: 0), spacing: 1),
+        count: 3
+    )
 
     var body: some View {
-        HStack(alignment: .center, spacing: FiveQSpacing.medium) {
-            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                Text(reel.chapters.first?.questionText ?? "Q&A Video")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(FiveQColor.ink)
-                    .lineLimit(2)
-                Label(
-                    "\(reel.chapters.count) chapter\(reel.chapters.count == 1 ? "" : "s")",
-                    systemImage: "rectangle.stack"
+        LazyVGrid(columns: columns, spacing: 1) {
+            ForEach(Array(reels.enumerated()), id: \.element.id) { index, reel in
+                Button {
+                    select(reel)
+                } label: {
+                    ProfileVideoGridCell(
+                        reel: reel,
+                        thumbnail: thumbnails[reel.id],
+                        failedToLoad: failedReelIDs.contains(reel.id),
+                        cornerRadii: cornerRadii(for: index)
+                    )
+                }
+                .buttonStyle(.plain)
+                .contentShape(.rect)
+                .accessibilityLabel(reel.chapters.first?.questionText ?? "Q&A Video")
+                .accessibilityValue(
+                    "\(reel.uniqueViewCount) view\(reel.uniqueViewCount == 1 ? "" : "s")"
                 )
-                .font(.caption)
-                .foregroundStyle(FiveQColor.secondary)
+                .accessibilityHint("Plays the video full screen")
+                .task(id: reel.id) {
+                    await loadThumbnail(for: reel)
+                }
+                .task {
+                    await loadMore(reel)
+                }
+            }
+        }
+        .padding(.horizontal, FiveQSpacing.small)
+    }
+
+    private func cornerRadii(for index: Int) -> RectangleCornerRadii {
+        let columnCount = 3
+        let column = index % columnCount
+        let lastRowStart = ((reels.count - 1) / columnCount) * columnCount
+        let lastColumn = (reels.count - 1) % columnCount
+        let firstRowLastColumn = min(reels.count, columnCount) - 1
+        let isFirstRow = index < columnCount
+        let isLastRow = index >= lastRowStart
+        let radius = FiveQRadius.medium
+
+        return RectangleCornerRadii(
+            topLeading: isFirstRow && column == 0 ? radius : 0,
+            bottomLeading: isLastRow && column == 0 ? radius : 0,
+            bottomTrailing: isLastRow && column == lastColumn ? radius : 0,
+            topTrailing: isFirstRow && column == firstRowLastColumn ? radius : 0
+        )
+    }
+
+    private func loadThumbnail(for reel: Reel) async {
+        guard thumbnails[reel.id] == nil,
+              !failedReelIDs.contains(reel.id),
+              loadingReelIDs.insert(reel.id).inserted
+        else { return }
+        defer { loadingReelIDs.remove(reel.id) }
+
+        do {
+            let session = try await repository.playbackSession(reelID: reel.id)
+            let asset = try PlaybackAssetFactory.makeAsset(session: session)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 480, height: 640)
+            let coverTime = CMTime(
+                value: Int64(reel.media.coverFrameMilliseconds),
+                timescale: 1_000
+            )
+            let image = try await generator.image(at: coverTime).image
+            guard !Task.isCancelled else { return }
+            thumbnails[reel.id] = image
+        } catch is CancellationError {
+            return
+        } catch {
+            failedReelIDs.insert(reel.id)
+        }
+    }
+}
+
+private struct ProfileVideoGridCell: View {
+    let reel: Reel
+    let thumbnail: CGImage?
+    let failedToLoad: Bool
+    let cornerRadii: RectangleCornerRadii
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.black
+
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else if !failedToLoad {
+                ProgressView()
+                    .tint(.white)
             }
 
-            Spacer(minLength: FiveQSpacing.small)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.62)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
 
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(FiveQColor.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "play.fill")
+                Text(reel.uniqueViewCount, format: .number.notation(.compactName))
+            }
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
+            .padding(12)
         }
-        .padding(.vertical, FiveQSpacing.xSmall)
-        .contentShape(.rect)
+        .aspectRatio(3 / 4, contentMode: .fit)
+        .clipShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: .continuous))
     }
 }

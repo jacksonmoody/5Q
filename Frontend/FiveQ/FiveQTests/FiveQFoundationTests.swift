@@ -69,6 +69,25 @@ func answerSelectionEnforcesFiveQuestionLimit() throws {
 }
 
 @MainActor
+@Test("Deleting a saved draft removes it from persistence and the visible list")
+func deletingSavedDraftRemovesItFromPersistenceAndList() throws {
+    let dependencies = try AppDependencies.mock()
+    let model = CreatorModel(draftID: nil, dependencies: dependencies)
+    let deletedDraft = EditRecipe(id: creatorTestUUID(550))
+    let retainedDraft = EditRecipe(id: creatorTestUUID(551))
+    try dependencies.persistence.save(recipe: deletedDraft)
+    try dependencies.persistence.save(recipe: retainedDraft)
+    model.savedDrafts = [deletedDraft, retainedDraft]
+
+    model.deleteDraft(deletedDraft)
+
+    #expect(try dependencies.persistence.recipe(id: deletedDraft.id) == nil)
+    #expect(try dependencies.persistence.recipe(id: retainedDraft.id) != nil)
+    #expect(model.savedDrafts.map(\.id) == [retainedDraft.id])
+    #expect(model.message == nil)
+}
+
+@MainActor
 @Test("Recording advances through missing clips in chapter order")
 func recordingAdvancesThroughMissingClips() throws {
     let dependencies = try AppDependencies.mock()

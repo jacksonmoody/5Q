@@ -86,6 +86,18 @@ import Testing
     ) == nil)
 }
 
+@Test func accentTitlePaletteUsesTheSelectedChapterAccent() throws {
+    let selectedAccent = TransitionAccentColor(red: 244, green: 196, blue: 84)
+    let palette = TitlePalette(theme: .accent, accentColor: selectedAccent)
+    let background = try #require(palette.background.components)
+    let primaryText = try #require(palette.primaryText.components)
+
+    #expect(abs(background[0] - CGFloat(selectedAccent.redComponent)) < 0.000_1)
+    #expect(abs(background[1] - CGFloat(selectedAccent.greenComponent)) < 0.000_1)
+    #expect(abs(background[2] - CGFloat(selectedAccent.blueComponent)) < 0.000_1)
+    #expect(primaryText[0] == 0)
+}
+
 @Test func colorDipRevealsTheIncomingTitleCardDuringItsSecondHalf() {
     let titleRange = MillisecondRange(start: 13_300, duration: 3_000)
     let timing = MediaCompositionBuilder.titleCardAnimationTiming(

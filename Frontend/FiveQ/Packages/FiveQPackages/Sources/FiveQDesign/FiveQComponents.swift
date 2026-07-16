@@ -221,13 +221,22 @@ public struct FiveQInlineNotice: View {
 
 public struct FiveQEmptyStateView: View {
     private let title: String
-    private let message: String
+    private let message: AttributedString
     private let systemImage: String
+    private let messageContainsLink: Bool
 
     public init(title: String, message: String, systemImage: String) {
         self.title = title
+        self.message = AttributedString(message)
+        self.systemImage = systemImage
+        messageContainsLink = false
+    }
+
+    public init(title: String, message: AttributedString, systemImage: String) {
+        self.title = title
         self.message = message
         self.systemImage = systemImage
+        messageContainsLink = true
     }
 
     public var body: some View {
@@ -257,7 +266,7 @@ public struct FiveQEmptyStateView: View {
         }
         .frame(maxWidth: 360)
         .padding(FiveQSpacing.large)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: messageContainsLink ? .contain : .combine)
     }
 }
 

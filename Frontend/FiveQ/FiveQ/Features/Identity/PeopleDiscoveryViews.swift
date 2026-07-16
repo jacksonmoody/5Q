@@ -416,21 +416,10 @@ struct PeopleSuggestionsCard: View {
         Button {
             Task { await model.findMatches() }
         } label: {
-            findContactsButtonLabel
+            Label("Find Contacts", systemImage: "person.badge.plus")
+                    .frame(maxWidth: .infinity)
         }
         .disabled(model.phase == .loading)
-    }
-
-    @ViewBuilder
-    private var findContactsButtonLabel: some View {
-        switch style {
-        case .card:
-            Label("Find People I Know", systemImage: "person.badge.plus")
-                .frame(maxWidth: .infinity)
-        case .onboarding:
-            Label("Find People I Know", systemImage: "person.badge.plus")
-                .frame(maxWidth: .infinity)
-        }
     }
 
     private var isFailure: Bool {

@@ -117,7 +117,10 @@ private struct MainTabView: View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: AppTab.home.systemImage, value: AppTab.home) {
                 tabStack(tab: .home, router: homeRouter) {
-                    FeedView(dependencies: dependencies)
+                    FeedView(
+                        dependencies: dependencies,
+                        openAsk: { selectedTab = .ask }
+                    )
                 }
             }
             Tab("Ask", systemImage: AppTab.ask.systemImage, value: AppTab.ask) {
@@ -180,7 +183,23 @@ private struct MainTabView: View {
     private func destinationView(_ route: FiveQRoute) -> some View {
         switch route {
         case .profile(let id):
-            ProfileDetailView(profileID: id, dependencies: dependencies)
+            ProfileDetailView(
+                profileID: id,
+                viewerProfileID: session.authenticatedProfile?.id,
+                dependencies: dependencies
+            )
+        case .followers(let id):
+            ProfileConnectionsView(
+                profileID: id,
+                kind: .followers,
+                dependencies: dependencies
+            )
+        case .following(let id):
+            ProfileConnectionsView(
+                profileID: id,
+                kind: .following,
+                dependencies: dependencies
+            )
         case .reel(let id):
             ReelDetailView(reelID: id, dependencies: dependencies)
         case .question(let id):

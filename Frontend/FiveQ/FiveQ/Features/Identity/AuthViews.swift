@@ -449,12 +449,30 @@ struct OnboardingView: View {
     }
 
     #if DEBUG
+    static func profilePreview(dependencies: AppDependencies) -> Self {
+        Self(
+            session: SessionController(dependencies: dependencies),
+            suggestions: PeopleSuggestionsModel(repository: dependencies.repository),
+            push: dependencies.push,
+            initialStep: .profile
+        )
+    }
+
     static func peoplePreview(dependencies: AppDependencies) -> Self {
         Self(
             session: SessionController(dependencies: dependencies),
             suggestions: PeopleSuggestionsModel(repository: dependencies.repository),
             push: dependencies.push,
             initialStep: .people
+        )
+    }
+
+    static func notificationsPreview(dependencies: AppDependencies) -> Self {
+        Self(
+            session: SessionController(dependencies: dependencies),
+            suggestions: PeopleSuggestionsModel(repository: dependencies.repository),
+            push: dependencies.push,
+            initialStep: .notifications
         )
     }
     #endif
@@ -597,8 +615,8 @@ struct OnboardingView: View {
         VStack(spacing: FiveQSpacing.large) {
             AuthPageIntro(
                 systemImage: "bell.badge.fill",
-                title: "Never Miss a Question",
-                message: "Get notified when someone asks you a question, answers yours, or follows you."
+                title: "Never Miss a Moment",
+                message: "Get notified whenever someone asks you a question or answers yours!"
             )
 
             if let message = push.message {

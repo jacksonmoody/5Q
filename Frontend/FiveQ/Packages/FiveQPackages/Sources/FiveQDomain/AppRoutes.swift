@@ -4,6 +4,8 @@ public enum FiveQRoute: Hashable, Sendable {
     public static let universalLinkHost = "share.5q.io"
 
     case profile(UUID)
+    case followers(UUID)
+    case following(UUID)
     case reel(UUID)
     case question(UUID)
     case creator(UUID?)
@@ -26,7 +28,13 @@ public enum FiveQRoute: Hashable, Sendable {
         switch resource {
         case "profiles", "profile":
             guard parts.count > 1, let id = UUID(uuidString: String(parts[1])) else { return nil }
-            self = .profile(id)
+            if parts.count > 2, parts[2] == "followers" {
+                self = .followers(id)
+            } else if parts.count > 2, parts[2] == "following" {
+                self = .following(id)
+            } else {
+                self = .profile(id)
+            }
         case "reels", "reel":
             guard parts.count > 1, let id = UUID(uuidString: String(parts[1])) else { return nil }
             self = .reel(id)

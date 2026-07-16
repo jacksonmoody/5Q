@@ -92,6 +92,30 @@ public actor RESTRepository: FiveQRepository {
         ))
     }
 
+    public func followers(
+        profileID: UUID,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ProfileSummary> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/profiles/\(profileID.uuidString)/followers",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
+        ))
+    }
+
+    public func following(
+        profileID: UUID,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ProfileSummary> {
+        try await api.send(APIRequest(
+            method: .get,
+            path: "/profiles/\(profileID.uuidString)/following",
+            queryItems: pageQuery(cursor: cursor, limit: limit)
+        ))
+    }
+
     public func setFollowing(profileID: UUID, following: Bool) async throws -> FollowResult {
         try await api.send(APIRequest(
             method: following ? .put : .delete,

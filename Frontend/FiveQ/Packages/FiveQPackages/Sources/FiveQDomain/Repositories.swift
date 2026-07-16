@@ -47,6 +47,8 @@ public protocol ProfileRepository: Sendable {
     func profile(id: UUID) async throws -> Profile
     func search(query: String, cursor: String?, limit: Int) async throws -> CursorPage<ProfileSummary>
     func following(cursor: String?, limit: Int) async throws -> CursorPage<ProfileSummary>
+    func followers(profileID: UUID, cursor: String?, limit: Int) async throws -> CursorPage<ProfileSummary>
+    func following(profileID: UUID, cursor: String?, limit: Int) async throws -> CursorPage<ProfileSummary>
     func setFollowing(profileID: UUID, following: Bool) async throws -> FollowResult
     func matchContacts(nameHashes: [String]) async throws -> CursorPage<ProfileSummary>
     func registerDevice(_ input: DeviceInstallationInput) async throws

@@ -76,6 +76,29 @@ test("followed-profile listing is scoped to the viewer and supports pagination",
   assert.equal(call.parameters["cursorId"], null);
 });
 
+test("profile relationship listings select both directions with nullable cursors", async () => {
+  const database = new RecordingDatabase();
+  const repository = new FiveQRepository(database, repositoryConfig);
+  const profileId = "22222222-2222-4222-8222-222222222222";
+
+  await repository.followersForProfile("subject", profileId, undefined, 20);
+  await repository.followingForProfile("subject", profileId, undefined, 20);
+
+  const relationshipCalls = database.calls.filter(({ sql }) =>
+    sql.includes("FROM app.follows f") && sql.includes(":profileId")
+  );
+  assert.equal(relationshipCalls.length, 2);
+  assert.match(relationshipCalls[0]!.sql, /p\.id = f\.follower_id/u);
+  assert.match(relationshipCalls[0]!.sql, /f\.followed_id = CAST\(:profileId AS uuid\)/u);
+  assert.match(relationshipCalls[1]!.sql, /p\.id = f\.followed_id/u);
+  assert.match(relationshipCalls[1]!.sql, /f\.follower_id = CAST\(:profileId AS uuid\)/u);
+  for (const call of relationshipCalls) {
+    assert.equal(call.parameters["profileId"], profileId);
+    assert.equal(call.parameters["cursorHandle"], null);
+    assert.equal(call.parameters["cursorId"], null);
+  }
+});
+
 test("follow push metadata is emitted only for a newly inserted follow", async () => {
   const viewerId = "11111111-1111-4111-8111-111111111111";
   const followedId = "22222222-2222-4222-8222-222222222222";

@@ -380,13 +380,15 @@ private enum EngagementResponseError: Error {
 @MainActor
 struct FeedView: View {
     let dependencies: AppDependencies
+    let openAsk: () -> Void
     @State private var model: FeedModel
     @State private var visibleReelID: UUID?
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
 
-    init(dependencies: AppDependencies) {
+    init(dependencies: AppDependencies, openAsk: @escaping () -> Void) {
         self.dependencies = dependencies
+        self.openAsk = openAsk
         _model = State(initialValue: FeedModel(
             repository: dependencies.repository,
             engagement: dependencies.repository,
@@ -400,11 +402,24 @@ struct FeedView: View {
             if model.isLoading && model.reels.isEmpty {
                 FiveQLoadingView(message: "Loading your feed…")
             } else if model.reels.isEmpty {
-                FiveQEmptyStateView(
-                    title: "Your Feed Is Quiet",
-                    message: model.message ?? "Follow someone new and their published answers will appear here.",
-                    systemImage: "play.rectangle"
-                )
+                if let message = model.message {
+                    FiveQEmptyStateView(
+                        title: "Your Feed Is Quiet",
+                        message: message,
+                        systemImage: "play.rectangle"
+                    )
+                } else {
+                    FiveQEmptyStateView(
+                        title: "Your Feed Is Quiet",
+                        message: emptyFeedMessage,
+                        systemImage: "play.rectangle"
+                    )
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard url == Self.askTabURL else { return .systemAction }
+                        openAsk()
+                        return .handled
+                    })
+                }
             } else {
                 ZStack(alignment: .top) {
                     ScrollView(.vertical) {
@@ -486,6 +501,20 @@ struct FeedView: View {
         }
         .onDisappear { model.stop() }
     }
+
+    private static let askTabURL = URL(string: "fiveq://ask")!
+
+    private var emptyFeedMessage: AttributedString {
+        var message = AttributedString(
+            "Follow someone new and their published answers will appear here."
+        )
+        if let linkRange = message.range(of: "Follow someone new") {
+            message[linkRange].link = Self.askTabURL
+            message[linkRange].foregroundColor = FiveQColor.action
+            message[linkRange].underlineStyle = Text.LineStyle(pattern: .solid)
+        }
+        return message
+    }
 }
 
 private struct ReelPage: View {
@@ -500,7 +529,7 @@ private struct ReelPage: View {
     let toggleSound: () -> Void
     let engagementPresentationChanged: (Bool) -> Void
     let openProfile: () -> Void
-    let openReel: () -> Void
+    let openReel: (() -> Void)?
 
     @State private var presentedSheet: EngagementSheetDestination?
 
@@ -556,12 +585,14 @@ private struct ReelPage: View {
                         .accessibilityLabel(
                             "\(reel.uniqueViewCount) unique view\(reel.uniqueViewCount == 1 ? "" : "s")"
                         )
-                        Spacer(minLength: FiveQSpacing.small)
-                        Button("Details", systemImage: "chevron.right", action: openReel)
-                            .labelStyle(.titleAndIcon)
-                            .buttonStyle(.glass)
-                            .tint(.white.opacity(0.16))
-                            .accessibilityHint("Opens chapters and follow-up questions")
+                        if let openReel {
+                            Spacer(minLength: FiveQSpacing.small)
+                            Button("Details", systemImage: "chevron.right", action: openReel)
+                                .labelStyle(.titleAndIcon)
+                                .buttonStyle(.glass)
+                                .tint(.white.opacity(0.16))
+                                .accessibilityHint("Opens chapters and follow-up questions")
+                        }
                     }
                     .font(.caption)
                 }
@@ -596,6 +627,85 @@ private struct ReelPage: View {
         .onChange(of: presentedSheet?.id) { _, id in
             engagementPresentationChanged(id != nil)
         }
+    }
+
+}
+
+@MainActor
+struct ProfileReelPlayerView: View {
+    let reelID: UUID
+    let dependencies: AppDependencies
+
+    @State private var model: ReelDetailModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(reelID: UUID, dependencies: AppDependencies) {
+        self.reelID = reelID
+        self.dependencies = dependencies
+        _model = State(initialValue: ReelDetailModel(
+            repository: dependencies.repository,
+            engagement: dependencies.repository,
+            playback: dependencies.playback,
+            soundPreference: dependencies.soundPreference
+        ))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+
+            if let reel = model.reel {
+                ReelPage(
+                    reel: reel,
+                    player: model.player,
+                    engagement: dependencies.repository,
+                    isLikePending: model.isLikePending,
+                    isMuted: model.isMuted,
+                    toggleLike: { Task { await model.toggleLike() } },
+                    commentAdded: { model.commentAdded() },
+                    completedShare: { request in
+                        Task { await model.recordCompletedShare(request) }
+                    },
+                    toggleSound: { model.toggleSound() },
+                    engagementPresentationChanged: {
+                        model.setEngagementOverlayPresented($0)
+                    },
+                    openProfile: { dismiss() },
+                    openReel: nil
+                )
+            } else if let message = model.message {
+                ContentUnavailableView(
+                    "Video Unavailable",
+                    systemImage: "play.slash",
+                    description: Text(message)
+                )
+                .foregroundStyle(.white)
+            } else {
+                ProgressView("Loading video…")
+                    .tint(.white)
+                    .foregroundStyle(.white)
+            }
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.headline.weight(.bold))
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel("Close video")
+            .padding(FiveQSpacing.medium)
+        }
+        .task(id: reelID) {
+            model.setForeground(scenePhase == .active)
+            await model.load(id: reelID)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            model.setForeground(phase == .active)
+        }
+        .onDisappear { model.stop() }
     }
 }
 

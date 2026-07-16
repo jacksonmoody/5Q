@@ -54,7 +54,8 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             handle: "fiveq_member",
             displayName: "FiveQ Member",
             bio: "Answering one good question at a time.",
-            contactNameDiscoverable: true
+            contactNameDiscoverable: true,
+            followingCount: includeCurrentProfile ? 1 : 0
         )
         let friend = Profile(
             id: friendID,
@@ -172,6 +173,34 @@ public actor InMemoryFiveQRepository: FiveQRepository {
     }
 
     public func following(cursor: String?, limit: Int) async throws -> CursorPage<ProfileSummary> {
+        let matches = following.compactMap { profiles[$0]?.summary }.prefix(limit)
+        return CursorPage(items: Array(matches), nextCursor: nil)
+    }
+
+    public func followers(
+        profileID: UUID,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ProfileSummary> {
+        guard profiles[profileID] != nil else { throw PreviewRepositoryError.notFound }
+        let matches: [ProfileSummary]
+        if let current, following.contains(profileID) {
+            matches = [current.summary]
+        } else {
+            matches = []
+        }
+        return CursorPage(items: Array(matches.prefix(limit)), nextCursor: nil)
+    }
+
+    public func following(
+        profileID: UUID,
+        cursor: String?,
+        limit: Int
+    ) async throws -> CursorPage<ProfileSummary> {
+        guard profiles[profileID] != nil else { throw PreviewRepositoryError.notFound }
+        guard profileID == current?.id else {
+            return CursorPage(items: [], nextCursor: nil)
+        }
         let matches = following.compactMap { profiles[$0]?.summary }.prefix(limit)
         return CursorPage(items: Array(matches), nextCursor: nil)
     }

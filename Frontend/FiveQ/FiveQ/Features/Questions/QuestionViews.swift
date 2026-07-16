@@ -245,7 +245,7 @@ struct AskView: View {
                 Text("Looking for someone else?")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(FiveQColor.ink)
-                Text("Search by handle. You can follow them from their profile before asking.")
+                Text("Search by handle, then follow them to begin asking questions.")
                     .font(.footnote)
                     .foregroundStyle(FiveQColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)

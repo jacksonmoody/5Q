@@ -38,6 +38,14 @@ import FoundationNetworking
         FiveQRoute(url: URL(string: "fiveq://profiles/\(profileID)")!)
             == .profile(profileID)
     )
+    #expect(
+        FiveQRoute(url: URL(string: "fiveq://profiles/\(profileID)/followers")!)
+            == .followers(profileID)
+    )
+    #expect(
+        FiveQRoute(url: URL(string: "https://share.5q.io/profiles/\(profileID)/following")!)
+            == .following(profileID)
+    )
 }
 
 @Test func cognitoSignUpPreservesServiceErrorsAndRequestContract() async throws {
@@ -165,6 +173,39 @@ import FoundationNetworking
         RecordedQueryItem(name: "cursor", value: "next-page"),
     ])
     #expect(!recorded.queryItems.contains { $0.name == "box" })
+}
+
+@Test func profileRelationshipListsUseProfileScopedRoutes() async throws {
+    let profileID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    let followersRequest = APIRequest<CursorPage<ProfileSummary>>(
+        method: .get,
+        path: "/profiles/\(profileID.uuidString)/followers"
+    )
+    let followingRequest = APIRequest<CursorPage<ProfileSummary>>(
+        method: .get,
+        path: "/profiles/\(profileID.uuidString)/following"
+    )
+    let emptyPage = CursorPage<ProfileSummary>(items: [], nextCursor: nil)
+    let client = MockAPIClient(fixtures: [
+        try MockAPIFixture(for: followersRequest, response: emptyPage),
+        try MockAPIFixture(for: followingRequest, response: emptyPage),
+    ])
+    let repository = RESTRepository(api: client)
+
+    _ = try await repository.followers(profileID: profileID, cursor: nil, limit: 25)
+    _ = try await repository.following(
+        profileID: profileID,
+        cursor: "next-page",
+        limit: 15
+    )
+
+    let requests = await client.recordedRequestDetails()
+    #expect(requests.map(\.key) == [followersRequest.key, followingRequest.key])
+    #expect(requests[0].queryItems == [RecordedQueryItem(name: "limit", value: "25")])
+    #expect(requests[1].queryItems == [
+        RecordedQueryItem(name: "limit", value: "15"),
+        RecordedQueryItem(name: "cursor", value: "next-page"),
+    ])
 }
 
 @Test func engagementRepositoryUsesVersionedMutationContracts() async throws {
@@ -441,6 +482,13 @@ import FoundationNetworking
         ChapterTransition.self,
         from: Data(#""colorDip""#.utf8)
     ) == .colorDip)
+}
+
+@Test func transitionAccentColorChoosesAReadableTitleForeground() {
+    #expect(!TransitionAccentColor.black.usesDarkForeground)
+    #expect(!TransitionAccentColor.fiveQBlue.usesDarkForeground)
+    #expect(TransitionAccentColor(red: 255, green: 255, blue: 255).usesDarkForeground)
+    #expect(TransitionAccentColor(red: 244, green: 196, blue: 84).usesDarkForeground)
 }
 
 @Test func reelChaptersPreservePublishedTransitionAccentColors() throws {

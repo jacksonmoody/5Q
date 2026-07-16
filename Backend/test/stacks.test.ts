@@ -252,6 +252,8 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
     AuthorizationType: "JWT",
   });
   for (const routeKey of [
+    "GET /v1/profiles/{id}/followers",
+    "GET /v1/profiles/{id}/following",
     "GET /v1/questions/answerable",
     "POST /v1/questions/{id}/decline",
     "PUT /v1/reels/{id}/like",

@@ -583,6 +583,8 @@ export class StatelessStack extends Stack {
     addRoute("/v1/me/avatar-upload", [HttpMethod.POST]);
     addRoute("/v1/profiles", [HttpMethod.GET]);
     addRoute("/v1/profiles/{id}", [HttpMethod.GET]);
+    addRoute("/v1/profiles/{id}/followers", [HttpMethod.GET]);
+    addRoute("/v1/profiles/{id}/following", [HttpMethod.GET]);
     addRoute("/v1/profiles/{id}/follow", [HttpMethod.PUT, HttpMethod.DELETE]);
     addRoute("/v1/profiles/{id}/reels", [HttpMethod.GET]);
     const [contactMatchesRoute] = addRoute("/v1/contacts/matches", [HttpMethod.POST]);

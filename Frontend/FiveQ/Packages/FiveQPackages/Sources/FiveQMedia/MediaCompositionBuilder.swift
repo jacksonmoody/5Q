@@ -475,7 +475,10 @@ public actor MediaCompositionBuilder {
         count: Int,
         frame: CGRect
     ) -> CALayer {
-        let palette = TitlePalette(theme: chapter.theme)
+        let palette = TitlePalette(
+            theme: chapter.theme,
+            accentColor: chapter.transitionAccentColor
+        )
         let container = CALayer()
         container.frame = frame
         container.backgroundColor = palette.background
@@ -669,12 +672,12 @@ private struct FilterInterval: Sendable {
     let preferredTransform: CGAffineTransform
 }
 
-private struct TitlePalette {
+struct TitlePalette {
     let background: CGColor
     let primaryText: CGColor
     let secondaryText: CGColor
 
-    init(theme: TitleCardTheme) {
+    init(theme: TitleCardTheme, accentColor: TransitionAccentColor) {
         switch theme {
         case .light:
             background = CGColor(red: 0.965, green: 0.980, blue: 0.988, alpha: 1)
@@ -685,9 +688,15 @@ private struct TitlePalette {
             primaryText = CGColor(gray: 1, alpha: 1)
             secondaryText = CGColor(red: 0.718, green: 0.784, blue: 0.827, alpha: 1)
         case .accent:
-            background = CGColor(red: 0.169, green: 0.471, blue: 0.718, alpha: 1)
-            primaryText = CGColor(gray: 1, alpha: 1)
-            secondaryText = CGColor(red: 0.902, green: 0.949, blue: 0.976, alpha: 1)
+            background = CGColor(
+                srgbRed: CGFloat(accentColor.redComponent),
+                green: CGFloat(accentColor.greenComponent),
+                blue: CGFloat(accentColor.blueComponent),
+                alpha: 1
+            )
+            let foregroundGray: CGFloat = accentColor.usesDarkForeground ? 0 : 1
+            primaryText = CGColor(gray: foregroundGray, alpha: 1)
+            secondaryText = CGColor(gray: foregroundGray, alpha: 1)
         }
     }
 }

@@ -385,6 +385,65 @@ test("a new follow pushes the follower profile while a replay does not", async (
   assert.deepEqual(pushed, [`follow:fiveq://profiles/${followerId}`]);
 });
 
+test("profile relationship routes are profile-scoped and paginated", async () => {
+  const profileId = "11111111-1111-4111-8111-111111111111";
+  const captured: Array<{
+    relationship: "followers" | "following";
+    subject: string;
+    profileId: string;
+    cursor: string | undefined;
+    limit: number;
+  }> = [];
+  const dependencies = {
+    repository: {
+      followersForProfile: async (
+        subject: string,
+        id: string,
+        cursor: string | undefined,
+        limit: number,
+      ) => {
+        captured.push({ relationship: "followers", subject, profileId: id, cursor, limit });
+        return { items: [], nextCursor: null };
+      },
+      followingForProfile: async (
+        subject: string,
+        id: string,
+        cursor: string | undefined,
+        limit: number,
+      ) => {
+        captured.push({ relationship: "following", subject, profileId: id, cursor, limit });
+        return { items: [], nextCursor: null };
+      },
+    },
+  } as unknown as HandlerDependencies;
+  const followers = engagementEvent("GET /v1/profiles/{id}/followers", profileId);
+  followers.queryStringParameters = { cursor: "followers-page", limit: "12" };
+  const following = engagementEvent("GET /v1/profiles/{id}/following", profileId);
+  following.queryStringParameters = { cursor: "following-page", limit: "8" };
+
+  const followersResponse = await handleRequest(followers, dependencies);
+  const followingResponse = await handleRequest(following, dependencies);
+
+  assert.equal(followersResponse.statusCode, 200);
+  assert.equal(followingResponse.statusCode, 200);
+  assert.deepEqual(captured, [
+    {
+      relationship: "followers",
+      subject: "cognito-subject",
+      profileId,
+      cursor: "followers-page",
+      limit: 12,
+    },
+    {
+      relationship: "following",
+      subject: "cognito-subject",
+      profileId,
+      cursor: "following-page",
+      limit: 8,
+    },
+  ]);
+});
+
 test("a newly created like pushes the reel author and keeps metadata private", async () => {
   const reelId = "11111111-1111-4111-8111-111111111111";
   const recipientId = "22222222-2222-4222-8222-222222222222";

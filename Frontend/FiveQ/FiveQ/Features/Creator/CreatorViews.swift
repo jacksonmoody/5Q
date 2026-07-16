@@ -128,6 +128,16 @@ final class CreatorModel {
         }
     }
 
+    func deleteDraft(_ draft: EditRecipe) {
+        do {
+            try dependencies.persistence.deleteRecipe(id: draft.id)
+            savedDrafts.removeAll { $0.id == draft.id }
+            message = nil
+        } catch {
+            message = "The draft could not be deleted."
+        }
+    }
+
     @discardableResult
     func createChapters() -> Bool {
         let previousRecipe = recipe
@@ -281,7 +291,7 @@ struct CreatorView: View {
             }
         }
         .background(FiveQColor.canvas)
-        .navigationTitle(model.recipe.chapters.isEmpty ? "Answer" : "Review Answers")
+        .navigationTitle(model.recipe.chapters.isEmpty ? "Answer" : "Edit Clips")
         .task { await model.load() }
         .sheet(isPresented: $showingPreview) {
             CreatorPreviewView(
@@ -302,10 +312,10 @@ struct CreatorView: View {
             Section {
                 HStack(alignment: .top, spacing: FiveQSpacing.medium) {
                     VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                        Text("Build Your Next Q&A")
+                        Text("Build Your Next Video")
                             .font(.headline)
                             .foregroundStyle(FiveQColor.ink)
-                        Text("Choose up to five questions. Their order here becomes the chapter order.")
+                        Text("Choose up to five questions to answer in a series of short clips.")
                             .font(.subheadline)
                             .foregroundStyle(FiveQColor.secondary)
                     }
@@ -315,8 +325,53 @@ struct CreatorView: View {
                         .foregroundStyle(FiveQColor.action)
                 }
                 .padding(.vertical, FiveQSpacing.xSmall)
+                ForEach(model.availableQuestions) { question in
+                    let isSelected = model.selectedQuestionIDs.contains(question.id)
+                    Button {
+                        model.toggle(question)
+                    } label: {
+                        HStack(alignment: .top, spacing: FiveQSpacing.medium) {
+                            FiveQAvatar(
+                                imageURL: question.asker.avatarURL,
+                                name: question.asker.displayName,
+                                size: 38
+                            )
+                            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                                Text(question.text)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(FiveQColor.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("@\(question.asker.handle)")
+                                    .font(.caption)
+                                    .foregroundStyle(FiveQColor.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .fiveQListRow(emphasis: isSelected)
+                    .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                    .accessibilityHint("Double tap to \(isSelected ? "remove" : "add") this question.")
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button("Decline", role: .destructive) {
+                            Task { await model.decline(question) }
+                        }
+                        .accessibilityLabel("Decline question from \(question.asker.displayName)")
+                    }
+                }
+                if model.availableQuestions.isEmpty {
+                    FiveQEmptyStateView(
+                        title: "No Questions Waiting",
+                        message: "Questions from followers appear here.",
+                        systemImage: "questionmark.bubble"
+                    )
+                    .listRowBackground(Color.clear)
+                }
             }
-
             if !model.savedDrafts.isEmpty {
                 Section {
                     ForEach(model.savedDrafts) { draft in
@@ -324,57 +379,16 @@ struct CreatorView: View {
                             SavedDraftRow(draft: draft)
                         }
                         .fiveQListRow()
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button("Delete", role: .destructive) {
+                                model.deleteDraft(draft)
+                            }
+                            .accessibilityLabel("Delete draft")
+                        }
                     }
                 } header: {
                     FiveQSectionHeader("Saved Drafts", message: "Pick up where you left off.")
                 }
-            }
-
-            ForEach(model.availableQuestions) { question in
-                let isSelected = model.selectedQuestionIDs.contains(question.id)
-                Button {
-                    model.toggle(question)
-                } label: {
-                    HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                        FiveQAvatar(
-                            imageURL: question.asker.avatarURL,
-                            name: question.asker.displayName,
-                            size: 38
-                        )
-                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                            Text(question.text)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(FiveQColor.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("@\(question.asker.handle)")
-                                .font(.caption)
-                                .foregroundStyle(FiveQColor.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .fiveQListRow(emphasis: isSelected)
-                .accessibilityValue(isSelected ? "Selected" : "Not selected")
-                .accessibilityHint("Double tap to \(isSelected ? "remove" : "add") this question.")
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button("Decline", role: .destructive) {
-                        Task { await model.decline(question) }
-                    }
-                    .accessibilityLabel("Decline question from \(question.asker.displayName)")
-                }
-            }
-            if model.availableQuestions.isEmpty {
-                FiveQEmptyStateView(
-                    title: "No Questions Waiting",
-                    message: "Questions from followers appear here.",
-                    systemImage: "questionmark.bubble"
-                )
-                .listRowBackground(Color.clear)
             }
             if let message = model.message {
                 FiveQInlineNotice(
@@ -397,12 +411,8 @@ struct CreatorView: View {
             .fiveQPrimaryAction()
             .disabled(model.selectedQuestionIDs.isEmpty)
             .padding(.horizontal, FiveQSpacing.medium)
-            .padding(.vertical, FiveQSpacing.small)
-            .frame(maxWidth: .infinity)
-            .background(FiveQColor.surface)
-            .overlay(alignment: .top) {
-                Rectangle().fill(FiveQColor.divider).frame(height: 1)
-            }
+            .padding(.top, FiveQSpacing.small)
+            .padding(.bottom, FiveQSpacing.medium)
         }
     }
 
@@ -424,30 +434,28 @@ struct CreatorView: View {
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(FiveQColor.ink)
                                     .lineLimit(3)
-                                Label(
-                                    chapter.clip == nil
-                                        ? "Clip Needed"
-                                        : "\(Double(chapter.totalDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds",
-                                    systemImage: chapter.clip == nil ? "exclamationmark.circle" : "checkmark.circle.fill"
-                                )
+                                HStack(spacing: FiveQSpacing.xSmall) {
+                                    Image(
+                                        systemName: chapter.clip == nil
+                                            ? "exclamationmark.circle"
+                                            : "checkmark.circle.fill"
+                                    )
+                                    Text(
+                                        chapter.clip == nil
+                                            ? "Clip Needed"
+                                            : "\(Double(chapter.totalDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
+                                    )
+                                }
                                 .font(.caption)
                                 .foregroundStyle(chapter.clip == nil ? .orange : FiveQColor.secondary)
+                                .accessibilityElement(children: .combine)
                             }
-                            Spacer(minLength: FiveQSpacing.small)
-                            Text(chapter.clip == nil ? "Record" : "Adjust")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(FiveQColor.action)
                         }
                         .padding(.vertical, FiveQSpacing.xSmall)
                     }
                     .fiveQListRow()
                 }
                 .onMove(perform: model.move)
-            } header: {
-                FiveQSectionHeader(
-                    "Your Answers",
-                    message: "Tap to adjust a response. Choose Reorder to change the sequence."
-                )
             }
 
             if let message = model.message ?? model.publisher.message {
@@ -483,7 +491,13 @@ struct CreatorView: View {
                             VStack(alignment: .leading) {
                                 Text(job.stage.displayName)
                                     .font(.subheadline.weight(.medium))
-                                Text(job.updatedAt, style: .relative)
+                                Text(
+                                    job.updatedAt,
+                                    format: .relative(
+                                        presentation: .numeric,
+                                        unitsStyle: .abbreviated
+                                    )
+                                )
                                     .font(.caption)
                                     .foregroundStyle(FiveQColor.secondary)
                             }
@@ -502,6 +516,9 @@ struct CreatorView: View {
         }
         .fiveQScreenBackground()
         .environment(\.editMode, $editMode)
+        .safeAreaInset(edge: .bottom) {
+            reviewActions
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(editMode.isEditing ? "Done" : "Reorder") {
@@ -511,28 +528,34 @@ struct CreatorView: View {
                 }
                 .disabled(model.recipe.chapters.count < 2)
             }
-            ToolbarItemGroup(placement: .bottomBar) {
-                if model.firstChapterNeedingRecordingID != nil {
-                    Spacer()
-                    Button("Continue Recording", systemImage: "video.fill") {
-                        startRecordingMissingAnswers()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(FiveQColor.action)
-                    Spacer()
-                } else {
-                    Button("Preview", systemImage: "play.rectangle") { showingPreview = true }
-                    Spacer()
-                    Button("Publish", systemImage: "arrow.up.circle.fill") { model.publish() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(FiveQColor.action)
-                        .disabled(
-                            !model.recipe.validationErrors().isEmpty
-                                || model.publisher.activeJobID != nil
-                        )
+        }
+    }
+
+    private var reviewActions: some View {
+        HStack(spacing: FiveQSpacing.small) {
+            if model.firstChapterNeedingRecordingID != nil {
+                Button("Continue Recording", systemImage: "video.fill") {
+                    startRecordingMissingAnswers()
                 }
+                .frame(maxWidth: .infinity)
+                .fiveQPrimaryAction()
+            } else {
+                Button("Preview", systemImage: "play.rectangle") { showingPreview = true }
+                    .frame(maxWidth: .infinity)
+                    .fiveQSecondaryAction()
+                Button("Publish", systemImage: "arrow.up.circle.fill") { model.publish() }
+                    .frame(maxWidth: .infinity)
+                    .fiveQPrimaryAction()
+                    .disabled(
+                        !model.recipe.validationErrors().isEmpty
+                            || model.publisher.activeJobID != nil
+                    )
             }
         }
+        .padding(.horizontal, FiveQSpacing.medium)
+        .padding(.top, FiveQSpacing.small)
+        .padding(.bottom, FiveQSpacing.medium)
+        .frame(maxWidth: .infinity)
     }
 
     private func startRecordingMissingAnswers() {
@@ -630,7 +653,7 @@ private struct SavedDraftRow: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(FiveQColor.ink)
 
-                Text("Updated \(draft.updatedAt, style: .relative)")
+                Text(updatedText)
                     .font(.caption)
                     .foregroundStyle(FiveQColor.secondary)
             }
@@ -654,6 +677,13 @@ private struct SavedDraftRow: View {
         }
         return "\(draft.chapters.count) Answer\(draft.chapters.count == 1 ? "" : "s") Ready to Review"
     }
+
+    private var updatedText: String {
+        let relativeDate = draft.updatedAt.formatted(
+            .relative(presentation: .numeric, unitsStyle: .abbreviated)
+        )
+        return "Updated \(relativeDate)"
+    }
 }
 
 @MainActor
@@ -672,35 +702,7 @@ private struct ChapterEditorView: View {
     var body: some View {
         Form {
             if let chapter {
-                Section("Question Card") {
-                    TitleCardPreview(chapter: chapter)
-                    Picker("Theme", selection: binding(\.theme, default: .dark)) {
-                        ForEach(TitleCardTheme.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                    }
-                    Slider(
-                        value: millisecondsBinding(\.titleCardDurationMilliseconds),
-                        in: 2_500 ... 5_000,
-                        step: 100
-                    )
-                    .accessibilityLabel("Title card duration")
-                    .accessibilityValue(
-                        "\(Double(chapter.titleCardDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
-                    )
-                    Text("Title \(Double(chapter.titleCardDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
-                        .font(.caption)
-                }
-
-                Section("Answer Clip") {
-                    PhotosPicker(selection: $photoItem, matching: .videos) {
-                        Label(chapter.clip == nil ? "Import Video" : "Replace Video", systemImage: "photo.on.rectangle")
-                    }
-                    .disabled(isImporting)
-                    if isImporting {
-                        ProgressView("Downloading and importing video…")
-                    }
-                    if let importMessage {
-                        Text(importMessage).font(.footnote).foregroundStyle(.red)
-                    }
+                Section("Video Response") {
                     Button {
                         cameraPrompt = recordingPrompt
                     } label: {
@@ -708,6 +710,16 @@ private struct ChapterEditorView: View {
                             chapter.clip == nil ? "Record Answer" : "Retake Answer",
                             systemImage: "video"
                         )
+                    }
+                    PhotosPicker(selection: $photoItem, matching: .videos) {
+                        Label(chapter.clip == nil ? "Import Answer" : "Replace Answer", systemImage: "photo.on.rectangle")
+                    }
+                    .disabled(isImporting)
+                    if isImporting {
+                        ProgressView("Importing video…")
+                    }
+                    if let importMessage {
+                        Text(importMessage).font(.footnote).foregroundStyle(.red)
                     }
                     if let clip = chapter.clip {
                         let maximumClipDuration = FiveQLimits.maximumChapterDurationMilliseconds
@@ -760,30 +772,55 @@ private struct ChapterEditorView: View {
                     }
                 }
 
+                Section("Title Card") {
+                    TitleCardPreview(chapter: chapter)
+                    Picker("Theme", selection: binding(\.theme, default: .dark)) {
+                        ForEach(TitleCardTheme.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                    if chapter.theme == .accent {
+                        TransitionAccentColorPicker(
+                            selection: transitionAccentColorBinding
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                        HStack {
+                            Text("Duration")
+                            Spacer()
+                            Text(
+                                "\(Double(chapter.titleCardDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) s"
+                            )
+                            .foregroundStyle(FiveQColor.secondary)
+                            .monospacedDigit()
+                        }
+                        .font(.subheadline)
+
+                        Slider(
+                            value: millisecondsBinding(\.titleCardDurationMilliseconds),
+                            in: 2_500 ... 5_000,
+                            step: 100
+                        )
+                        .accessibilityLabel("Title card duration")
+                        .accessibilityValue(
+                            "\(Double(chapter.titleCardDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
+                        )
+                    }
+                }
+
                 Section("Transition") {
                     Picker("Style", selection: binding(\.transition, default: .cut)) {
                         ForEach(ChapterTransition.allCases, id: \.self) { Text(transitionLabel($0)).tag($0) }
                     }
-                    if chapter.transition == .colorDip {
+                    if chapter.transition == .colorDip && chapter.theme != .accent {
                         TransitionAccentColorPicker(
                             selection: transitionAccentColorBinding
                         )
-                        Text("The video dips through this color between answers.")
-                            .font(.caption)
-                            .foregroundStyle(FiveQColor.secondary)
                     }
                 }
 
-                Section("Timing") {
-                    let remaining = FiveQLimits.maximumChapterDurationMilliseconds - chapter.totalDurationMilliseconds
-                    Text("Chapter total: \(Double(chapter.totalDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
-                    Text("Remaining: \(Double(remaining) / 1_000, format: .number.precision(.fractionLength(1)))s")
-                        .foregroundStyle(remaining < 0 ? .red : .secondary)
-                }
             }
         }
         .fiveQScreenBackground()
-        .navigationTitle("Adjust Answer")
+        .navigationTitle(chapter?.questionText ?? "Question")
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
@@ -906,13 +943,7 @@ private struct ChapterEditorView: View {
         Binding(
             get: {
                 let accent = chapter?.transitionAccentColor ?? .fiveQBlue
-                return Color(
-                    .sRGB,
-                    red: accent.redComponent,
-                    green: accent.greenComponent,
-                    blue: accent.blueComponent,
-                    opacity: 1
-                )
+                return accent.swiftUIColor
             },
             set: { color in
                 let resolved = UIColor(color).resolvedColor(
@@ -960,7 +991,7 @@ private struct TransitionAccentColorPicker: View {
 
     var body: some View {
         ColorPicker(
-            "Accent Color",
+            "Color",
             selection: $selection,
             supportsOpacity: false
         )
@@ -981,7 +1012,32 @@ private struct TransitionAccentColorPicker: View {
                     )
                 )
             )
-            Text("The video dips through this color between answers.")
+        }
+    }
+}
+
+#Preview("Accent Title Card") {
+    let accent = TransitionAccentColor(red: 244, green: 196, blue: 84)
+    let chapter = EditChapter(
+        questionID: UUID(),
+        questionText: "What made you smile today?",
+        asker: ProfileSummary(
+            id: UUID(),
+            handle: "maya",
+            displayName: "Maya"
+        ),
+        theme: .accent,
+        transition: .colorDip,
+        transitionAccentColor: accent
+    )
+
+    Form {
+        Section("Title Card") {
+            TitleCardPreview(chapter: chapter)
+            TransitionAccentColorPicker(
+                selection: .constant(accent.swiftUIColor)
+            )
+            Text("Used for the title card and color dip between answers.")
                 .font(.caption)
                 .foregroundStyle(FiveQColor.secondary)
         }
@@ -1013,12 +1069,29 @@ private struct TitleCardPreview: View {
         switch chapter.theme {
         case .light: FiveQColor.canvas
         case .dark: Color(red: 0.047, green: 0.094, blue: 0.125)
-        case .accent: FiveQColor.action
+        case .accent: chapter.transitionAccentColor.swiftUIColor
         }
     }
 
     private var foreground: Color {
-        chapter.theme == .light ? FiveQColor.ink : .white
+        switch chapter.theme {
+        case .light: FiveQColor.ink
+        case .dark: .white
+        case .accent:
+            chapter.transitionAccentColor.usesDarkForeground ? .black : .white
+        }
+    }
+}
+
+private extension TransitionAccentColor {
+    var swiftUIColor: Color {
+        Color(
+            .sRGB,
+            red: redComponent,
+            green: greenComponent,
+            blue: blueComponent,
+            opacity: 1
+        )
     }
 }
 
@@ -1204,24 +1277,7 @@ private struct CameraRecorderView: View {
                 .safeAreaPadding(.top, FiveQSpacing.small)
             }
             .safeAreaInset(edge: .bottom) {
-                HStack {
-                    Button("Cancel") {
-                        Task { await cancel() }
-                    }
-                    .disabled(isProcessing)
-                    Spacer()
-                    if isProcessing {
-                        ProgressView(processingMessage)
-                    } else {
-                        Button(isRecording ? "Stop" : "Record") {
-                            Task { await toggleRecording() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(preview == nil)
-                    }
-                }
-                .padding()
-                .background(.bar)
+                recorderControls
             }
             .task { await prepareCamera() }
             .onDisappear {
@@ -1230,6 +1286,60 @@ private struct CameraRecorderView: View {
             }
         }
         .interactiveDismissDisabled()
+    }
+
+    private var recorderControls: some View {
+        HStack {
+            Button {
+                Task { await cancel() }
+            } label: {
+                Label("Cancel", systemImage: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, FiveQSpacing.medium)
+                    .frame(minHeight: 48)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .disabled(isProcessing)
+
+            Spacer()
+
+            if isProcessing {
+                ProgressView(processingMessage)
+                    .tint(.white)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, FiveQSpacing.medium)
+                    .frame(minHeight: 48)
+                    .background(.ultraThinMaterial, in: Capsule())
+            } else {
+                Button {
+                    Task { await toggleRecording() }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(.white.opacity(0.95))
+                            .frame(width: 72, height: 72)
+
+                        if isRecording {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(.red)
+                                .frame(width: 28, height: 28)
+                        } else {
+                            Circle()
+                                .fill(.red)
+                                .frame(width: 58, height: 58)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(preview == nil)
+                .opacity(preview == nil ? 0.45 : 1)
+                .accessibilityLabel(isRecording ? "Stop recording" : "Record")
+            }
+        }
+        .padding(.horizontal, FiveQSpacing.large)
+        .padding(.vertical, FiveQSpacing.small)
     }
 
     private func prepareCamera() async {

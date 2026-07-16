@@ -147,17 +147,27 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("05 · Auth · Onboarding") {
+#if DEBUG
+#Preview("05 · Onboarding · Profile") {
     FiveQPreviewHost { dependencies in
-        OnboardingView(
-            session: SessionController(dependencies: dependencies),
-            suggestions: PeopleSuggestionsModel(repository: dependencies.repository),
-            push: dependencies.push
-        )
+        OnboardingView.profilePreview(dependencies: dependencies)
     }
 }
 
-#Preview("06 · Ask · People") {
+#Preview("06 · Onboarding · People") {
+    FiveQPreviewHost { dependencies in
+        OnboardingView.peoplePreview(dependencies: dependencies)
+    }
+}
+
+#Preview("07 · Onboarding · Notifications") {
+    FiveQPreviewHost { dependencies in
+        OnboardingView.notificationsPreview(dependencies: dependencies)
+    }
+}
+#endif
+
+#Preview("08 · Ask · People") {
     FiveQPreviewHost { dependencies in
         NavigationStack {
             AskView(
@@ -168,19 +178,19 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("07 · Account · Me") {
+#Preview("09 · Account · Me") {
     FiveQPreviewHost { dependencies in
         AuthenticatedMePreview(dependencies: dependencies)
     }
 }
 
-#Preview("08 · Account · Edit Profile") {
+#Preview("10 · Account · Edit Profile") {
     FiveQPreviewHost { dependencies in
         AuthenticatedEditProfilePreview(dependencies: dependencies)
     }
 }
 
-#Preview("09 · Answer · Questions") {
+#Preview("11 · Answer · Questions") {
     FiveQPreviewHost { dependencies in
         NavigationStack {
             CreatorView(draftID: nil, dependencies: dependencies)
@@ -188,7 +198,7 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("10 · Answer · Highlighted Question") {
+#Preview("12 · Answer · Highlighted Question") {
     FiveQPreviewHost { dependencies in
         NavigationStack {
             CreatorView(
@@ -200,7 +210,7 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("11 · Profile · Seeded Friend") {
+#Preview("13 · Profile · Seeded Friend") {
     FiveQPreviewHost { dependencies in
         NavigationStack {
             ProfileDetailView(
@@ -211,7 +221,7 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("12 · Feed · Engagement Controls") {
+#Preview("14 · Feed · Engagement Controls") {
     ZStack(alignment: .trailing) {
         Color.black.ignoresSafeArea()
         FeedEngagementRail(
@@ -227,7 +237,7 @@ private struct AuthenticatedEditProfilePreview: View {
     }
 }
 
-#Preview("13 · Feed · Comments") {
+#Preview("15 · Feed · Comments") {
     FiveQPreviewHost { dependencies in
         CommentsSheet(
             reelID: previewReelID,
