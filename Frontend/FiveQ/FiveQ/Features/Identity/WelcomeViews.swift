@@ -91,37 +91,30 @@ struct WelcomeView: View {
 private struct WelcomePreview: View {
     private static let jackson = ProfileSummary(id: UUID(), handle: "jackson", displayName: "Jackson")
     private static let chris = ProfileSummary(id: UUID(), handle: "chris", displayName: "Chris")
-    private let question = "What made you smile today?"
+    private let jacksonQuestion = "Do you have any pets?"
+    private let chrisQuestion = "What made you smile today?"
 
     var body: some View {
-        // Scale the real question row and feed labels together as a single illustration.
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
-                answer(author: Self.jackson, photo: "WelcomeJackson", scale: 0.48)
+                answer(author: Self.jackson, photo: "WelcomeJackson", question: jacksonQuestion, scale: 0.48)
                     .rotationEffect(.degrees(-5))
-                    .offset(x: 12, y: 60)
-                answer(author: Self.chris, photo: "WelcomeChris", scale: 0.52)
+                    .offset(x: 12, y: 16)
+                answer(author: Self.chris, photo: "WelcomeChris", question: chrisQuestion, scale: 0.52)
                     .rotationEffect(.degrees(3))
-                    .offset(x: 154, y: 56)
-
-                AnswerQuestionLabel(asker: Self.jackson, text: question, isSelected: true)
-                    .frame(width: 244)
-                    .fiveQCard(emphasis: true)
-                    .shadow(color: .black.opacity(0.10), radius: 14, y: 6)
-                    .scaleEffect(0.82, anchor: .topLeading)
-                    .offset(x: 34)
+                    .offset(x: 154, y: 12)
             }
-            .frame(width: 350, height: 372, alignment: .topLeading)
+            .frame(width: 350, height: 328, alignment: .topLeading)
             .scaleEffect(geometry.size.width / 350, anchor: .topLeading)
         }
-        .aspectRatio(350.0 / 372.0, contentMode: .fit)
+        .aspectRatio(350.0 / 328.0, contentMode: .fit)
         .dynamicTypeSize(.large)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Jackson asks, What made you smile today? Chris replies with a video.")
+        .accessibilityLabel("Jackson answers “\(jacksonQuestion)” and Chris answers “\(chrisQuestion)”")
     }
 
-    private func answer(author: ProfileSummary, photo: String, scale: CGFloat) -> some View {
+    private func answer(author: ProfileSummary, photo: String, question: String, scale: CGFloat) -> some View {
         HStack(alignment: .bottom, spacing: FiveQSpacing.medium) {
             VStack(alignment: .leading, spacing: 10) {
                 FeedAuthorLabel(author: author)
