@@ -5,6 +5,7 @@ import {
   createCommentRequestSchema,
   createAvatarUploadRequestSchema,
   createPublishAttemptRequestSchema,
+  createQuestionRequestSchema,
   likeResponseSchema,
   profileSearchQuerySchema,
   questionStateSchema,
@@ -43,22 +44,67 @@ function chapter(overrides: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-test("publish manifests enforce canonical transitions and exact chapter sums", () => {
+test("iOS identifiers are canonicalized before reservation and duplicate checks", () => {
+  const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
+  const upper = id.toUpperCase();
+  const question = createQuestionRequestSchema.parse({
+    recipientId: upper, sourceChapterId: upper, text: "Where?",
+  });
+  assert.equal(question.recipientId, id);
+  assert.equal(question.sourceChapterId, id);
+  const manifest = createPublishAttemptRequestSchema.parse({
+    chapters: [chapter({ questionId: upper, musicTrackId: upper })],
+  });
+  assert.equal(manifest.chapters[0]?.questionId, id);
+  assert.equal(manifest.chapters[0]?.musicTrackId, id);
   assert.equal(createPublishAttemptRequestSchema.safeParse({
-    chapters: [chapter()],
+    chapters: [
+      chapter({ questionId: upper }),
+      chapter({ position: 2, questionId: id }),
+    ],
+  }).success, false);
+});
+
+test("question and profile limits count Unicode code points", () => {
+  const letter = "𐐀";
+  const profile = { handle: "member", displayName: letter.repeat(80), bio: letter.repeat(280) };
+  assert.equal(upsertProfileRequestSchema.safeParse(profile).success, true);
+  assert.equal(upsertProfileRequestSchema.safeParse({ ...profile, bio: letter.repeat(281) }).success, false);
+  assert.equal(upsertProfileRequestSchema.safeParse({ ...profile, displayName: letter.repeat(81) }).success, false);
+  const ask = (text: string) => createQuestionRequestSchema.safeParse({ recipientId: questionId, text });
+  assert.equal(ask("   ").success, false);
+  assert.equal(ask(letter.repeat(180)).success, true);
+  assert.equal(ask(letter.repeat(181)).success, false);
+});
+
+test("publish manifests accept 100 ms transition steps through 2 seconds and instantaneous cuts", () => {
+  const accepts = (transition: string, transitionDurationMs: number) =>
+    createPublishAttemptRequestSchema.safeParse({
+      chapters: [chapter({ transition, transitionDurationMs, totalDurationMs: 7_500 + transitionDurationMs })],
+    }).success;
+  assert.equal(accepts("cut", 0), true);
+  assert.equal(accepts("cut", 100), false);
+  for (const transition of ["crossfade", "colorDip"]) {
+    for (let ms = 100; ms <= 2_000; ms += 100) {
+      assert.equal(accepts(transition, ms), true, `${transition} at ${ms} ms`);
+    }
+    for (const ms of [-100, 0, 99, 250, 2_001, 2_100]) {
+      assert.equal(accepts(transition, ms), false, `${transition} at ${ms} ms`);
+    }
+  }
+});
+
+test("publish manifests enforce the one-minute chapter cap and exact chapter sums", () => {
+  const longest = { answerDurationMs: 55_500, transitionDurationMs: 2_000, totalDurationMs: 60_000 };
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters: [chapter(longest)],
   }).success, true);
   assert.equal(createPublishAttemptRequestSchema.safeParse({
-    chapters: [chapter({ transitionDurationMs: 250, totalDurationMs: 7_750 })],
+    chapters: [chapter({ ...longest, answerDurationMs: 55_501, totalDurationMs: 60_001 })],
   }).success, false);
   assert.equal(createPublishAttemptRequestSchema.safeParse({
     chapters: [chapter({ totalDurationMs: 7_801 })],
   }).success, false);
-  assert.equal(createPublishAttemptRequestSchema.safeParse({
-    chapters: [chapter({ transition: "cut", transitionDurationMs: 0, totalDurationMs: 7_500 })],
-  }).success, true);
-  assert.equal(createPublishAttemptRequestSchema.safeParse({
-    chapters: [chapter({ transition: "colorDip" })],
-  }).success, true);
   assert.equal(createPublishAttemptRequestSchema.safeParse({
     chapters: [chapter({ transition: "dipToBlack" })],
   }).success, false);

@@ -9,7 +9,8 @@ import type {
   QueryOptions,
   SqlParameters,
 } from "../src/db/data-api.js";
-import { ValidationClaimBusyError } from "../src/errors.js";
+import { DomainError, ValidationClaimBusyError } from "../src/errors.js";
+import { stableRequestHash } from "../src/security.js";
 
 type Row = Record<string, unknown>;
 
@@ -77,6 +78,31 @@ const config = {
   maxUserPublishedBytes: 1_024 * 1_024 * 1_024,
   maxAccountPublishedBytes: 25 * 1_024 * 1_024 * 1_024,
 };
+
+test("a pre-update iOS manifest replays after normalization but other edits still conflict", async () => {
+  const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
+  const original = { chapters: [{ ...chapter, questionId: id.toUpperCase() }] };
+  const database = new ScriptedDatabase((sql) => {
+    if (sql.includes("FROM app.profiles")) return [{ id: creatorId }];
+    if (sql.includes("pg_advisory_xact_lock")) return [];
+    if (sql.includes("request_hash")) {
+      return [{ id: attemptId, requestHash: stableRequestHash(original), manifest: original }];
+    }
+    if (sql.includes('AS "attempt"')) return [{ attempt: { ...waitingAttempt, ...original } }];
+    throw new Error(`Unexpected SQL in test: ${sql}`);
+  });
+  const repository = new PublicationRepository(database, config);
+  const normalized = { ...chapter, questionId: id };
+  const result = await repository.createAttempt("subject", { chapters: [normalized] }, "attempt-key");
+  assert.equal(result.id, attemptId);
+  assert.equal(result.chapters[0]?.questionId, id);
+  await assert.rejects(
+    repository.createAttempt("subject", {
+      chapters: [{ ...normalized, coverFrameMs: 2_000 }],
+    }, "attempt-key"),
+    (error) => error instanceof DomainError && error.code === "idempotency_conflict",
+  );
+});
 
 test("an unexpired validation claim is exclusive and asks Lambda to retry", async () => {
   const database = new ScriptedDatabase((sql) => {

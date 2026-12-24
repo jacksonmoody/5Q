@@ -10,11 +10,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "smoke:contacts": "tsx scripts/contact-matching-smoke.ts",
-    "smoke:engagement": "tsx scripts/engagement-live-smoke.ts",
-    "smoke:live": "tsx scripts/live-contract-smoke.ts",
+    "smoke:contacts": "tsx scripts/live-contract-smoke.ts contacts",
+    "smoke:engagement": "tsx scripts/live-contract-smoke.ts engagement",
+    "smoke:live": "tsx scripts/live-contract-smoke.ts live",
     "cdk:synth": "cdk synth --strict",
-    "cdk:synth:check": "cdk synth --strict -c account=111111111111 -c region=us-east-1 -c auroraClusterArn=arn:aws:rds:us-east-1:111111111111:cluster:fiveq-production -c databaseSecretArn=arn:aws:secretsmanager:us-east-1:111111111111:secret:fiveq/production/data-api-app-ABCDEF -c cloudFrontPublicKeyPath=test/fixtures/cloudfront-public-key.pem -c webCertificateArn=arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-4000-8000-000000000000",
+    "cdk:synth:check": "cdk synth --strict -c account=111111111111 -c region=us-east-1 -c auroraClusterArn=arn:aws:rds:us-east-1:111111111111:cluster:fiveq-production -c databaseSecretArn=arn:aws:secretsmanager:us-east-1:111111111111:secret:fiveq/production/data-api-app-ABCDEF -c cloudFrontPublicKeyPath=config/cloudfront-public-key.pem -c webCertificateArn=arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-4000-8000-000000000000",
     "check": "npm run typecheck && npm test && npm run cdk:synth:check"
   },
   "dependencies": {

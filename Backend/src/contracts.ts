@@ -1,7 +1,9 @@
 import type { APIGatewayProxyStructuredResultV2 } from "aws-lambda";
 import { z } from "zod";
 
-export const uuidSchema = z.string().uuid();
+// Foundation encodes UUIDs in uppercase. PostgreSQL's uuid::text and published
+// object keys use lowercase. Normalize before comparing or signing any path.
+export const uuidSchema = z.string().uuid().toLowerCase();
 export const timestampSchema = z.string().datetime({ offset: true });
 export const cursorSchema = z.string().min(1).max(512);
 export const checksumSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -12,6 +14,16 @@ export const handleSchema = z
   .min(3)
   .max(30)
   .regex(/^[A-Za-z0-9_]+$/);
+
+// Match PostgreSQL char_length and Swift unicodeScalars, including non-BMP text.
+function boundedText(maximum: number) {
+  return z.string().trim().refine(
+    (value) => Array.from(value).length <= maximum,
+    { message: `Must contain at most ${maximum} Unicode characters` },
+  );
+}
+
+const questionTextSchema = boundedText(180).min(1);
 
 export const healthResponseSchema = z.object({
   status: z.literal("ok"),
@@ -47,10 +59,10 @@ export const profileSchema = profileSummarySchema.extend({
 
 export const upsertProfileRequestSchema = z.object({
   handle: handleSchema,
-  displayName: z.string().trim().min(1).max(80),
+  displayName: boundedText(80).min(1),
   avatarUrl: z.string().url().max(2_048).nullable().optional(),
   removeAvatar: z.boolean().optional().default(false),
-  bio: z.string().trim().max(280).nullable().optional(),
+  bio: boundedText(280).nullable().optional(),
   // Retained as an optional compatibility field for already-installed clients.
   // Contact-name matching is always enabled, so false is accepted but ignored.
   contactNameDiscoverable: z.boolean().optional().default(true),
@@ -103,7 +115,7 @@ export const questionSchema = z.object({
   id: uuidSchema,
   asker: profileSummarySchema,
   recipient: profileSummarySchema,
-  text: z.string().min(1).max(180),
+  text: questionTextSchema,
   state: questionStateSchema,
   sourceChapterId: uuidSchema.nullable(),
   reservedUntil: timestampSchema.nullable(),
@@ -113,7 +125,7 @@ export const questionSchema = z.object({
 
 export const createQuestionRequestSchema = z.object({
   recipientId: uuidSchema,
-  text: z.string().trim().min(1).max(180),
+  text: questionTextSchema,
   sourceChapterId: uuidSchema.nullable().optional(),
 });
 
@@ -150,7 +162,7 @@ export const chapterManifestSchema = z
     questionId: uuidSchema,
     titleCardDurationMs: z.number().int().min(2_500).max(5_000),
     answerDurationMs: z.number().int().min(1).max(57_500),
-    transitionDurationMs: z.number().int().min(0).max(5_000),
+    transitionDurationMs: z.number().int().min(0).max(2_000).multipleOf(100),
     totalDurationMs: z.number().int().min(1).max(60_000),
     theme: z.enum(["light", "dark", "accent"]),
     transition: z.enum(["cut", "crossfade", "colorDip"]),
@@ -159,11 +171,11 @@ export const chapterManifestSchema = z
     coverFrameMs: z.number().int().nonnegative(),
   })
   .superRefine((chapter, context) => {
-    const expectedTransitionDuration = chapter.transition === "cut" ? 0 : 300;
-    if (chapter.transitionDurationMs !== expectedTransitionDuration) {
+    const isCut = chapter.transition === "cut";
+    if (isCut ? chapter.transitionDurationMs !== 0 : chapter.transitionDurationMs === 0) {
       context.addIssue({
         code: "custom",
-        message: `${chapter.transition} requires ${expectedTransitionDuration} ms`,
+        message: isCut ? "A cut requires 0 ms" : "A transition requires at least 100 ms",
         path: ["transitionDurationMs"],
       });
     }
@@ -276,7 +288,7 @@ export const reelChapterSchema = z.object({
   id: uuidSchema,
   position: z.number().int().min(1).max(5),
   questionId: uuidSchema,
-  questionText: z.string().min(1).max(180),
+  questionText: questionTextSchema,
   asker: profileSummarySchema,
   timelineStartMs: z.number().int().nonnegative(),
   titleDurationMs: z.number().int().min(2_500).max(5_000),
@@ -318,10 +330,7 @@ export const likeResponseSchema = z.object({
   likeCount: z.number().int().nonnegative(),
 });
 
-const commentTextSchema = z.string().trim().min(1).refine(
-  (value) => Array.from(value).length <= 500,
-  { message: "Must contain at most 500 Unicode characters" },
-);
+const commentTextSchema = boundedText(500).min(1);
 
 export const createCommentRequestSchema = z.object({
   text: commentTextSchema,

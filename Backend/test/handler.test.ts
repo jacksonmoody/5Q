@@ -66,6 +66,44 @@ test("health returns the versioned service contract", async () => {
   assert.equal(response.headers?.["x-request-id"], "request-123");
 });
 
+test("iOS reel IDs retain the published object's exact case through playback and retry", async () => {
+  const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
+  const mediaUrl = `https://media.example.com/published/${id}/sample.mp4`;
+  const captures: string[] = [];
+  const dependencies = {
+    feed: {
+      playbackMedia: async (_subject: string, reelId: string) => {
+        captures.push(reelId);
+        return { mediaUrl };
+      },
+    },
+    playbackSigner: {
+      cookiesFor: async (reelId: string) => {
+        captures.push(reelId);
+        return { cookies: [{ path: `/published/${reelId}/` }] };
+      },
+    },
+    publication: {
+      retryAttempt: async (_subject: string, attemptId: string) => {
+        captures.push(attemptId);
+        return { id: attemptId };
+      },
+    },
+  } as unknown as HandlerDependencies;
+  const playback = await handleRequest(authenticatedEvent(
+    "POST /v1/media/playback-session", { reelId: id.toUpperCase() },
+  ), dependencies);
+  const retry = await handleRequest(engagementEvent(
+    "POST /v1/reel-publish-attempts/{id}/retry", id.toUpperCase(),
+  ), dependencies);
+
+  assert.equal(playback.statusCode, 200);
+  assert.equal(retry.statusCode, 200);
+  assert.deepEqual(captures, [id, id, id]);
+  const response = JSON.parse(playback.body ?? "{}");
+  assert.equal(new URL(response.mediaUrl).pathname.startsWith(response.cookies[0].path), true);
+});
+
 test("unknown routes return the shared error envelope", async () => {
   const response = await handleRequest(event("GET /v1/unknown"));
   assert.equal(response.statusCode, 404);

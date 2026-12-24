@@ -175,14 +175,21 @@ export class PublicationRepository {
         SELECT pg_advisory_xact_lock(hashtext(:lockKey)) AS "locked"
       `, { lockKey: `publish:${creatorId}:${idempotencyKey}` });
       const existing = await transaction.query<Row>(`
-        SELECT id::text AS "id", request_hash AS "requestHash"
+        SELECT id::text AS "id", request_hash AS "requestHash", manifest
         FROM app.publish_attempts
         WHERE creator_id = CAST(:creatorId AS uuid)
           AND idempotency_key = :idempotencyKey
         FOR UPDATE
       `, { creatorId, idempotencyKey });
       if (existing[0] !== undefined) {
-        if (requiredString(existing[0], "requestHash") !== requestHash) {
+        // Older attempts hashed the original, potentially uppercase iOS UUIDs.
+        // Allow their replay only when the complete normalized manifest matches.
+        if (
+          requiredString(existing[0], "requestHash") !== requestHash
+          && stableRequestHash(createPublishAttemptRequestSchema.parse(
+            jsonColumn(existing[0], "manifest"),
+          )) !== requestHash
+        ) {
           throw new DomainError(
             409,
             "idempotency_conflict",
