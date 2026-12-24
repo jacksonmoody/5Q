@@ -5,6 +5,7 @@ import {
   apiErrorSchema,
   commentSchema,
   createAvatarUploadResponseSchema,
+  deviceInstallationResponseSchema,
   healthResponseSchema,
   likeResponseSchema,
   profileSchema,
@@ -102,6 +103,40 @@ test("iOS reel IDs retain the published object's exact case through playback and
   assert.deepEqual(captures, [id, id, id]);
   const response = JSON.parse(playback.body ?? "{}");
   assert.equal(new URL(response.mediaUrl).pathname.startsWith(response.cookies[0].path), true);
+});
+
+test("an unavailable push application does not erase the prior installation or report success", async () => {
+  let endpoint: string | null = null;
+  const changes: string[] = [];
+  const dependencies = {
+    repository: {
+      existingDeviceInstallation: async () => ({ environment: "production", endpointArn: "old" }),
+      upsertDeviceInstallation: async (
+        _subject: string, _deviceId: string, _environment: string, _tokenHash: string, arn: string,
+      ) => {
+        changes.push(`save:${arn}`);
+        return [];
+      },
+    },
+    deviceRegistrar: {
+      register: async (_token: string, _environment: string, existing: string | null) => {
+        assert.equal(existing, null);
+        return endpoint;
+      },
+      remove: async (arn: string) => { changes.push(`remove:${arn}`); },
+    },
+  } as unknown as HandlerDependencies;
+  const event = authenticatedEvent("PUT /v1/device-installations", {
+    deviceId: "test-device", deviceToken: "a".repeat(64), environment: "sandbox",
+  });
+  for (endpoint of [null, "new"]) {
+    const response = await handleRequest(event, dependencies);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(deviceInstallationResponseSchema.parse(JSON.parse(response.body ?? "{}")), {
+      deviceId: "test-device", registered: endpoint !== null,
+    });
+    assert.deepEqual(changes, endpoint === null ? [] : ["save:new", "remove:old"]);
+  }
 });
 
 test("unknown routes return the shared error envelope", async () => {

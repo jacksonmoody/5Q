@@ -396,6 +396,11 @@ async function dispatch(
       request.environment,
       existingEndpoint,
     );
+    if (endpointArn === null) {
+      // This environment has no push application. Do not replace a working
+      // installation with a null endpoint or delete it on an environment switch.
+      return { statusCode: 200, value: { deviceId: request.deviceId, registered: false } };
+    }
     const displacedEndpoints = await dependencies.repository.upsertDeviceInstallation(
       authenticatedSubject,
       request.deviceId,

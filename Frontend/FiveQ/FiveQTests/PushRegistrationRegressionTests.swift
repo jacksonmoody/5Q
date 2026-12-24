@@ -6,6 +6,24 @@ import UserNotifications
 @testable import FiveQ
 
 @MainActor
+@Test("An unavailable push service can recover on the next registration for the same token")
+func unavailablePushRegistrationRetries() async {
+    let api = InstallationProbe(rejectFirstRegistration: true)
+    let push = PushRegistrationController(
+        profiles: RESTRepository(api: api), environment: .sandbox,
+        notificationStatus: { .authorized }, requestDeviceToken: {}
+    )
+    let device = Data(repeating: 1, count: 32)
+    await push.setAuthenticated(true)
+    await push.receiveDeviceToken(device)
+    #expect(push.message != nil)
+    await push.restoreIfAuthorized()
+    #expect(push.message == nil)
+    await push.receiveDeviceToken(device)
+    #expect(await api.completed == [.put, .put])
+}
+
+@MainActor
 @Test("Signing out drains an in-flight push registration before removing the device once")
 func signOutDrainsPushRegistration() async throws {
     let api = InstallationProbe(suspendFirstRegistration: true)
@@ -81,12 +99,14 @@ private final class DelayedNotificationSettings {
 
 private actor InstallationProbe: APIClient {
     private var suspendFirstRegistration: Bool
+    private var rejectFirstRegistration: Bool
     private var pending: CheckedContinuation<Void, Never>?
     private(set) var completed: [HTTPMethod] = []
     var isSuspended: Bool { pending != nil }
 
-    init(suspendFirstRegistration: Bool = false) {
+    init(suspendFirstRegistration: Bool = false, rejectFirstRegistration: Bool = false) {
         self.suspendFirstRegistration = suspendFirstRegistration
+        self.rejectFirstRegistration = rejectFirstRegistration
     }
 
     func send<Response>(_ request: APIRequest<Response>) async throws -> Response
@@ -97,6 +117,15 @@ private actor InstallationProbe: APIClient {
             await withCheckedContinuation { pending = $0 }
         }
         completed.append(request.key.method)
+        if request.key.method == .put {
+            let input = try JSONDecoder().decode(DeviceInstallationInput.self, from: #require(request.body))
+            let data = try JSONSerialization.data(withJSONObject: [
+                "deviceId": input.deviceID,
+                "registered": !rejectFirstRegistration,
+            ])
+            rejectFirstRegistration = false
+            return try JSONDecoder().decode(Response.self, from: data)
+        }
         guard let response = EmptyResponse() as? Response else { throw APITransportError.invalidResponse }
         return response
     }

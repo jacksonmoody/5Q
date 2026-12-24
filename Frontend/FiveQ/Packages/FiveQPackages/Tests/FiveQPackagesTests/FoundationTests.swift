@@ -133,22 +133,31 @@ import FoundationNetworking
     #expect(await client.recordedRequests() == [request.key])
 }
 
-@Test func deviceRegistrationUsesTheCollectionRoute() async throws {
-    let request = APIRequest<EmptyResponse>(
-        method: .put,
-        path: "/device-installations"
-    )
-    let fixture = try MockAPIFixture(for: request, response: EmptyResponse())
+@Test func deviceRegistrationRequiresConfirmationForThisDevice() async throws {
+    struct Reply: Codable {
+        let deviceId: String
+        let registered: Bool
+    }
+    let request = APIRequest<Reply>(method: .put, path: "/device-installations")
+    let fixture = try MockAPIFixture(for: request, response: Reply(deviceId: "test-device", registered: true))
     let client = MockAPIClient(fixtures: [fixture])
     let repository = RESTRepository(api: client)
-
-    try await repository.registerDevice(DeviceInstallationInput(
+    let input = DeviceInstallationInput(
         deviceID: "test-device",
         deviceToken: String(repeating: "a", count: 64),
         environment: .sandbox
-    ))
-
+    )
+    try await repository.registerDevice(input)
     #expect(await client.recordedRequests() == [request.key])
+
+    let unavailable = try MockAPIFixture(for: request, response: Reply(deviceId: "test-device", registered: false))
+    await #expect(throws: DeviceRegistrationError.unavailable) {
+        try await RESTRepository(api: MockAPIClient(fixtures: [unavailable])).registerDevice(input)
+    }
+    let mismatch = try MockAPIFixture(for: request, response: Reply(deviceId: "other-device", registered: true))
+    await #expect(throws: APITransportError.invalidResponse) {
+        try await RESTRepository(api: MockAPIClient(fixtures: [mismatch])).registerDevice(input)
+    }
 }
 
 @Test func answerableQuestionsUseTheFocusedCollectionRoute() async throws {

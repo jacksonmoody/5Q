@@ -18,6 +18,10 @@ public enum ProfileImageUploadError: Error, Equatable, Sendable {
     case uploadRejected(Int)
 }
 
+public enum DeviceRegistrationError: Error, Equatable, Sendable {
+    case unavailable
+}
+
 public actor RESTRepository: FiveQRepository {
     private let api: any APIClient
     private let uploadSession: URLSession
@@ -140,12 +144,14 @@ public actor RESTRepository: FiveQRepository {
     }
 
     public func registerDevice(_ input: DeviceInstallationInput) async throws {
-        let _: EmptyResponse = try await api.send(try APIRequest(
+        let result: DeviceInstallationResponse = try await api.send(try APIRequest(
             method: .put,
             path: "/device-installations",
             headers: mutationHeaders(),
             body: input
         ))
+        guard result.deviceID == input.deviceID else { throw APITransportError.invalidResponse }
+        guard result.registered else { throw DeviceRegistrationError.unavailable }
     }
 
     public func removeDevice(deviceID: String) async throws {
@@ -384,6 +390,16 @@ public actor RESTRepository: FiveQRepository {
         var items = [URLQueryItem(name: "limit", value: String(limit))]
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
         return items
+    }
+}
+
+private struct DeviceInstallationResponse: Decodable, Sendable {
+    let deviceID: String
+    let registered: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "deviceId"
+        case registered
     }
 }
 
