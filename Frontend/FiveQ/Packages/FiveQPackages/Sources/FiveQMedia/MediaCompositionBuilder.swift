@@ -4,7 +4,24 @@ import CoreImage
 import CoreText
 import Foundation
 import FiveQDomain
-import QuartzCore
+
+public extension NormalizedCrop {
+    // Keep the values stored by existing drafts. These two presets represent
+    // output aspect ratios, independent of the source camera's orientation.
+    static let centeredFourByFive = Self(x: 0.1, y: 0, width: 0.8, height: 1)
+    static let centeredSquare = Self(x: 0, y: 0.21875, width: 1, height: 0.5625)
+
+    internal func frame(in canvas: CGRect) -> CGRect {
+        let aspect: CGFloat
+        switch self {
+        case .centeredFourByFive: aspect = 4.0 / 5.0
+        case .centeredSquare: aspect = 1
+        default: return canvas
+        }
+        let height = canvas.width / aspect
+        return CGRect(x: canvas.minX, y: canvas.midY - height / 2, width: canvas.width, height: height)
+    }
+}
 
 public final class BuiltMediaComposition: @unchecked Sendable {
     public let composition: AVComposition
@@ -45,24 +62,20 @@ public enum MediaCompositionError: Error, Equatable, Sendable {
 extension MediaCompositionError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case let .sourceHasNoVideo(chapterID):
-            "The source clip for chapter \(chapterID) has no video track."
-        case let .sourceHasNoAudio(chapterID):
-            "The source clip for chapter \(chapterID) has no audio track and no chapter music."
-        case let .trimExceedsSource(chapterID):
-            "The trim range for chapter \(chapterID) exceeds the source duration."
-        case let .cannotCreateCompositionTrack(chapterID):
-            "AVFoundation could not create a composition track for chapter \(chapterID)."
-        case let .cannotInsertSource(chapterID):
-            "AVFoundation could not insert the source media for chapter \(chapterID)."
-        case let .musicResolverUnavailable(chapterID):
-            "Chapter \(chapterID) selects music, but no music resolver is configured."
-        case let .musicHasNoAudio(chapterID):
-            "The selected music for chapter \(chapterID) has no audio track."
-        case let .musicCueExceedsSource(chapterID):
-            "The music cue for chapter \(chapterID) exceeds the selected track."
-        case let .musicTooShort(chapterID):
-            "The selected music for chapter \(chapterID) is too short from its cue."
+        case .sourceHasNoVideo:
+            "A clip has no video. Replace it with another recording."
+        case .sourceHasNoAudio:
+            "An answer has no audio in the selected range. Adjust the trim or replace the clip."
+        case .trimExceedsSource:
+            "An answer ends after its video. Adjust the trim or replace the clip."
+        case .cannotCreateCompositionTrack, .cannotInsertSource:
+            "An answer couldn’t be added to the video. Try importing the clip again."
+        case .musicResolverUnavailable:
+            "This song is no longer available. Choose another track or remove the music."
+        case .musicHasNoAudio, .musicTooShort:
+            "This song couldn’t be played. Choose another track or remove the music."
+        case .musicCueExceedsSource:
+            "The saved start time is past the end of this song. Choose another track or remove the music."
         case .compositionHasNoAudio:
             "The video has no audio and therefore cannot satisfy the H.264/AAC output contract."
         case .cannotCreateVideoComposition:
@@ -85,18 +98,16 @@ public actor MediaCompositionBuilder {
         self.musicResolver = musicResolver
     }
 
+    private struct AnswerTrack {
+        let video: AVMutableCompositionTrack
+        let transform: CGAffineTransform
+    }
+
     public func build(recipe: EditRecipe) async throws -> BuiltMediaComposition {
         let timeline = try MediaTimelineBuilder.build(for: recipe)
         let composition = AVMutableComposition()
-        guard let compositionVideo = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
-            throw MediaCompositionError.cannotCreateCompositionTrack(recipe.chapters[0].id)
-        }
+        var videoTracks: [AnswerTrack] = []
         var audioParameters: [AVMutableAudioMixInputParameters] = []
-        var preferredTransforms: [UUID: CGAffineTransform] = [:]
-        var hasAudio = false
 
         for (index, chapter) in recipe.chapters.enumerated() {
             guard let clip = chapter.clip else {
@@ -105,18 +116,31 @@ public actor MediaCompositionBuilder {
             let chapterTimeline = timeline.chapters[index]
             let sourceURL = try await mediaResolver.url(for: clip.source)
             let source = AVURLAsset(url: sourceURL)
-            let sourceDuration = try await source.load(.duration)
-            let trimRange = CMTimeRange(
-                start: .milliseconds(clip.trimStartMilliseconds),
-                duration: .milliseconds(clip.durationMilliseconds)
-            )
-            guard trimRange.end <= sourceDuration else {
-                throw MediaCompositionError.trimExceedsSource(chapter.id)
-            }
-
             guard let sourceVideo = try await source.loadTracks(withMediaType: .video).first else {
                 throw MediaCompositionError.sourceHasNoVideo(chapter.id)
             }
+            let videoRange = try await sourceVideo.load(.timeRange)
+            let start = videoRange.start + .milliseconds(clip.trimStartMilliseconds)
+            let end = videoRange.start + .milliseconds(clip.trimEndMilliseconds)
+            // Older drafts rounded up to the nearest millisecond.
+            guard start < videoRange.end, end <= videoRange.end + .milliseconds(1) else {
+                throw MediaCompositionError.trimExceedsSource(chapter.id)
+            }
+            let trimRange = CMTimeRange(start: start, end: min(end, videoRange.end))
+            // Two imports can share a codec and dimensions but use incompatible
+            // decoder settings. Keep a separate video track for each answer so
+            // seeking or exporting across the boundary never reuses its frames.
+            guard let compositionVideo = composition.addMutableTrack(
+                withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { throw MediaCompositionError.cannotCreateCompositionTrack(chapter.id) }
+            // Track matrices use a downward Y axis. Convert to Core Image's
+            // upward Y axis before aspectFill recenters the transformed extent.
+            let transform = try await sourceVideo.load(.preferredTransform)
+            let flipY = CGAffineTransform(scaleX: 1, y: -1)
+            videoTracks.append(AnswerTrack(
+                video: compositionVideo,
+                transform: flipY.concatenating(transform).concatenating(flipY)
+            ))
             do {
                 try appendHeldTitleFrame(
                     timeline: chapterTimeline,
@@ -129,7 +153,6 @@ public actor MediaCompositionBuilder {
                     of: sourceVideo,
                     at: .milliseconds(chapterTimeline.answerRange.start)
                 )
-                preferredTransforms[chapter.id] = try await sourceVideo.load(.preferredTransform)
                 try appendHeldTransitionFrame(
                     chapter: chapter,
                     timeline: chapterTimeline,
@@ -141,8 +164,12 @@ public actor MediaCompositionBuilder {
                 throw MediaCompositionError.cannotInsertSource(chapter.id)
             }
 
-            let sourceAudio = try await source.loadTracks(withMediaType: .audio).first
-            if let sourceAudio {
+            if let sourceAudio = try await source.loadTracks(withMediaType: .audio).first,
+               let segment = AnswerAudioSegment(
+                videoTrim: trimRange,
+                audio: try await sourceAudio.load(.timeRange),
+                answerStart: .milliseconds(chapterTimeline.answerRange.start)
+               ) {
                 guard let compositionAudio = composition.addMutableTrack(
                     withMediaType: .audio,
                     preferredTrackID: kCMPersistentTrackID_Invalid
@@ -151,92 +178,79 @@ public actor MediaCompositionBuilder {
                 }
                 do {
                     try compositionAudio.insertTimeRange(
-                        trimRange,
+                        segment.sourceRange,
                         of: sourceAudio,
-                        at: .milliseconds(chapterTimeline.answerRange.start)
+                        at: segment.insertionTime
                     )
                 } catch {
                     throw MediaCompositionError.cannotInsertSource(chapter.id)
                 }
 
                 let parameters = AVMutableAudioMixInputParameters(track: compositionAudio)
-                let originalVolume = Float(chapter.music?.originalAudioVolume ?? 1)
-                parameters.setVolume(originalVolume, at: .milliseconds(chapterTimeline.answerRange.start))
+                parameters.setVolume(chapter.music?.answerGain ?? 1, at: segment.insertionTime)
                 audioParameters.append(parameters)
-                hasAudio = true
-            } else if chapter.music == nil {
+            } else if (chapter.music?.musicVolume ?? 0) == 0 {
                 throw MediaCompositionError.sourceHasNoAudio(chapter.id)
-            }
-
-            if let music = chapter.music {
-                guard let musicResolver else {
-                    throw MediaCompositionError.musicResolverUnavailable(chapter.id)
-                }
-                let musicURL = try await musicResolver.url(forTrackID: music.trackID)
-                let musicAsset = AVURLAsset(url: musicURL)
-                guard let sourceMusic = try await musicAsset.loadTracks(withMediaType: .audio).first else {
-                    throw MediaCompositionError.musicHasNoAudio(chapter.id)
-                }
-                let musicDuration = try await musicAsset.load(.duration)
-                let cue = CMTime.milliseconds(music.cueMilliseconds)
-                guard cue < musicDuration else {
-                    throw MediaCompositionError.musicCueExceedsSource(chapter.id)
-                }
-                let crossfadeMilliseconds = index > 0 && recipe.chapters[index - 1].music != nil
-                    ? min(300, recipe.chapters[index - 1].totalDurationMilliseconds)
-                    : 0
-                let insertionStartMilliseconds = chapterTimeline.chapterStartMilliseconds - crossfadeMilliseconds
-                let insertionDurationMilliseconds = chapterTimeline.chapterDurationMilliseconds + crossfadeMilliseconds
-                let insertionDuration = CMTime.milliseconds(insertionDurationMilliseconds)
-                guard musicDuration - cue >= insertionDuration else {
-                    throw MediaCompositionError.musicTooShort(chapter.id)
-                }
-                guard let compositionMusic = composition.addMutableTrack(
-                    withMediaType: .audio,
-                    preferredTrackID: kCMPersistentTrackID_Invalid
-                ) else {
-                    throw MediaCompositionError.cannotCreateCompositionTrack(chapter.id)
-                }
-                do {
-                    try compositionMusic.insertTimeRange(
-                        CMTimeRange(start: cue, duration: insertionDuration),
-                        of: sourceMusic,
-                        at: .milliseconds(insertionStartMilliseconds)
-                    )
-                } catch {
-                    throw MediaCompositionError.cannotInsertSource(chapter.id)
-                }
-
-                let parameters = AVMutableAudioMixInputParameters(track: compositionMusic)
-                applyMusicVolumeRamps(
-                    parameters: parameters,
-                    volume: Float(music.musicVolume),
-                    startMilliseconds: insertionStartMilliseconds,
-                    durationMilliseconds: insertionDurationMilliseconds
-                )
-                audioParameters.append(parameters)
-                hasAudio = true
             }
         }
 
-        guard hasAudio else {
+        for run in BackgroundMusicRun.runs(recipe: recipe, timeline: timeline) {
+            guard let musicResolver else {
+                throw MediaCompositionError.musicResolverUnavailable(run.chapterID)
+            }
+            let url: URL
+            do {
+                url = try await musicResolver.url(forTrackID: run.trackID)
+            } catch {
+                try Task.checkCancellation()
+                throw MediaCompositionError.musicResolverUnavailable(run.chapterID)
+            }
+
+            let asset = AVURLAsset(url: url)
+            do {
+                guard let source = try await asset.loadTracks(withMediaType: .audio).first else {
+                    throw MediaCompositionError.musicHasNoAudio(run.chapterID)
+                }
+                let range = try await source.load(.timeRange)
+                audioParameters += try run.insert(source: source, range: range, into: composition)
+            } catch let error as MediaCompositionError {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+                throw MediaCompositionError.musicHasNoAudio(run.chapterID)
+            }
+        }
+
+        guard !audioParameters.isEmpty else {
             throw MediaCompositionError.compositionHasNoAudio
         }
 
-        if composition.duration < .milliseconds(timeline.durationMilliseconds) {
-            composition.insertEmptyTimeRange(
-                CMTimeRange(
-                    start: composition.duration,
-                    duration: .milliseconds(timeline.durationMilliseconds) - composition.duration
-                )
+        // End on a complete video frame. A fractional last frame changes
+        // the MP4's average rate on short cuts. Round up to keep all audio.
+        let frameCount = (timeline.durationMilliseconds * MediaOutputContract.framesPerSecond + 999) / 1_000
+        let renderDuration = CMTime(
+            value: CMTimeValue(frameCount),
+            timescale: CMTimeScale(MediaOutputContract.framesPerSecond)
+        )
+        // AVFoundation can discard empty time appended to the end of an
+        // asset. Extend the last video frame alone, keeping audio at 1x.
+        guard let compositionVideo = videoTracks.last?.video else {
+            throw MediaCompositionError.cannotCreateVideoComposition
+        }
+        let videoEnd = compositionVideo.timeRange.end
+        if videoEnd < renderDuration {
+            let frameDuration = CMTime(value: 1, timescale: renderDuration.timescale)
+            let start = max(.zero, videoEnd - frameDuration)
+            compositionVideo.scaleTimeRange(
+                CMTimeRange(start: start, end: videoEnd),
+                toDuration: renderDuration - start
             )
         }
 
-        let videoComposition = try await makeVideoComposition(
-            composition: composition,
+        let videoComposition = try makeVideoComposition(
+            tracks: videoTracks, renderDuration: renderDuration,
             recipe: recipe,
-            timeline: timeline,
-            preferredTransforms: preferredTransforms
+            timeline: timeline
         )
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = audioParameters
@@ -247,7 +261,7 @@ public actor MediaCompositionBuilder {
 
         return BuiltMediaComposition(
             composition: composition.copy() as! AVComposition,
-            videoComposition: videoComposition.copy() as! AVVideoComposition,
+            videoComposition: videoComposition,
             audioMix: audioMix.copy() as! AVAudioMix,
             timeline: timeline,
             coverFrameMillisecondsByChapter: covers
@@ -302,241 +316,207 @@ public actor MediaCompositionBuilder {
         )
     }
 
-    private func applyMusicVolumeRamps(
-        parameters: AVMutableAudioMixInputParameters,
-        volume: Float,
-        startMilliseconds: Int,
-        durationMilliseconds: Int
-    ) {
-        let range = CMTimeRange(
-            start: .milliseconds(startMilliseconds),
-            duration: .milliseconds(durationMilliseconds)
-        )
-        let maximumRamp = min(300, durationMilliseconds / 2)
-        guard maximumRamp > 0 else {
-            parameters.setVolume(volume, at: range.start)
-            return
-        }
-
-        let rampDuration = CMTime.milliseconds(maximumRamp)
-        parameters.setVolumeRamp(
-            fromStartVolume: 0,
-            toEndVolume: volume,
-            timeRange: CMTimeRange(start: range.start, duration: rampDuration)
-        )
-        parameters.setVolume(volume, at: range.start + rampDuration)
-        parameters.setVolumeRamp(
-            fromStartVolume: volume,
-            toEndVolume: 0,
-            timeRange: CMTimeRange(start: range.end - rampDuration, duration: rampDuration)
-        )
-    }
-
     private func makeVideoComposition(
-        composition: AVComposition,
+        tracks: [AnswerTrack],
+        renderDuration: CMTime,
         recipe: EditRecipe,
-        timeline: CompositionTimeline,
-        preferredTransforms: [UUID: CGAffineTransform]
-    ) async throws -> AVMutableVideoComposition {
-        let renderSize = CGSize(
-            width: MediaOutputContract.width,
-            height: MediaOutputContract.height
-        )
-        let filterIntervals = zip(recipe.chapters, timeline.chapters).compactMap { chapter, item -> FilterInterval? in
-            guard let clip = chapter.clip else { return nil }
-            return FilterInterval(
-                range: item.answerRange.start ..< item.transitionRange.end,
-                filter: clip.filter,
-                crop: clip.crop,
-                preferredTransform: preferredTransforms[chapter.id] ?? .identity
-            )
-        }
-
-        let result: AVMutableVideoComposition = try await withCheckedThrowingContinuation { continuation in
-            AVMutableVideoComposition.videoComposition(
-                with: composition,
-                applyingCIFiltersWithHandler: { request in
-                let milliseconds = Int((request.compositionTime.seconds * 1_000).rounded(.down))
-                let interval = filterIntervals.first { $0.range.contains(milliseconds) }
-                var image = request.sourceImage
-                if let interval {
-                    image = image.transformed(by: interval.preferredTransform)
-                    image = Self.apply(filter: interval.filter, to: image)
-                    image = Self.apply(crop: interval.crop, to: image, renderSize: renderSize)
-                } else {
-                    image = Self.aspectFill(image, renderSize: renderSize)
+        timeline: CompositionTimeline
+    ) throws -> AVVideoComposition {
+        let renderSize = CGSize(width: MediaOutputContract.width, height: MediaOutputContract.height)
+        let canvas = CGRect(origin: .zero, size: renderSize)
+        let overlays = try Self.makeOverlays(recipe: recipe, timeline: timeline, canvas: canvas)
+        let instructions = try tracks.indices.map { index in
+            let chapter = recipe.chapters[index]
+            guard let clip = chapter.clip else {
+                throw MediaTimelineValidationError.missingClip(chapter.id)
+            }
+            let item = timeline.chapters[index]
+            let transform = tracks[index].transform
+            let start = CMTime.milliseconds(item.titleRange.start)
+            let end = index == tracks.count - 1 ? renderDuration : .milliseconds(item.transitionRange.end)
+            return AnswerVideoInstruction(
+                trackID: tracks[index].video.trackID, timeRange: CMTimeRange(start: start, end: end)
+            ) { source, milliseconds in
+                var image = source.transformed(by: transform)
+                image = Self.apply(filter: clip.filter, to: image)
+                image = Self.apply(crop: clip.crop, to: image, renderSize: renderSize)
+                // An outgoing transition can reveal the next answer's title.
+                for overlay in overlays where overlay.range.contains(milliseconds) {
+                    image = overlay.composite(over: image, at: milliseconds)
                 }
-                request.finish(with: image.cropped(to: CGRect(origin: .zero, size: renderSize)), context: nil)
-                },
-                completionHandler: { videoComposition, error in
-                    if let videoComposition {
-                        continuation.resume(returning: videoComposition)
-                    } else if let error {
-                        continuation.resume(throwing: error)
-                    } else {
-                        continuation.resume(throwing: MediaCompositionError.cannotCreateVideoComposition)
-                    }
-                }
-            )
+                return image.cropped(to: canvas)
+            }
         }
+        // Held titles and transitions also run at the output cadence.
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(MediaOutputContract.framesPerSecond))
+        if #available(iOS 26, macOS 26, *) {
+            return AVVideoComposition(configuration: .init(
+                colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+                colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2,
+                colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
+                customVideoCompositorClass: AnswerVideoCompositor.self,
+                frameDuration: frameDuration,
+                instructions: instructions,
+                renderSize: renderSize,
+                sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid
+            ))
+        }
+        let result = AVMutableVideoComposition()
+        result.customVideoCompositorClass = AnswerVideoCompositor.self
+        result.instructions = instructions
         result.renderSize = renderSize
-        result.frameDuration = CMTime(
-            value: 1,
-            timescale: CMTimeScale(MediaOutputContract.framesPerSecond)
-        )
+        result.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        result.frameDuration = frameDuration
         result.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         result.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         result.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        result.animationTool = makeTitleCardAnimationTool(recipe: recipe, timeline: timeline)
-        return result
+        return result.copy() as! AVVideoComposition
     }
 
-    private func makeTitleCardAnimationTool(
+    private static func makeOverlays(
         recipe: EditRecipe,
-        timeline: CompositionTimeline
-    ) -> AVVideoCompositionCoreAnimationTool {
-        let frame = CGRect(
-            x: 0,
-            y: 0,
-            width: MediaOutputContract.width,
-            height: MediaOutputContract.height
-        )
-        let parentLayer = CALayer()
-        parentLayer.frame = frame
-        let videoLayer = CALayer()
-        videoLayer.frame = frame
-        parentLayer.addSublayer(videoLayer)
-
+        timeline: CompositionTimeline,
+        canvas: CGRect
+    ) throws -> [FrameOverlay] {
+        var titles: [FrameOverlay] = []
+        var transitions: [FrameOverlay] = []
         for index in recipe.chapters.indices {
             let chapter = recipe.chapters[index]
             let item = timeline.chapters[index]
             let priorTransition = index > 0 ? recipe.chapters[index - 1].transition : .cut
-            let timing = Self.titleCardAnimationTiming(
+            let timing = titleCardAnimationTiming(
                 priorTransition: priorTransition,
+                priorDurationMilliseconds: index > 0 ? timeline.chapters[index - 1].transitionRange.duration : 0,
                 titleRange: item.titleRange
             )
+            let title = CIImage(cgImage: try titleCardPreview(
+                chapter: chapter, position: index + 1, count: recipe.chapters.count
+            ))
+            let entrance = chapter.titleEntrance ?? .still
+            let entranceDuration = 300
+            if entrance != .still {
+                // The chapter transition reveals the card's solid color first.
+                // Animate its type during the title, keeping the answer hidden.
+                let background = title.cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    .clampedToExtent().cropped(to: canvas)
+                titles.append(FrameOverlay(
+                    image: background,
+                    range: timing.beginMilliseconds ..< item.titleRange.start + entranceDuration,
+                    fadeIn: timing.enterDurationMilliseconds,
+                    fadeOut: 0
+                ))
+            }
+            let titleStart = entrance == .still ? timing.beginMilliseconds : item.titleRange.start
+            titles.append(FrameOverlay(
+                image: title,
+                range: titleStart ..< item.titleRange.end,
+                fadeIn: entrance == .still ? timing.enterDurationMilliseconds : entranceDuration,
+                fadeOut: 0,
+                slideIn: entrance == .slide
+            ))
 
-            let card = Self.makeTitleCardLayer(
-                chapter: chapter,
-                position: index + 1,
-                count: recipe.chapters.count,
-                frame: frame
-            )
-            card.opacity = 0
-            card.add(
-                Self.visibilityAnimation(
-                    enterDurationMilliseconds: timing.enterDurationMilliseconds,
-                    visibleDurationMilliseconds: timing.visibleDurationMilliseconds,
-                    beginMilliseconds: timing.beginMilliseconds
-                ),
-                forKey: "fiveq-title-visibility"
-            )
-            parentLayer.addSublayer(card)
-        }
-
-        for index in recipe.chapters.indices {
-            let chapter = recipe.chapters[index]
-            let item = timeline.chapters[index]
-            let isLastChapter = index == recipe.chapters.count - 1
-            if let transitionColor = Self.transitionOverlayColor(
-                for: chapter,
-                isLastChapter: isLastChapter
-            ) {
-                let overlay = CALayer()
-                overlay.frame = frame
-                overlay.backgroundColor = CGColor(
-                    srgbRed: CGFloat(transitionColor.redComponent),
-                    green: CGFloat(transitionColor.greenComponent),
-                    blue: CGFloat(transitionColor.blueComponent),
-                    alpha: 1
-                )
-                overlay.opacity = 0
-                overlay.add(
-                    Self.dipTransitionAnimation(
-                        beginMilliseconds: item.transitionRange.start,
-                        durationMilliseconds: item.transitionRange.duration,
-                        revealsNextChapter: !isLastChapter
-                    ),
-                    forKey: "fiveq-color-transition"
-                )
-                parentLayer.addSublayer(overlay)
+            let isLast = index == recipe.chapters.count - 1
+            if let color = transitionOverlayColor(for: chapter, isLastChapter: isLast) {
+                let image = CIImage(color: CIColor(
+                    red: CGFloat(color.redComponent),
+                    green: CGFloat(color.greenComponent),
+                    blue: CGFloat(color.blueComponent)
+                )).cropped(to: canvas)
+                // Only a dip between answers fades back out. A terminal fade
+                // reaches its target on the last rendered frame.
+                let duration = item.transitionRange.duration
+                let fps = MediaOutputContract.framesPerSecond
+                let frameMilliseconds = (1_000 + fps - 1) / fps
+                transitions.append(FrameOverlay(
+                    image: image,
+                    range: item.transitionRange.start ..< item.transitionRange.end,
+                    fadeIn: isLast ? duration - frameMilliseconds : duration / 2,
+                    fadeOut: isLast ? 0 : duration / 2
+                ))
             }
         }
-
-        return AVVideoCompositionCoreAnimationTool(
-            postProcessingAsVideoLayer: videoLayer,
-            in: parentLayer
-        )
+        return titles + transitions
     }
 
-    private static func makeTitleCardLayer(
+    /// The editor and both AVFoundation paths use this same settled card.
+    /// Position is one-based, matching the numbering in the published video.
+    public static func titleCardPreview(
         chapter: EditChapter,
         position: Int,
-        count: Int,
-        frame: CGRect
-    ) -> CALayer {
-        let palette = TitlePalette(
-            theme: chapter.theme,
-            accentColor: chapter.transitionAccentColor
-        )
-        let container = CALayer()
-        container.frame = frame
-        container.backgroundColor = palette.background
+        count: Int
+    ) throws -> CGImage {
+        let frame = CGRect(x: 0, y: 0, width: MediaOutputContract.width, height: MediaOutputContract.height)
+        let palette = TitlePalette(theme: chapter.theme, accentColor: chapter.resolvedTitleColor)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: Int(frame.width), height: Int(frame.height),
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { throw MediaCompositionError.cannotCreateVideoComposition }
+        context.setFillColor(palette.background)
+        context.fill(frame)
 
-        let positionLayer = CATextLayer()
-        positionLayer.frame = CGRect(x: 96, y: 160, width: frame.width - 192, height: 80)
-        positionLayer.string = "QUESTION \(position) OF \(count)"
-        positionLayer.font = CTFontCreateWithName("AvenirNext-DemiBold" as CFString, 32, nil)
-        positionLayer.fontSize = 32
-        positionLayer.foregroundColor = palette.secondaryText
-        positionLayer.contentsScale = 2
-        container.addSublayer(positionLayer)
-
-        let questionLayer = CATextLayer()
-        questionLayer.frame = CGRect(x: 96, y: 540, width: frame.width - 192, height: 720)
-        questionLayer.string = chapter.questionText
-        questionLayer.font = CTFontCreateWithName("AvenirNext-Bold" as CFString, 76, nil)
-        questionLayer.fontSize = 76
-        questionLayer.foregroundColor = palette.primaryText
-        questionLayer.alignmentMode = .center
-        questionLayer.isWrapped = true
-        questionLayer.truncationMode = .end
-        questionLayer.contentsScale = 2
-        container.addSublayer(questionLayer)
-
-        let askerLayer = CATextLayer()
-        askerLayer.frame = CGRect(x: 96, y: 1_380, width: frame.width - 192, height: 100)
-        askerLayer.string = "@\(chapter.asker.handle)"
-        askerLayer.font = CTFontCreateWithName("AvenirNext-Medium" as CFString, 42, nil)
-        askerLayer.fontSize = 42
-        askerLayer.foregroundColor = palette.secondaryText
-        askerLayer.alignmentMode = .center
-        askerLayer.contentsScale = 2
-        container.addSublayer(askerLayer)
-
-        return container
-    }
-
-    private static func visibilityAnimation(
-        enterDurationMilliseconds: Int,
-        visibleDurationMilliseconds: Int,
-        beginMilliseconds: Int
-    ) -> CAKeyframeAnimation {
-        let animation = CAKeyframeAnimation(keyPath: "opacity")
-        let total = max(1, enterDurationMilliseconds + visibleDurationMilliseconds)
-        if enterDurationMilliseconds > 0 {
-            let entered = NSNumber(value: Double(enterDurationMilliseconds) / Double(total))
-            animation.values = [0, 1, 1, 0]
-            animation.keyTimes = [0, entered, 0.999_999, 1]
-        } else {
-            animation.values = [1, 1, 0]
-            animation.keyTimes = [0, 0.999_999, 1]
+        var alignment: CTTextAlignment = chapter.titleAlignment == .leading ? .natural : .center
+        let style = withUnsafePointer(to: &alignment) { pointer in
+            var setting = CTParagraphStyleSetting(
+                spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: pointer
+            )
+            return CTParagraphStyleCreate(&setting, 1)
         }
-        animation.beginTime = AVCoreAnimationBeginTimeAtZero + Double(beginMilliseconds) / 1_000
-        animation.duration = Double(total) / 1_000
-        animation.fillMode = .both
-        animation.isRemovedOnCompletion = false
-        return animation
+        func draw(
+            _ text: String, font: String, size: Int, color: CGColor,
+            y: CGFloat, height: CGFloat, singleLine: Bool = false
+        ) {
+            // Protect the question and handle from the side crop on tall phones.
+            let inset = frame.width * 0.15
+            let width = frame.width - 2 * inset
+            let constraint = CGSize(width: width, height: 8_192)
+            for points in stride(from: size, through: 14, by: -2) {
+                let string = NSAttributedString(string: text, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String):
+                        CTFontCreateWithName(font as CFString, CGFloat(points), nil),
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+                    NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style,
+                ])
+                // Measure the full handle before fitting it. A wrapped @handle
+                // can otherwise crowd both the question and the chapter number.
+                if singleLine && points > 14 {
+                    let line = CTLineCreateWithAttributedString(string)
+                    if CTLineGetTypographicBounds(line, nil, nil, nil) > Double(width) { continue }
+                }
+                let setter = CTFramesetterCreateWithAttributedString(string)
+                let range = CFRange(location: 0, length: 0)
+                let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, range, nil, constraint, nil)
+                guard measured.height <= height || points == 14 else { continue }
+                let textHeight = ceil(measured.height) + 8
+                let rect = CGRect(x: inset, y: y - textHeight / 2, width: width, height: textHeight)
+                let path = CGPath(rect: rect, transform: nil)
+                context.saveGState()
+                // Keep unusual combining marks inside their own text block.
+                context.clip(to: CGRect(x: inset - 4, y: y - height / 2 - 4, width: width + 8, height: height + 8))
+                CTFrameDraw(CTFramesetterCreateFrame(setter, range, path, nil), context)
+                context.restoreGState()
+                return
+            }
+        }
+        // On a wide, unfolded screen, aspect fill crops the top and bottom
+        // of the portrait export. Keep all three lines in its central area.
+        draw("QUESTION \(position) OF \(count)", font: "AvenirNext-DemiBold", size: 34,
+             color: palette.secondaryText, y: frame.midY + 248, height: 54)
+        let question = chapter.questionText.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let questionFont = switch chapter.titleFont ?? .classic {
+        case .classic: "AvenirNext-Bold"
+        case .rounded: "ArialRoundedMTBold"
+        case .serif: "Georgia-Bold"
+        case .mono: "Menlo-Bold"
+        }
+        draw(question, font: questionFont, size: 76,
+             color: palette.primaryText, y: frame.midY, height: 276)
+        draw("@\(chapter.asker.handle)", font: "AvenirNext-Medium", size: 42,
+             color: palette.secondaryText, y: frame.midY + 184, height: 64, singleLine: true)
+
+        guard let image = context.makeImage() else { throw MediaCompositionError.cannotCreateVideoComposition }
+        return image
     }
 
     struct TitleCardAnimationTiming: Equatable, Sendable {
@@ -547,6 +527,7 @@ public actor MediaCompositionBuilder {
 
     static func titleCardAnimationTiming(
         priorTransition: ChapterTransition,
+        priorDurationMilliseconds: Int,
         titleRange: MillisecondRange
     ) -> TitleCardAnimationTiming {
         switch priorTransition {
@@ -558,12 +539,12 @@ public actor MediaCompositionBuilder {
             )
         case .crossfade:
             return TitleCardAnimationTiming(
-                enterDurationMilliseconds: priorTransition.durationMilliseconds,
+                enterDurationMilliseconds: priorDurationMilliseconds,
                 visibleDurationMilliseconds: titleRange.duration,
-                beginMilliseconds: titleRange.start - priorTransition.durationMilliseconds
+                beginMilliseconds: titleRange.start - priorDurationMilliseconds
             )
         case .colorDip:
-            let leadIn = priorTransition.durationMilliseconds / 2
+            let leadIn = priorDurationMilliseconds / 2
             return TitleCardAnimationTiming(
                 enterDurationMilliseconds: 0,
                 visibleDurationMilliseconds: titleRange.duration + leadIn,
@@ -586,23 +567,19 @@ public actor MediaCompositionBuilder {
         }
     }
 
-    private static func dipTransitionAnimation(
-        beginMilliseconds: Int,
-        durationMilliseconds: Int,
-        revealsNextChapter: Bool
-    ) -> CAKeyframeAnimation {
-        let animation = CAKeyframeAnimation(keyPath: "opacity")
-        animation.values = dipOpacityValues(revealsNextChapter: revealsNextChapter)
-        animation.keyTimes = [0, 0.5, 1]
-        animation.beginTime = AVCoreAnimationBeginTimeAtZero + Double(beginMilliseconds) / 1_000
-        animation.duration = Double(max(1, durationMilliseconds)) / 1_000
-        animation.fillMode = .both
-        animation.isRemovedOnCompletion = false
-        return animation
-    }
-
     static func dipOpacityValues(revealsNextChapter: Bool) -> [Double] {
         revealsNextChapter ? [0, 1, 0] : [0, 1, 1]
+    }
+
+    /// Reuse the export color pipeline for the selected trim edge and the filter thumbnails.
+    /// The image generator has already applied the source track's orientation.
+    public static func editorFrame(
+        _ source: CGImage, filter: VideoFilter, crop: NormalizedCrop,
+        size: CGSize, context: CIContext
+    ) -> CGImage? {
+        let filtered = apply(filter: filter, to: CIImage(cgImage: source))
+        let output = apply(crop: crop, to: filtered, renderSize: size)
+        return context.createCGImage(output, from: CGRect(origin: .zero, size: size))
     }
 
     private static func apply(filter: VideoFilter, to image: CIImage) -> CIImage {
@@ -641,6 +618,14 @@ public actor MediaCompositionBuilder {
     private static func apply(crop: NormalizedCrop, to image: CIImage, renderSize: CGSize) -> CIImage {
         let extent = image.extent
         guard !extent.isEmpty, !extent.isInfinite else { return image }
+        let canvas = CGRect(origin: .zero, size: renderSize)
+        let frame = crop.frame(in: canvas)
+        if frame != canvas {
+            let cropped = aspectFill(image, renderSize: frame.size)
+                .cropped(to: CGRect(origin: .zero, size: frame.size))
+                .transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
+            return cropped.composited(over: CIImage(color: .black).cropped(to: canvas))
+        }
         let cropRect = CGRect(
             x: extent.minX + extent.width * crop.x,
             y: extent.minY + extent.height * crop.y,
@@ -654,22 +639,45 @@ public actor MediaCompositionBuilder {
         let extent = image.extent
         guard !extent.isEmpty, !extent.isInfinite else { return image }
         let scale = max(renderSize.width / extent.width, renderSize.height / extent.height)
-        let normalized = image.transformed(
-            by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
-                .scaledBy(x: scale, y: scale)
-        )
-        let scaledExtent = normalized.extent
-        let x = (renderSize.width - scaledExtent.width) / 2
-        let y = (renderSize.height - scaledExtent.height) / 2
-        return normalized.transformed(by: CGAffineTransform(translationX: x, y: y))
+        let x = renderSize.width / 2 - extent.midX * scale
+        let y = renderSize.height / 2 - extent.midY * scale
+        return image.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y))
     }
 }
 
-private struct FilterInterval: Sendable {
+private struct FrameOverlay: Sendable {
+    let image: CIImage
     let range: Range<Int>
-    let filter: VideoFilter
-    let crop: NormalizedCrop
-    let preferredTransform: CGAffineTransform
+    let fadeIn: Int
+    let fadeOut: Int
+    var slideIn = false
+
+    func composite(over background: CIImage, at milliseconds: Int) -> CIImage {
+        let elapsed = milliseconds - range.lowerBound
+        let remaining = range.upperBound - milliseconds
+        let opacity: Double
+        if elapsed < fadeIn {
+            opacity = Double(elapsed) / Double(fadeIn)
+        } else if remaining < fadeOut {
+            opacity = Double(remaining) / Double(fadeOut)
+        } else {
+            return image
+        }
+        var target = image
+        if slideIn && elapsed < fadeIn {
+            // Ease upward by 48 pixels. Extend the solid card edges so the
+            // translation never exposes a sliver of the held video frame.
+            let remainingFraction = CGFloat(1 - opacity)
+            let offset = -48 * remainingFraction * remainingFraction * remainingFraction
+            target = image.clampedToExtent()
+                .transformed(by: CGAffineTransform(translationX: 0, y: offset))
+                .cropped(to: image.extent)
+        }
+        return background.applyingFilter("CIDissolveTransition", parameters: [
+            kCIInputTargetImageKey: target,
+            kCIInputTimeKey: opacity,
+        ])
+    }
 }
 
 struct TitlePalette {
@@ -680,13 +688,13 @@ struct TitlePalette {
     init(theme: TitleCardTheme, accentColor: TransitionAccentColor) {
         switch theme {
         case .light:
-            background = CGColor(red: 0.965, green: 0.980, blue: 0.988, alpha: 1)
-            primaryText = CGColor(red: 0.078, green: 0.129, blue: 0.169, alpha: 1)
-            secondaryText = CGColor(red: 0.376, green: 0.451, blue: 0.514, alpha: 1)
+            background = CGColor(srgbRed: 0.965, green: 0.980, blue: 0.988, alpha: 1)
+            primaryText = CGColor(srgbRed: 0.078, green: 0.129, blue: 0.169, alpha: 1)
+            secondaryText = CGColor(srgbRed: 0.31, green: 0.38, blue: 0.44, alpha: 1)
         case .dark:
-            background = CGColor(red: 0.047, green: 0.094, blue: 0.125, alpha: 1)
+            background = CGColor(srgbRed: 0.047, green: 0.094, blue: 0.125, alpha: 1)
             primaryText = CGColor(gray: 1, alpha: 1)
-            secondaryText = CGColor(red: 0.718, green: 0.784, blue: 0.827, alpha: 1)
+            secondaryText = CGColor(srgbRed: 0.718, green: 0.784, blue: 0.827, alpha: 1)
         case .accent:
             background = CGColor(
                 srgbRed: CGFloat(accentColor.redComponent),

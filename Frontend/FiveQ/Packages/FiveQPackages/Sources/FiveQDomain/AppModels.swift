@@ -31,6 +31,10 @@ public enum FiveQLimits {
     public static let maximumReelDurationMilliseconds = 300_000
     public static let minimumTitleCardDurationMilliseconds = 2_500
     public static let maximumTitleCardDurationMilliseconds = 5_000
+    public static let minimumTransitionDurationMilliseconds = 100
+    public static let maximumTransitionDurationMilliseconds = 2_000
+    public static let transitionDurationStepMilliseconds = 100
+    public static let defaultTransitionDurationMilliseconds = 300
     public static let maximumUploadBytes: Int64 = 500 * 1_024 * 1_024
 }
 

@@ -1,0 +1,295 @@
+import XCTest
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+final class CreatorUITests: XCTestCase {
+    func testCreateResumeAndDeleteDraftWithoutCamera() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = Bundle(for: Self.self)
+            .url(forResource: "FiveQSample", withExtension: "mp4")?.path
+        app.launch()
+        tap(app.buttons["Answer"].firstMatch)
+        let question = app.buttons["answer.question.6AD606D3-F175-4CE1-84DC-C3AD8F0348C1"]
+        tap(question)
+        tap(app.buttons["answer.record"])
+
+        let importButton = app.buttons["creator.import"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 8))
+        XCTAssertTrue(importButton.isEnabled)
+        tap(app.buttons["creator.cancelCapture"])
+        XCTAssertTrue(importButton.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Continue Recording"].waitForExistence(timeout: 6))
+        tap(app.buttons["creator.close"])
+
+        let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
+        tap(draft)
+        XCTAssertTrue(app.buttons["Continue Recording"].waitForExistence(timeout: 6))
+        tap(app.buttons["creator.close"])
+
+        XCTAssertTrue(draft.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        draft.swipeLeft()
+        let delete = app.buttons["Delete draft"]
+        if delete.waitForExistence(timeout: 1) { delete.tap() }
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(question.exists)
+    }
+
+    func testCustomizeAndPreviewSavedAnswers() throws {
+        if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
+            let initialAngle = hinge.angle
+            defer { hinge.angle = initialAngle }
+            hinge.angle = 0
+            try customizeAnswers { expanded in
+                hinge.angle = expanded ? .pi : 0
+            }
+        } else {
+            try customizeAnswers()
+        }
+    }
+
+    private func openEditor() throws -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests", "-fiveq-creator-draft"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(Bundle(for: Self.self)
+            .url(forResource: "FiveQSample", withExtension: "mp4")).path
+        app.launch()
+        tap(app.buttons["Answer"].firstMatch)
+        let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
+        tap(draft)
+        XCTAssertTrue(app.staticTexts["Edit Video"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["creator.publish"].isEnabled)
+        return app
+    }
+
+    func testPhoneEditorPanels() throws {
+        if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
+            let initialAngle = hinge.angle
+            defer { hinge.angle = initialAngle }
+            hinge.angle = 0
+            try checkPhonePanels()
+        } else {
+            try checkPhonePanels()
+        }
+    }
+
+    private func checkPhonePanels() throws {
+        let app = try openEditor()
+        let play = app.buttons["creator.editor.play"]
+        XCTAssertTrue(play.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        func capture(_ screen: String) { captureScreen(screen, in: app) }
+        func panel(_ name: String, _ screen: String) {
+            let button = app.buttons["creator.tool." + name]
+            // A partially clipped button can still pass a hit test.
+            XCTAssertTrue(app.frame.contains(button.frame), "Clipped \(name) in \(screen)")
+            tap(button)
+            XCTAssertTrue(button.isSelected)
+            capture(screen)
+        }
+        capture("editor")
+        for name in ["trim", "filter", "crop", "cover", "replace", "transition"] {
+            panel(name, name)
+        }
+        tap(app.buttons["creator.timeline.title.1"])
+        panel("background", "background")
+        tap(app.buttons["creator.theme.accent"])
+        for name in ["font", "alignment", "entrance", "duration"] {
+            panel(name, name)
+        }
+        panel("transition", "card-transition")
+        tap(app.buttons["creator.transition.colorDip"])
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
+        let duration = app.staticTexts["creator.transition.duration"]
+        XCTAssertTrue(duration.waitForExistence(timeout: 4))
+        XCTAssertEqual(duration.value as? String, "0.3 seconds")
+        tap(app.buttons["creator.transition.duration.plus"])
+        XCTAssertEqual(duration.value as? String, "0.4 seconds")
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
+        capture("color-dip")
+        tap(app.buttons["creator.timeline.clip.1"])
+        tap(app.buttons["creator.timeline.title.2"])
+        panel("transition", "ending")
+        tap(app.buttons["creator.transition.colorDip"])
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
+        XCTAssertEqual(duration.value as? String, "0.3 seconds")
+        tap(app.buttons["creator.transition.duration.minus"])
+        XCTAssertEqual(duration.value as? String, "0.2 seconds")
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
+        capture("ending-color")
+        tap(app.buttons["creator.timeline.clip.2"])
+        panel("crop", "last-clip")
+        let music = app.buttons["creator.editor.music"]
+        tap(music)
+        tap(app.buttons["music.genre.Acoustic"])
+        capture("library")
+        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.choose.'")).firstMatch)
+        tap(music)
+        capture("mix")
+        tap(app.buttons["creator.music.applyAll"])
+        capture("apply")
+        tap(app.buttons["Apply to All Answers"])
+        tap(app.buttons["creator.mix.done"])
+        tap(app.buttons["creator.order"])
+        capture("order")
+        XCTAssertFalse(app.staticTexts["Jump to Answer"].exists)
+        XCTAssertFalse(app.buttons["Move Forward"].isEnabled)
+        tap(app.buttons["Move Back"])
+        XCTAssertTrue(app.buttons["creator.timeline.clip.1"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        tap(app.buttons["creator.order"])
+        XCTAssertFalse(app.buttons["Move Back"].isEnabled)
+        tap(app.buttons["Move Forward"])
+        XCTAssertTrue(app.buttons["creator.timeline.clip.2"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        tap(app.buttons["creator.preview"])
+        let close = app.buttons["preview.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        capture("preview")
+        tap(close)
+        tap(app.buttons["creator.publish"])
+        XCTAssertTrue(app.alerts.firstMatch.buttons["Publish Video"].isHittable)
+        capture("publish")
+        tap(app.alerts.firstMatch.buttons["Cancel"])
+        tap(app.buttons["creator.close"])
+    }
+
+    private func customizeAnswers(resize: ((Bool) -> Void)? = nil) throws {
+        let app = try openEditor()
+        let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
+        func reveal(_ element: XCUIElement) {
+            for _ in 0 ..< 4 where !element.isHittable { app.swipeUp(velocity: .slow) }
+        }
+        func option(_ name: String, _ choice: String) {
+            let tool = app.buttons["creator.tool." + name]
+            if !tool.isHittable {
+                app.buttons["creator.tool.font"].firstMatch.swipeLeft()
+            }
+            tap(tool)
+            tap(app.buttons["creator." + choice])
+        }
+        func capture(_ name: String) { captureScreen(name, in: app) }
+        let play = app.buttons["creator.editor.play"]
+        let music = app.buttons["creator.editor.music"]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        option("filter", "filter.vivid")
+        capture("Live filter")
+        option("crop", "crop.Square")
+        capture("Square crop")
+        tap(app.buttons["creator.editor.undo"])
+        tap(app.buttons["creator.editor.redo"])
+        option("crop", "crop.Fill")
+        tap(app.buttons["creator.tool.trim"])
+        let handle = app.descendants(matching: .any).matching(identifier: "creator.trim.start").firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 6))
+        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.25, thenDragTo: from.withOffset(CGVector(dx: 32, dy: 0)))
+        capture("Trim handles")
+        tap(app.buttons["creator.tool.cover"])
+        let playhead = app.descendants(matching: .any).matching(identifier: "creator.timeline.scrub").firstMatch
+        let center = playhead.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.2, thenDragTo: center.withOffset(CGVector(dx: -25, dy: 0)))
+        tap(app.buttons["creator.cover.set"])
+        let title = app.buttons["creator.timeline.title.1"]
+        tap(title)
+        option("background", "theme.accent")
+        option("font", "title.font.serif")
+        option("entrance", "title.entrance.slide")
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
+        Thread.sleep(forTimeInterval: 1)
+        capture("Title design")
+        if let resize {
+            resize(true)
+            let deadline = Date.now.addingTimeInterval(8)
+            while app.frame.width < 600 && Date.now < deadline { Thread.sleep(forTimeInterval: 0.2) }
+            XCTAssertGreaterThan(app.frame.width, 600)
+            XCTAssertTrue(app.buttons["creator.title.alignment.leading"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+            tap(app.buttons["creator.title.alignment.leading"])
+            capture("Expanded title design")
+            tap(app.buttons["creator.timeline.clip.1"])
+            XCTAssertTrue(app.buttons["creator.filter.vivid"].waitForExistence(timeout: 6))
+            XCTAssertTrue(app.buttons["creator.filter.vivid"].isSelected)
+            capture("Expanded video controls")
+            tap(title)
+            let dip = app.buttons["creator.transition.colorDip"]
+            if !dip.isHittable {
+                app.buttons["creator.title.alignment.leading"].swipeUp(velocity: .slow)
+            }
+            tap(dip)
+        } else {
+            option("transition", "transition.colorDip")
+        }
+        tap(music)
+        tap(app.buttons["music.genre.Acoustic"])
+        let firstPlay = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.play.'")).firstMatch
+        XCTAssertEqual(firstPlay.label, "Preview Juniper")
+        tap(firstPlay)
+        XCTAssertEqual(firstPlay.label, "Pause Juniper")
+        tap(app.buttons["music.genre.all"])
+        tap(firstPlay)
+        XCTAssertEqual(firstPlay.label, "Pause Window Seat")
+        capture("Music library")
+        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.choose.'")).firstMatch)
+        tap(music)
+        let level = app.sliders["creator.music.level"]
+        reveal(level)
+        level.adjust(toNormalizedSliderPosition: 0.25)
+        let apply = app.buttons["creator.music.applyAll"]
+        reveal(apply)
+        tap(apply)
+        tap(app.buttons["Apply to All Answers"])
+        capture("Answer mix")
+        tap(app.buttons["creator.mix.done"])
+        if let resize {
+            resize(false)
+            let deadline = Date.now.addingTimeInterval(8)
+            while app.frame.width >= 600 && Date.now < deadline { Thread.sleep(forTimeInterval: 0.2) }
+            XCTAssertLessThan(app.frame.width, 600)
+            XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            capture("Outer timeline")
+        }
+        tap(play)
+        Thread.sleep(forTimeInterval: 2.5)
+        tap(play)
+        tap(app.buttons["creator.preview"])
+        let close = app.buttons["preview.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Preview Unavailable"].exists)
+        Thread.sleep(forTimeInterval: 12.5)
+        XCTAssertFalse(app.staticTexts["Preview Unavailable"].exists)
+        tap(close)
+        tap(app.buttons["creator.publish"])
+        let confirm = app.alerts.firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.buttons["Publish Video"].isEnabled)
+        tap(confirm.buttons["Cancel"])
+        tap(app.buttons["creator.close"])
+        tap(draft)
+        tap(app.buttons["creator.timeline.title.2"])
+        tap(app.buttons["creator.timeline.clip.2"])
+        XCTAssertTrue(music.label.contains("Window Seat"))
+        tap(app.buttons["creator.order"])
+        tap(app.buttons["Move Back"])
+        tap(app.buttons["creator.editor.undo"])
+        tap(music)
+        let remove = app.buttons["creator.music.remove"]
+        reveal(remove)
+        tap(remove)
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(music.waitForExistence(timeout: 5))
+        tap(app.buttons["creator.close"])
+    }
+
+    private func captureScreen(_ name: String, in app: XCUIApplication) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.exists || element.waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertTrue(element.isHittable || element.wait(for: \.isHittable, toEqual: true, timeout: 5), file: file, line: line)
+        element.tap()
+    }
+}
+#endif

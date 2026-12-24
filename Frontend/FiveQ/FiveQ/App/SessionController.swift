@@ -49,6 +49,8 @@ final class SessionController {
     private(set) var errorMessage: String?
     private(set) var resendAvailableAt: Date?
     private(set) var recoveryAvailableAt: Date?
+    private(set) var recoveryEmail: String?
+    private(set) var pendingConfirmationEmail: String?
     private(set) var suggestedEmail = ""
     private(set) var onboardingProfile: Profile?
 
@@ -59,10 +61,18 @@ final class SessionController {
     private var restoreRetryTask: Task<Void, Never>?
     private var isRefreshingToken = false
 
-    init(dependencies: AppDependencies) {
-        auth = dependencies.auth
-        profiles = dependencies.repository
-        credentials = dependencies.credentials
+    convenience init(dependencies: AppDependencies) {
+        self.init(
+            auth: dependencies.auth,
+            profiles: dependencies.repository,
+            credentials: dependencies.credentials
+        )
+    }
+
+    init(auth: any AuthRepository, profiles: any ProfileRepository, credentials: CredentialVault) {
+        self.auth = auth
+        self.profiles = profiles
+        self.credentials = credentials
     }
 
     var authenticatedProfile: Profile? {
@@ -71,45 +81,49 @@ final class SessionController {
     }
 
     func restore() async {
-        guard case .restoring = phase else { return }
+        guard case .restoring = phase, !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        restoreRetryTask?.cancel()
         restoreRetryTask = nil
+        errorMessage = nil
         do {
-            guard let refreshToken = try await credentials.storedRefreshToken() else {
-                phase = .signedOut(.welcome)
-                return
-            }
-            let tokens = try await auth.refresh(refreshToken: refreshToken)
-            try await credentials.install(tokens)
-            scheduleRefresh(for: tokens)
-            try await loadProfileAfterAuthentication()
-            errorMessage = nil
-        } catch {
-            if Self.isTerminalAuthenticationError(error) {
-                try? await credentials.clear()
-                phase = .signedOut(.welcome)
+            // A profile request may have failed after a successful sign-in.
+            // Retry that request without rotating valid credentials again.
+            if await credentials.accessToken() != nil {
+                try await loadProfileAfterAuthentication()
+            } else if let refreshToken = try await credentials.storedRefreshToken() {
+                let tokens = try await auth.refresh(refreshToken: refreshToken)
+                try await credentials.install(tokens)
+                try await loadProfileAfterAuthentication()
             } else {
-                // Preserve the device-only refresh token across an offline
-                // launch, a waking Aurora cluster, or another transient
-                // service failure. Restoration retries without requiring the
-                // person to sign in again.
-                errorMessage = "5Q is Reconnecting…"
-                scheduleRestoreRetry(after: 15)
+                phase = .signedOut(.welcome)
             }
+        } catch {
+            await handleRestoreFailure(error)
         }
     }
 
     func signUp(email: String, password: String) async {
         await perform {
             let normalizedEmail = Self.normalizedEmail(email)
-            let result = try await auth.signUp(
-                email: normalizedEmail,
-                password: password
-            )
-            suggestedEmail = normalizedEmail
-            phase = result.confirmed
-                ? .signedOut(.authentication(.emailVerified))
-                : .awaitingConfirmation(email: normalizedEmail)
-            resendAvailableAt = .now.addingTimeInterval(60)
+            let result: SignUpResult
+            do {
+                result = try await auth.signUp(email: normalizedEmail, password: password)
+            } catch CognitoAuthError.actionFailed(let code, _)
+                where code == "LimitExceededException" || code == "CodeDeliveryFailureException" {
+                // A failed email can still leave an unconfirmed account.
+                showConfirmation(email: normalizedEmail)
+                resendAvailableAt = .now.addingTimeInterval(60)
+                errorMessage = "We couldn’t send the email. Request a new code in a few minutes."
+                return
+            }
+            if result.confirmed {
+                finishConfirmation(email: normalizedEmail)
+            } else {
+                showConfirmation(email: normalizedEmail)
+                resendAvailableAt = .now.addingTimeInterval(60)
+            }
         }
     }
 
@@ -117,14 +131,14 @@ final class SessionController {
         await perform {
             let normalizedEmail = Self.normalizedEmail(email)
             try await auth.confirmSignUp(email: normalizedEmail, code: code)
-            suggestedEmail = normalizedEmail
-            phase = .signedOut(.authentication(.emailVerified))
+            finishConfirmation(email: normalizedEmail)
         }
     }
 
-    func resendConfirmation(email: String) async {
-        guard resendAvailableAt.map({ $0 <= .now }) ?? true else { return }
-        await perform {
+    @discardableResult
+    func resendConfirmation(email: String) async -> Bool {
+        guard resendAvailableAt.map({ $0 <= .now }) ?? true else { return false }
+        return await perform {
             try await auth.resendConfirmationCode(email: Self.normalizedEmail(email))
             resendAvailableAt = .now.addingTimeInterval(60)
         }
@@ -143,32 +157,41 @@ final class SessionController {
                 if case .actionFailed(let code, _) = error,
                    code == "UserNotConfirmedException"
                 {
-                    suggestedEmail = normalizedEmail
-                    phase = .awaitingConfirmation(email: normalizedEmail)
-                    resendAvailableAt = nil
+                    showConfirmation(email: normalizedEmail)
                     return
                 }
                 throw error
             }
             try await credentials.install(tokens)
-            scheduleRefresh(for: tokens)
             suggestedEmail = normalizedEmail
-            try await loadProfileAfterAuthentication()
+            pendingConfirmationEmail = nil
+            recoveryEmail = nil
+            recoveryAvailableAt = nil
+            resendAvailableAt = nil
+            do {
+                try await loadProfileAfterAuthentication()
+            } catch {
+                await handleRestoreFailure(error)
+            }
         }
     }
 
-    func beginPasswordReset(email: String) async {
-        guard recoveryAvailableAt.map({ $0 <= .now }) ?? true else { return }
-        await perform {
-            let normalizedEmail = Self.normalizedEmail(email)
+    @discardableResult
+    func beginPasswordReset(email: String) async -> Bool {
+        let normalizedEmail = Self.normalizedEmail(email)
+        if recoveryEmail == normalizedEmail, let recoveryAvailableAt, recoveryAvailableAt > .now {
+            return false
+        }
+        return await perform {
             try await auth.beginPasswordReset(email: normalizedEmail)
-            suggestedEmail = normalizedEmail
+            recoveryEmail = normalizedEmail
             recoveryAvailableAt = .now.addingTimeInterval(60)
         }
     }
 
-    func confirmPasswordReset(email: String, code: String, password: String) async {
-        await perform {
+    @discardableResult
+    func confirmPasswordReset(email: String, code: String, password: String) async -> Bool {
+        return await perform {
             let normalizedEmail = Self.normalizedEmail(email)
             try await auth.confirmPasswordReset(
                 email: normalizedEmail,
@@ -176,25 +199,35 @@ final class SessionController {
                 newPassword: password
             )
             suggestedEmail = normalizedEmail
+            recoveryEmail = nil
+            recoveryAvailableAt = nil
+            pendingConfirmationEmail = nil
+            resendAvailableAt = nil
             phase = .signedOut(.authentication(.passwordReset))
         }
     }
 
-    func updateProfile(_ input: ProfileInput, avatarJPEGData: Data? = nil) async {
-        await perform {
+    @discardableResult
+    func updateProfile(_ input: ProfileInput, avatarJPEGData: Data? = nil) async -> Bool {
+        guard let id = authenticatedProfile?.id else { return false }
+        return await perform {
             let profile = try await profiles.saveCurrentProfile(
                 try await preparedProfileInput(input, avatarJPEGData: avatarJPEGData)
             )
+            guard authenticatedProfile?.id == id else { throw CancellationError() }
             phase = .authenticated(profile)
         }
     }
 
-    func saveOnboardingProfile(_ input: ProfileInput, avatarJPEGData: Data? = nil) async {
-        guard case .onboarding = phase else { return }
-        await perform {
-            onboardingProfile = try await profiles.saveCurrentProfile(
+    @discardableResult
+    func saveOnboardingProfile(_ input: ProfileInput, avatarJPEGData: Data? = nil) async -> Bool {
+        guard case .onboarding = phase else { return false }
+        return await perform {
+            let profile = try await profiles.saveCurrentProfile(
                 try await preparedProfileInput(input, avatarJPEGData: avatarJPEGData)
             )
+            guard case .onboarding = phase else { throw CancellationError() }
+            onboardingProfile = profile
         }
     }
 
@@ -206,24 +239,32 @@ final class SessionController {
     }
 
     func refreshCurrentProfile() async {
-        guard authenticatedProfile != nil else { return }
-        await perform {
-            guard let profile = try await profiles.currentProfile() else {
-                onboardingProfile = nil
-                phase = .onboarding
-                return
-            }
-            onboardingProfile = nil
-            phase = .authenticated(profile)
-        }
+        // A background count refresh must never block or overwrite an edit.
+        guard let previous = authenticatedProfile, !isWorking,
+              let profile = try? await profiles.currentProfile(),
+              !Task.isCancelled, !isWorking, authenticatedProfile == previous,
+              profile.id == previous.id else { return }
+        phase = .authenticated(profile)
     }
 
     func ensureFreshSession() async {
+        // Opening Mail to retrieve a code backgrounds 5Q. There is no session to
+        // refresh yet, and a missing token must not discard the verification UI.
+        switch phase {
+        case .authenticated, .onboarding: break
+        default: return
+        }
         do {
             if await credentials.accessToken() != nil { return }
             try await rotateRefreshTokenWithBackoff()
+        } catch is CancellationError {
+            return
         } catch {
-            await signOut()
+            if Self.isRetryableRefreshError(error) {
+                scheduleRefreshAttempt(after: 60)
+            } else {
+                await signOut()
+            }
         }
     }
 
@@ -231,12 +272,17 @@ final class SessionController {
         restoreRetryTask?.cancel()
         restoreRetryTask = nil
         refreshTask?.cancel()
-        if let refreshToken = try? await credentials.storedRefreshToken() {
-            try? await auth.revoke(refreshToken: refreshToken)
-        }
+        let refreshToken = try? await credentials.storedRefreshToken()
         try? await credentials.clear()
         onboardingProfile = nil
+        suggestedEmail = ""
+        pendingConfirmationEmail = nil
+        recoveryEmail = nil
+        recoveryAvailableAt = nil
+        resendAvailableAt = nil
+        errorMessage = nil
         phase = .signedOut(.welcome)
+        if let refreshToken { try? await auth.revoke(refreshToken: refreshToken) }
     }
 
     func clearError() { errorMessage = nil }
@@ -244,9 +290,10 @@ final class SessionController {
     func showConfirmation(email: String) {
         let normalizedEmail = Self.normalizedEmail(email)
         guard !normalizedEmail.isEmpty else { return }
+        if pendingConfirmationEmail != normalizedEmail { resendAvailableAt = nil }
+        pendingConfirmationEmail = normalizedEmail
         suggestedEmail = normalizedEmail
         errorMessage = nil
-        resendAvailableAt = nil
         phase = .awaitingConfirmation(email: normalizedEmail)
     }
 
@@ -255,8 +302,28 @@ final class SessionController {
         phase = .signedOut(.authentication(nil))
     }
 
+    private func finishConfirmation(email: String) {
+        suggestedEmail = email
+        pendingConfirmationEmail = nil
+        resendAvailableAt = nil
+        phase = .signedOut(.authentication(.emailVerified))
+    }
+
+    private func handleRestoreFailure(_ error: Error) async {
+        if Self.isTerminalAuthenticationError(error) {
+            try? await credentials.clear()
+            phase = .signedOut(.welcome)
+        } else {
+            phase = .restoring
+            errorMessage = "Check your connection. We’ll keep trying to load your profile."
+            scheduleRestoreRetry(after: 15)
+        }
+    }
+
     private func loadProfileAfterAuthentication() async throws {
-        if let profile = try await profiles.currentProfile() {
+        let profile = try await profiles.currentProfile()
+        if let tokens = await credentials.tokens() { scheduleRefresh(for: tokens) }
+        if let profile {
             onboardingProfile = nil
             phase = .authenticated(profile)
         } else {
@@ -291,6 +358,7 @@ final class SessionController {
             do {
                 try await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled else { return }
+                self?.restoreRetryTask = nil
                 await self?.restore()
             } catch {}
         }
@@ -346,11 +414,13 @@ final class SessionController {
             return
         }
         let tokens = try await auth.refresh(refreshToken: refreshToken)
+        try Task.checkCancellation()
+        guard try await credentials.storedRefreshToken() == refreshToken else { return }
         try await credentials.install(tokens)
         scheduleRefresh(for: tokens)
     }
 
-    private static func normalizedEmail(_ email: String) -> String {
+    static func normalizedEmail(_ email: String) -> String {
         email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
@@ -366,34 +436,40 @@ final class SessionController {
 
     private static func isTerminalAuthenticationError(_ error: Error) -> Bool {
         if case APITransportError.authenticationRequired = error { return true }
+        if case APITransportError.api(401, _) = error { return true }
         guard case .actionFailed(let code, _) = error as? CognitoAuthError else {
             return false
         }
         return code.contains("NotAuthorized") || code.contains("UserNotFound")
+            || code == "RefreshTokenReuseException"
     }
 
-    private func perform(_ operation: () async throws -> Void) async {
-        guard !isWorking else { return }
+    @discardableResult
+    private func perform(_ operation: () async throws -> Void) async -> Bool {
+        guard !isWorking else { return false }
         isWorking = true
         errorMessage = nil
         defer { isWorking = false }
         do {
             try await operation()
+            return errorMessage == nil
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            #if DEBUG
-            print("Authentication request failed: \(String(reflecting: error))")
-            #endif
             errorMessage = Self.userMessage(for: error)
+            return false
         }
     }
 
     static func userMessage(for error: Error) -> String {
+        if error is ProfileImageUploadError {
+            return "We couldn’t upload your photo. Check your connection and try again."
+        }
         if let transport = error as? APITransportError {
             switch transport {
             case .api(_, let detail): return detail.message
             case .authenticationRequired: return "Please sign in again."
+            case .transport: return "Check your connection and try again."
             default: return "5Q encountered an error. Please try again."
             }
         }
@@ -421,6 +497,8 @@ final class SessionController {
                 return "That confirmation code isn’t correct. Check your email and try again."
             case "ExpiredCodeException":
                 return "That confirmation code has expired. Request a new one and try again."
+            case "InvalidEmailRoleAccessPolicyException":
+                return "5Q can’t send email right now. Please try again later."
             case "CodeDeliveryFailureException", "LimitExceededException":
                 return "We couldn’t send another email right now. Wait a few minutes, then try again."
             case "TooManyRequestsException", "TooManyFailedAttemptsException":

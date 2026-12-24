@@ -26,9 +26,41 @@ public enum VideoImportError: Error, Equatable, Sendable {
     case sourceIsEmpty
     case sourceIsTooLarge
     case noVideoTrack
+    case noAudioTrack
     case invalidDuration
     case cannotCreateImportDirectory
     case cannotCopySource
+}
+
+extension VideoImportError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .sourceIsTooLarge:
+            "Choose a smaller video or shorten it in Photos first."
+        case .noAudioTrack:
+            "This clip has no audio. Choose a video with sound or record another answer."
+        case .cannotCreateImportDirectory, .cannotCopySource:
+            "The video couldn’t be saved. Check your free storage and try again."
+        case .sourceIsNotAFile, .sourceIsEmpty, .noVideoTrack, .invalidDuration:
+            "This video can’t be used. Choose another clip."
+        }
+    }
+}
+
+// Clip trims are relative to the first video frame. Audio can begin later
+// or finish earlier, especially in movies recorded on a phone.
+struct AnswerAudioSegment {
+    let sourceRange: CMTimeRange
+    let insertionTime: CMTime
+
+    init?(videoTrim: CMTimeRange, audio: CMTimeRange, answerStart: CMTime) {
+        guard videoTrim.isValid, audio.isValid, audio.duration.isNumeric else { return nil }
+        let start = max(videoTrim.start, audio.start)
+        let end = min(videoTrim.end, audio.end)
+        guard start < end else { return nil }
+        sourceRange = CMTimeRange(start: start, end: end)
+        insertionTime = answerStart + (start - videoTrim.start)
+    }
 }
 
 public protocol VideoImporting: Sendable {
@@ -89,10 +121,20 @@ public actor LocalVideoImporter: VideoImporting {
             guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
                 throw VideoImportError.noVideoTrack
             }
-            let duration = try await asset.load(.duration)
-            guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
+            let videoRange = try await videoTrack.load(.timeRange)
+            guard videoRange.isValid, videoRange.duration.isNumeric, videoRange.duration > .zero else {
                 throw VideoImportError.invalidDuration
             }
+            // Rounding up can put a full-length trim past the last video frame.
+            let milliseconds = videoRange.duration.convertScale(1_000, method: .roundTowardZero).value
+            guard milliseconds > 0 else { throw VideoImportError.invalidDuration }
+            guard let audioTrack = try await asset.loadTracks(withMediaType: .audio).first,
+                  AnswerAudioSegment(
+                    videoTrim: videoRange,
+                    audio: try await audioTrack.load(.timeRange),
+                    answerStart: .zero
+                  ) != nil
+            else { throw VideoImportError.noAudioTrack }
             let naturalSize = try await videoTrack.load(.naturalSize)
             let transform = try await videoTrack.load(.preferredTransform)
             let oriented = CGRect(origin: .zero, size: naturalSize).applying(transform)
@@ -102,7 +144,7 @@ public actor LocalVideoImporter: VideoImporting {
             )
             return ImportedVideo(
                 reference: reference,
-                durationMilliseconds: Int((duration.seconds * 1_000).rounded()),
+                durationMilliseconds: Int(milliseconds),
                 orientedWidth: Int(abs(oriented.width).rounded()),
                 orientedHeight: Int(abs(oriented.height).rounded())
             )

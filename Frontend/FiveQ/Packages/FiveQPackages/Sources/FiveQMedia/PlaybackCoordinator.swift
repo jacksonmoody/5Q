@@ -153,6 +153,35 @@ public typealias ViewThresholdHandler = @MainActor @Sendable (URL) async -> Void
 public typealias PlaybackFailureHandler = @MainActor @Sendable (URL) async -> Void
 public typealias PlaybackPresentationGuard = @MainActor @Sendable () -> Bool
 
+/// Capture configures the shared session for input and does not restore it.
+/// A muted scroll should mix with other apps. An explicit unmute or an
+/// answer preview should play through the normal media route, even in silent mode.
+public enum PlaybackAudioSession {
+    public static func prepare(muted: Bool) throws {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        if muted {
+            if session.category != .ambient {
+                try session.setCategory(.ambient, mode: .default)
+            }
+        } else {
+            if session.category != .playback || session.mode != .moviePlayback {
+                try session.setCategory(.playback, mode: .moviePlayback)
+            }
+            try session.setActive(true)
+        }
+        #endif
+    }
+
+    public static func end() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        guard session.category == .playback else { return }
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+}
+
 public struct ForegroundPlaybackThreshold: Sendable {
     public let requiredDuration: TimeInterval
     public let maximumTickInterval: TimeInterval
@@ -220,12 +249,36 @@ public final class PlaybackCoordinator {
     private var timeObserver: PlaybackTimeObserverToken?
     private var itemStatusObservation: NSKeyValueObservation?
     private var isForegroundPlayback = true
+    private var resumeWhenForeground = false
+    public var intendsToPlay: Bool {
+        resumeWhenForeground || (playerStorage?.rate ?? 0) > 0
+    }
     private var viewThreshold = ForegroundPlaybackThreshold()
     private var currentViewThresholdHandler: ViewThresholdHandler?
     private var didReportPlaybackFailure = false
     private var currentFailureHandler: PlaybackFailureHandler?
 
-    public init() {}
+    // A pushed screen can start before the outgoing screen disappears. Keep
+    // their AVPlayer items separate, with only one active audio session.
+    private static weak var activePlayback: PlaybackCoordinator?
+    private let previewMovie: URL?
+
+    public func makeIndependentCoordinator() -> PlaybackCoordinator {
+        PlaybackCoordinator(previewMovie: previewMovie)
+    }
+
+    public init(previewMovie: URL? = nil) {
+        self.previewMovie = previewMovie
+    }
+
+    public func asset(for session: PlaybackSession, now: Date = .now) throws -> AVURLAsset {
+        #if DEBUG && targetEnvironment(simulator)
+        if let previewMovie, previewMovie.isFileURL, previewMovie == session.mediaURL {
+            return AVURLAsset(url: previewMovie)
+        }
+        #endif
+        return try PlaybackAssetFactory.makeAsset(session: session, now: now)
+    }
 
     public func present(
         session: PlaybackSession,
@@ -241,7 +294,7 @@ public final class PlaybackCoordinator {
         if prewarmedSession == session, let prewarmedItem {
             item = prewarmedItem
         } else {
-            let asset = try PlaybackAssetFactory.makeAsset(session: session, now: now)
+            let asset = try asset(for: session, now: now)
             guard try await asset.load(.isPlayable) else {
                 throw PlaybackCoordinatorError.assetIsNotPlayable
             }
@@ -252,7 +305,9 @@ public final class PlaybackCoordinator {
             throw CancellationError()
         }
 
+        try Task.checkCancellation()
         let player = makePlayerIfNeeded()
+        player.pause()
         player.replaceCurrentItem(with: item)
         activeURL = session.mediaURL
         currentViewThresholdHandler = onViewThreshold
@@ -263,7 +318,8 @@ public final class PlaybackCoordinator {
         prewarmedURL = nil
         viewThreshold.reset()
         didReportPlaybackFailure = false
-        if autoplay { player.play() }
+        resumeWhenForeground = false
+        if autoplay { play() }
     }
 
     public func prewarmAdjacent(
@@ -278,7 +334,7 @@ public final class PlaybackCoordinator {
             prewarmedURL = nil
             return
         }
-        let asset = try PlaybackAssetFactory.makeAsset(session: session, now: now)
+        let asset = try asset(for: session, now: now)
         guard try await asset.load(.isPlayable) else {
             throw PlaybackCoordinatorError.assetIsNotPlayable
         }
@@ -291,26 +347,69 @@ public final class PlaybackCoordinator {
     }
 
     public func play() {
-        playerStorage?.play()
+        guard let player = playerStorage, player.currentItem != nil else { return }
+        guard isForegroundPlayback else {
+            resumeWhenForeground = true
+            return
+        }
+        resumeWhenForeground = false
+        if Self.activePlayback !== self {
+            Self.activePlayback?.pause()
+            Self.activePlayback = self
+        }
+        applySound(to: player)
+        player.play()
     }
 
     public func pause() {
         playerStorage?.pause()
         viewThreshold.pause()
+        if Self.activePlayback === self {
+            Self.activePlayback = nil
+            PlaybackAudioSession.end()
+        }
     }
 
     public func setMuted(_ muted: Bool) {
+        guard isMuted != muted else { return }
         isMuted = muted
-        playerStorage?.isMuted = muted
+        guard let player = playerStorage else { return }
+        if Self.activePlayback === self, isForegroundPlayback, player.currentItem != nil {
+            applySound(to: player)
+        } else {
+            player.isMuted = muted
+        }
+    }
+
+    private func applySound(to player: AVPlayer) {
+        if isMuted { player.isMuted = true }
+        do {
+            try PlaybackAudioSession.prepare(muted: isMuted)
+            player.isMuted = isMuted
+        } catch {
+            // Keep video usable during temporary routing failures. The next
+            // explicit unmute will retry activation.
+            isMuted = true
+            player.isMuted = true
+        }
     }
 
     public func setForegroundPlayback(_ isForeground: Bool) {
+        guard isForegroundPlayback != isForeground else { return }
+        if !isForeground {
+            resumeWhenForeground = intendsToPlay
+            pause()
+        }
         isForegroundPlayback = isForeground
-        if !isForeground { viewThreshold.pause() }
+    }
+
+    public func resumeIfNeeded() {
+        if resumeWhenForeground, isForegroundPlayback { play() }
     }
 
     public func reset() {
-        playerStorage?.pause()
+        pause()
+        resumeWhenForeground = false
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         playerStorage?.replaceCurrentItem(with: nil)
@@ -327,10 +426,11 @@ public final class PlaybackCoordinator {
     private func observePlaybackFailure(on item: AVPlayerItem) {
         itemStatusObservation?.invalidate()
         itemStatusObservation = item.observe(\.status, options: [.initial, .new]) {
-            [weak self] _, change in
+            [weak self] observedItem, change in
             guard change.newValue == .failed else { return }
-            Task { @MainActor [weak self] in
+            Task { @MainActor [weak self, weak observedItem] in
                 guard let self,
+                      let observedItem, playerStorage?.currentItem === observedItem,
                       !didReportPlaybackFailure,
                       let activeURL
                 else { return }

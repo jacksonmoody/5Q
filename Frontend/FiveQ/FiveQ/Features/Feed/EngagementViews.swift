@@ -40,11 +40,12 @@ final class CommentsModel {
     var isLoadingMore = false
     var isSending = false
     var message: String?
+    private(set) var loadError: String?
+    private(set) var nextCursor: String?
+    private(set) var hasLoaded = false
 
     private let reelID: UUID
     private let repository: any EngagementRepository
-    private var nextCursor: String?
-    private var hasLoaded = false
     private var pendingSubmission: PendingCommentSubmission?
 
     init(reelID: UUID, repository: any EngagementRepository) {
@@ -54,32 +55,25 @@ final class CommentsModel {
 
     func load() async {
         guard !hasLoaded, !isLoading else { return }
+        loadError = nil
         isLoading = true
         defer { isLoading = false }
         do {
             let page = try await repository.comments(reelID: reelID, cursor: nil, limit: 50)
+            try Task.checkCancellation()
             comments = Self.chronological(page.items)
             nextCursor = page.nextCursor
             hasLoaded = true
-            message = nil
         } catch is CancellationError {
             return
         } catch {
-            message = "Comments could not be loaded."
+            if !Task.isCancelled { loadError = "Comments could not be loaded." }
         }
     }
 
-    func retry() async {
-        hasLoaded = false
-        message = nil
-        await load()
-    }
-
-    func loadMoreIfNeeded(after comment: ReelComment) async {
-        guard comment.id == comments.last?.id,
-              let nextCursor,
-              !isLoadingMore
-        else { return }
+    func loadMore() async {
+        guard let nextCursor, !isLoadingMore else { return }
+        loadError = nil
         isLoadingMore = true
         defer { isLoadingMore = false }
         do {
@@ -88,27 +82,28 @@ final class CommentsModel {
                 cursor: nextCursor,
                 limit: 50
             )
-            let knownIDs = Set(comments.map(\.id))
-            comments.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
+            try Task.checkCancellation()
+            var knownIDs = Set(comments.map(\.id))
+            comments.append(contentsOf: page.items.filter { knownIDs.insert($0.id).inserted })
             comments = Self.chronological(comments)
-            self.nextCursor = page.nextCursor
-            message = nil
+            self.nextCursor = page.nextCursor == nextCursor ? nil : page.nextCursor
         } catch is CancellationError {
             return
         } catch {
-            message = "More comments could not be loaded."
+            if !Task.isCancelled { loadError = "More comments could not be loaded." }
         }
     }
 
     func send(_ text: String) async -> ReelComment? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSending,
+        guard hasLoaded, !isSending,
               !trimmed.isEmpty,
               FiveQEngagementLimits.commentLength(trimmed)
                 <= FiveQEngagementLimits.maximumCommentLength
         else { return nil }
 
         isSending = true
+        message = nil
         defer { isSending = false }
         let idempotencyKey: UUID
         if let pendingSubmission, pendingSubmission.text == trimmed {
@@ -142,7 +137,7 @@ final class CommentsModel {
         } catch is CancellationError {
             return nil
         } catch {
-            message = "Your comment was not posted. Please try again."
+            message = "We couldn’t confirm your comment was posted. Please try again."
             return nil
         }
     }
@@ -168,8 +163,11 @@ struct CommentsSheet: View {
 
     @State private var model: CommentsModel
     @State private var draft = ""
-    @FocusState private var composerIsFocused: Bool
+    @State private var postedCommentID: UUID?
+    @State private var detent: PresentationDetent = .medium
+    @FocusState private var composing: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         reelID: UUID,
@@ -183,10 +181,27 @@ struct CommentsSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                commentsContent
-                Divider()
-                composer
+            ScrollViewReader { proxy in
+                // Keep the same scroll view through loading, posting and
+                // detent changes so the sheet never swaps its scroll target.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        commentsContent
+                    }
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) {
+                        Divider()
+                        composer
+                    }
+                }
+                .onChange(of: postedCommentID) { _, id in
+                    guard let id else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        proxy.scrollTo(id, anchor: .bottom)
+                    }
+                }
             }
             .background(FiveQColor.canvas)
             .navigationTitle("Comments")
@@ -194,58 +209,86 @@ struct CommentsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .disabled(model.isSending)
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationBackground(FiveQColor.canvas)
         .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(model.isSending)
+        .onChange(of: composing) { _, focused in
+            // Commit to the expanded sheet while editing. Otherwise iOS
+            // temporarily expands a medium sheet and collapses the list as
+            // keyboard and sheet safe areas change independently.
+            if focused { detent = .large }
+        }
         .task { await model.load() }
     }
 
     @ViewBuilder
     private var commentsContent: some View {
-        if model.isLoading && model.comments.isEmpty {
-            FiveQLoadingView(message: "Loading comments…")
-                .frame(maxHeight: .infinity)
+        if !model.hasLoaded && model.loadError == nil {
+            HStack(spacing: FiveQSpacing.small) {
+                Circle().frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                    Capsule().frame(maxWidth: 116).frame(height: 12)
+                    Capsule().frame(maxWidth: 220).frame(height: 14)
+                }
+                Spacer(minLength: 0)
+                ProgressView().controlSize(.small)
+            }
+            .foregroundStyle(FiveQColor.divider)
+            .padding(.horizontal, FiveQSpacing.medium)
+            .padding(.vertical, FiveQSpacing.small + 2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Loading comments")
         } else if model.comments.isEmpty {
             VStack(spacing: FiveQSpacing.medium) {
                 FiveQEmptyStateView(
-                    title: "No Comments Yet",
-                    message: model.message ?? "Start the conversation about this video.",
-                    systemImage: "bubble.left.and.bubble.right"
+                    title: model.loadError == nil ? "No Comments Yet" : "Comments Unavailable",
+                    message: model.loadError ?? "Start the conversation about this video.",
+                    systemImage: model.loadError == nil ? "bubble.left.and.bubble.right" : "wifi.exclamationmark"
                 )
-                if model.message != nil {
-                    Button("Try Again") { Task { await model.retry() } }
+                if model.loadError != nil {
+                    Button("Try Again") { Task { await model.load() } }
                         .buttonStyle(.borderedProminent)
                 }
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.comments) { comment in
-                        CommentRow(comment: comment)
-                            .padding(.horizontal, FiveQSpacing.medium)
-                            .padding(.vertical, FiveQSpacing.small + 2)
-                            .task { await model.loadMoreIfNeeded(after: comment) }
-                        Divider()
-                            .padding(.leading, 60)
-                    }
-                    if model.isLoadingMore {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(FiveQSpacing.medium)
-                            .accessibilityLabel("Loading more comments")
-                    }
-                }
+            ForEach(model.comments) { comment in
+                CommentRow(comment: comment)
+                    .padding(.horizontal, FiveQSpacing.medium)
+                    .padding(.vertical, FiveQSpacing.small + 2)
+                    .id(comment.id)
+                Divider().padding(.leading, 60)
             }
-            .scrollDismissesKeyboard(.interactively)
+            if let error = model.loadError {
+                VStack(spacing: FiveQSpacing.small) {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(FiveQColor.secondary)
+                    Button("Try Again") { Task { await model.loadMore() } }
+                        .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(FiveQSpacing.medium)
+            } else if let cursor = model.nextCursor {
+                // A posted comment can stay last across multiple pages.
+                // Advance using the server cursor, independent of row identity.
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(FiveQSpacing.medium)
+                    .accessibilityLabel("Loading more comments")
+                    .task(id: cursor) { await model.loadMore() }
+            }
         }
     }
 
     private var composer: some View {
         VStack(alignment: .trailing, spacing: FiveQSpacing.xSmall) {
-            if let message = model.message, !model.comments.isEmpty {
+            if let message = model.message {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(FiveQColor.danger)
@@ -254,6 +297,7 @@ struct CommentsSheet: View {
             }
             HStack(alignment: .bottom, spacing: FiveQSpacing.small) {
                 TextField("Add a comment", text: $draft, axis: .vertical)
+                    .focused($composing)
                     .lineLimit(1 ... 4)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, FiveQSpacing.medium)
@@ -263,10 +307,11 @@ struct CommentsSheet: View {
                         RoundedRectangle(cornerRadius: FiveQRadius.large, style: .continuous)
                             .stroke(FiveQColor.divider, lineWidth: 1)
                     }
-                    .focused($composerIsFocused)
+                    .onChange(of: draft) { model.message = nil }
                     .submitLabel(.send)
                     .onSubmit(submit)
-                    .accessibilityHint("Up to 500 characters")
+                    .accessibilityIdentifier("comments.draft")
+                    .accessibilityHint("Up to \(FiveQEngagementLimits.maximumCommentLength) characters")
 
                 Button(action: submit) {
                     Group {
@@ -277,12 +322,14 @@ struct CommentsSheet: View {
                                 .font(.headline.weight(.bold))
                         }
                     }
-                    .frame(width: 46, height: 46)
+                    .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.circle)
+                .controlSize(.large)
                 .disabled(!canSend)
                 .accessibilityLabel(model.isSending ? "Posting Comment" : "Post Comment")
+                .accessibilityIdentifier("comments.send")
             }
             if draftLength > 450 {
                 Text("\(draftLength)/\(FiveQEngagementLimits.maximumCommentLength)")
@@ -292,7 +339,7 @@ struct CommentsSheet: View {
                             ? FiveQColor.danger
                             : FiveQColor.secondary
                     )
-                    .accessibilityLabel("\(draftLength) of 500 characters")
+                    .accessibilityLabel("\(draftLength) of \(FiveQEngagementLimits.maximumCommentLength) characters")
             }
         }
         .padding(.horizontal, FiveQSpacing.medium)
@@ -302,7 +349,7 @@ struct CommentsSheet: View {
 
     private var canSend: Bool {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !model.isSending
+        return model.hasLoaded && !model.isSending
             && !trimmed.isEmpty
             && FiveQEngagementLimits.commentLength(trimmed)
                 <= FiveQEngagementLimits.maximumCommentLength
@@ -318,8 +365,9 @@ struct CommentsSheet: View {
         guard canSend else { return }
         let text = draft
         Task {
-            guard await model.send(text) != nil else { return }
+            guard let comment = await model.send(text) else { return }
             if draft == text { draft = "" }
+            postedCommentID = comment.id
             onCommentAdded()
         }
     }
@@ -339,6 +387,8 @@ private struct CommentRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: FiveQSpacing.small) {
                     Text(comment.author.displayName)
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .layoutPriority(1)
                     Text("@\(comment.author.handle)")
                         .font(.caption)
                         .foregroundStyle(FiveQColor.secondary)
@@ -353,6 +403,8 @@ private struct CommentRow: View {
                     )
                         .font(.caption2)
                         .foregroundStyle(FiveQColor.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text(comment.text)
                     .font(.body)
@@ -366,6 +418,7 @@ private struct CommentRow: View {
 }
 
 struct FeedEngagementRail: View {
+    @Environment(\.controlSize) private var controlSize
     let reel: Reel
     let isLikePending: Bool
     let isMuted: Bool
@@ -375,7 +428,7 @@ struct FeedEngagementRail: View {
     let toggleSound: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: controlSize == .small ? 4 : 14) {
             FeedEngagementButton(
                 systemImage: reel.viewerHasLiked ? "heart.fill" : "heart",
                 value: reel.likeCount,
@@ -406,6 +459,7 @@ struct FeedEngagementRail: View {
 }
 
 private struct FeedEngagementButton: View {
+    @Environment(\.controlSize) private var controlSize
     let systemImage: String
     var value: Int? = nil
     let label: String
@@ -414,12 +468,14 @@ private struct FeedEngagementButton: View {
     let action: () -> Void
 
     var body: some View {
+        let compact = controlSize == .small
+        let diameter: CGFloat = compact ? 44 : 48
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(spacing: compact ? 1 : 3) {
                 ZStack {
                     Circle()
                         .fill(.black.opacity(0.34))
-                        .frame(width: 48, height: 48)
+                        .frame(width: diameter, height: diameter)
                         .overlay {
                             Circle().stroke(.white.opacity(0.2), lineWidth: 1)
                         }
@@ -438,7 +494,7 @@ private struct FeedEngagementButton: View {
                         .foregroundStyle(.white)
                 }
             }
-            .frame(minWidth: 52, minHeight: 52)
+            .frame(minWidth: 52, minHeight: compact ? 44 : 52)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

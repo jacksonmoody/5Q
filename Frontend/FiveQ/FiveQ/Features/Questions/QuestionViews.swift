@@ -1,3 +1,4 @@
+import FiveQData
 import FiveQDesign
 import FiveQDomain
 import Observation
@@ -14,23 +15,29 @@ private final class FollowingProfilesModel {
 
     private let repository: any ProfileRepository
     private var nextCursor: String?
+    private var generation = 0
 
     init(repository: any ProfileRepository) {
         self.repository = repository
     }
 
     func reload() async {
-        guard !isLoading else { return }
+        generation += 1
+        let request = generation
+        isLoadingMore = false
         isLoading = true
-        hasLoaded = false
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if generation == request { isLoading = false } }
         do {
             let page = try await repository.following(cursor: nil, limit: 25)
+            guard !Task.isCancelled, generation == request else { return }
             profiles = page.items
             nextCursor = page.nextCursor
             hasLoaded = true
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled, generation == request else { return }
             errorMessage = "The people you follow are unavailable right now."
         }
     }
@@ -38,16 +45,22 @@ private final class FollowingProfilesModel {
     func loadMoreIfNeeded(after profile: ProfileSummary) async {
         guard profile.id == profiles.last?.id,
               let cursor = nextCursor,
-              !isLoadingMore
+              !isLoading, !isLoadingMore
         else { return }
+        let request = generation
+        errorMessage = nil
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer { if generation == request { isLoadingMore = false } }
         do {
             let page = try await repository.following(cursor: cursor, limit: 25)
+            guard !Task.isCancelled, generation == request else { return }
             let knownIDs = Set(profiles.map(\.id))
             profiles.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
             nextCursor = page.nextCursor
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled, generation == request else { return }
             errorMessage = "More people could not be loaded."
         }
     }
@@ -60,6 +73,7 @@ struct AskView: View {
     @State private var search: ProfileSearchModel
     @State private var following: FollowingProfilesModel
     @State private var query = ""
+    @State private var showSuggestions: Bool
     @State private var selectingProfileID: UUID?
     @State private var selectionErrorMessage: String?
     @Environment(TabRouter.self) private var router
@@ -67,6 +81,8 @@ struct AskView: View {
     init(dependencies: AppDependencies, suggestions: PeopleSuggestionsModel) {
         self.dependencies = dependencies
         self.suggestions = suggestions
+        // Keep this attempt's results visible until the user leaves Ask.
+        _showSuggestions = State(initialValue: !suggestions.hasAttemptedDiscovery)
         _search = State(initialValue: ProfileSearchModel(repository: dependencies.repository))
         _following = State(initialValue: FollowingProfilesModel(repository: dependencies.repository))
     }
@@ -74,20 +90,30 @@ struct AskView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FiveQSpacing.medium) {
+                if let selectionErrorMessage {
+                    FiveQInlineNotice(
+                        message: selectionErrorMessage,
+                        systemImage: "wifi.exclamationmark",
+                        tint: FiveQColor.secondary
+                    )
+                }
                 if normalizedQuery.isEmpty {
                     followedPeople
-                    if !suggestions.hasAttemptedDiscovery {
+                    if showSuggestions {
                         PeopleSuggestionsCard(model: suggestions) { profile in
-                            select(profile)
+                            if selectingProfileID == nil { selectingProfileID = profile.id }
                         }
                     }
-                    if following.hasLoaded && following.profiles.isEmpty {
+                    if following.hasLoaded && following.profiles.isEmpty && following.errorMessage == nil {
                         searchHint
                     }
                 } else {
                     searchResults
                 }
             }
+            // The same profile can be in both lists, with different actions.
+            // Start a fresh stack when switching between following and search.
+            .id(normalizedQuery.isEmpty)
             .frame(maxWidth: 620)
             .padding(FiveQSpacing.medium)
             .frame(maxWidth: .infinity)
@@ -98,12 +124,32 @@ struct AskView: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "Search by handle"
         )
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .scrollDismissesKeyboard(.interactively)
         .task { await following.reload() }
-        .task(id: query) { await search.search(query) }
+        .task(id: normalizedQuery) { await search.search(query) }
+        .task(id: selectingProfileID) {
+            if let selectingProfileID { await select(selectingProfileID) }
+        }
+        .onChange(of: normalizedQuery) {
+            selectingProfileID = nil
+            selectionErrorMessage = nil
+        }
+        .onDisappear {
+            selectingProfileID = nil
+            showSuggestions = !suggestions.hasAttemptedDiscovery
+        }
         .onChange(of: suggestions.followedProfileIDs) { _, _ in
             Task { await following.reload() }
         }
-        .refreshable { await following.reload() }
+        .refreshable {
+            if normalizedQuery.isEmpty {
+                await following.reload()
+            } else {
+                await search.search(query)
+            }
+        }
         .fiveQScreenBackground()
     }
 
@@ -119,18 +165,7 @@ struct AskView: View {
             .padding(.vertical, FiveQSpacing.xLarge)
             .fiveQCard()
         } else if let message = following.errorMessage, following.profiles.isEmpty {
-            VStack(spacing: FiveQSpacing.medium) {
-                FiveQInlineNotice(
-                    message: message,
-                    systemImage: "wifi.exclamationmark",
-                    tint: FiveQColor.secondary
-                )
-                Button("Try Again") {
-                    Task { await following.reload() }
-                }
-                .frame(maxWidth: .infinity)
-                .fiveQSecondaryAction()
-            }
+            retryRow(message: message) { await following.reload() }
         } else {
             ForEach(following.profiles) { profile in
                 Button {
@@ -146,13 +181,18 @@ struct AskView: View {
                 }
                 .buttonStyle(.plain)
                 .contentShape(.rect)
-                .task { await following.loadMoreIfNeeded(after: profile) }
+                .disabled(selectingProfileID != nil)
+                .accessibilityHint("Ask @\(profile.handle) a question")
+                .accessibilityIdentifier("ask.following.\(profile.handle)")
+                .task(id: following.isLoading) { await following.loadMoreIfNeeded(after: profile) }
             }
 
             if following.isLoadingMore {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, FiveQSpacing.medium)
+            } else if let message = following.errorMessage {
+                retryRow(message: message) { await following.reload() }
             }
         }
     }
@@ -164,14 +204,6 @@ struct AskView: View {
             message: "Profiles matching @\(normalizedQuery)"
         )
 
-        if let selectionErrorMessage {
-            FiveQInlineNotice(
-                message: selectionErrorMessage,
-                systemImage: "wifi.exclamationmark",
-                tint: FiveQColor.secondary
-            )
-        }
-
         if search.isLoading {
             HStack(spacing: FiveQSpacing.small) {
                 ProgressView()
@@ -181,19 +213,8 @@ struct AskView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, FiveQSpacing.xLarge)
             .fiveQCard()
-        } else if let message = search.errorMessage {
-            VStack(spacing: FiveQSpacing.medium) {
-                FiveQInlineNotice(
-                    message: message,
-                    systemImage: "wifi.exclamationmark",
-                    tint: FiveQColor.secondary
-                )
-                Button("Try Again") {
-                    Task { await search.search(query) }
-                }
-                .frame(maxWidth: .infinity)
-                .fiveQSecondaryAction()
-            }
+        } else if let message = search.errorMessage, search.results.isEmpty {
+            retryRow(message: message) { await search.search(query) }
         } else if search.results.isEmpty {
             FiveQEmptyStateView(
                 title: "No Profiles Found",
@@ -205,7 +226,7 @@ struct AskView: View {
         } else {
             ForEach(search.results) { profile in
                 Button {
-                    select(profile)
+                    selectingProfileID = profile.id
                 } label: {
                     HStack(spacing: FiveQSpacing.small) {
                         ProfileSummaryRow(profile: profile)
@@ -222,6 +243,7 @@ struct AskView: View {
                 .buttonStyle(.plain)
                 .contentShape(.rect)
                 .disabled(selectingProfileID != nil)
+                .accessibilityIdentifier("ask.result.\(profile.handle)")
                 .task { await search.loadMoreIfNeeded(after: profile) }
             }
 
@@ -229,7 +251,22 @@ struct AskView: View {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, FiveQSpacing.medium)
+            } else if let message = search.errorMessage, let last = search.results.last {
+                retryRow(message: message) { await search.loadMoreIfNeeded(after: last) }
             }
+        }
+    }
+
+    private func retryRow(message: String, retry: @escaping @MainActor () async -> Void) -> some View {
+        VStack(spacing: FiveQSpacing.medium) {
+            FiveQInlineNotice(
+                message: message,
+                systemImage: "wifi.exclamationmark",
+                tint: FiveQColor.secondary
+            )
+            Button("Try Again") { Task { await retry() } }
+                .frame(maxWidth: .infinity)
+                .fiveQSecondaryAction()
         }
     }
 
@@ -255,63 +292,185 @@ struct AskView: View {
         .fiveQCard()
     }
 
-    private func select(_ profile: ProfileSummary) {
-        guard selectingProfileID == nil else { return }
+    private func select(_ profileID: UUID) async {
         selectionErrorMessage = nil
-        Task {
-            selectingProfileID = profile.id
-            defer { selectingProfileID = nil }
-            do {
-                let detail = try await dependencies.repository.profile(id: profile.id)
-                if detail.isFollowedByViewer {
-                    router.sheet = .ask(recipientID: profile.id, sourceChapterID: nil)
-                } else {
-                    router.navigate(to: .profile(profile.id))
-                }
-            } catch {
-                selectionErrorMessage = "That profile is unavailable right now."
+        defer {
+            if selectingProfileID == profileID { selectingProfileID = nil }
+        }
+        do {
+            let detail = try await dependencies.repository.profile(id: profileID)
+            guard !Task.isCancelled, selectingProfileID == profileID else { return }
+            if detail.isFollowedByViewer {
+                router.sheet = .ask(recipientID: profileID, sourceChapterID: nil)
+            } else {
+                router.navigate(to: .profile(profileID))
             }
+        } catch {
+            guard !Task.isCancelled, selectingProfileID == profileID else { return }
+            selectionErrorMessage = "That profile is unavailable right now."
         }
     }
 
     private var normalizedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
+        ProfileSearchModel.handle(in: query)
+    }
+}
+
+@MainActor
+@Observable
+final class QuestionComposerModel {
+    let recipientID: UUID
+    let sourceChapterID: UUID?
+    private let repository: any QuestionRepository
+    var text = "" {
+        didSet { message = nil }
+    }
+    private(set) var isSending = false
+    private(set) var message: String?
+    private var pendingText: String?
+    private var idempotencyKey = UUID()
+
+    init(recipientID: UUID, sourceChapterID: UUID?, repository: any QuestionRepository) {
+        self.recipientID = recipientID
+        self.sourceChapterID = sourceChapterID
+        self.repository = repository
+    }
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var length: Int { trimmed.unicodeScalars.count }
+    var canSend: Bool { !isSending && (1 ... FiveQLimits.maximumQuestionLength).contains(length) }
+
+    func send() async -> Bool {
+        guard canSend else { return false }
+        isSending = true
+        message = nil
+        defer { isSending = false }
+        let input = QuestionInput(
+            recipientID: recipientID,
+            text: trimmed,
+            sourceChapterID: sourceChapterID
+        )
+        if pendingText != input.text {
+            pendingText = input.text
+            idempotencyKey = UUID()
+        }
+        let key = idempotencyKey
+        do {
+            _ = try await EngagementRetry.once {
+                try await self.repository.send(input, idempotencyKey: key)
+            }
+            pendingText = nil
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            message = Self.failureMessage(for: error)
+            return false
+        }
+    }
+
+    private static func failureMessage(for error: Error) -> String {
+        switch error {
+        case APITransportError.authenticationRequired, APITransportError.api(401, _):
+            return "Sign in again to send this question."
+        case let APITransportError.api(_, detail) where detail.code == "recipient_not_followed":
+            return "Follow this person before asking a question."
+        case let APITransportError.api(_, detail) where detail.code == "invalid_source_chapter":
+            return "This chapter is no longer available for follow-up questions."
+        case APITransportError.api(429, _):
+            return "Please wait a moment before sending another question."
+        default:
+            return "We couldn’t confirm your question was sent. Please try again."
+        }
+    }
+}
+
+private struct QuestionExamples: View {
+    let isFollowUp: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var index = 0
+
+    private static let questions = [
+        "What made you laugh today?",
+        "What’s your hidden talent?",
+        "Where do you go to unwind?",
+        "Who taught you the most?",
+        "What’s your go-to karaoke song?",
+        "What would you try if you had a free week?",
+        "What meal feels like home?",
+        "What’s the best advice you ignored?"
+    ]
+
+    private static let followUps = [
+        "What happened next?",
+        "How did that feel?",
+        "What surprised you most?",
+        "Would you do anything differently?",
+        "Who did you tell first?",
+        "What do you remember most?",
+        "What was the hardest part?",
+        "How do you feel about it now?"
+    ]
+
+    var body: some View {
+        let examples = isFollowUp ? Self.followUps : Self.questions
+        ZStack(alignment: .topLeading) {
+            Text(examples[index])
+                .id(index)
+                .transition(.push(from: .bottom))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .foregroundStyle(FiveQColor.secondary)
+        .padding(.top, FiveQSpacing.small)
+        .padding(.horizontal, FiveQSpacing.xSmall)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) {
+                    index = (index + 1) % examples.count
+                }
+            }
+        }
     }
 }
 
 @MainActor
 struct QuestionComposerView: View {
-    let recipientID: UUID
-    let sourceChapterID: UUID?
-    let repository: any QuestionRepository
+    @State private var model: QuestionComposerModel
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var isSending = false
-    @State private var message: String?
-    @State private var idempotencyKey = UUID()
     @FocusState private var isQuestionFocused: Bool
+
+    init(recipientID: UUID, sourceChapterID: UUID?, repository: any QuestionRepository) {
+        _model = State(initialValue: QuestionComposerModel(
+            recipientID: recipientID,
+            sourceChapterID: sourceChapterID,
+            repository: repository
+        ))
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
                     VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                        ZStack(alignment: .topLeading) {
-                            if text.isEmpty {
-                                Text("What do you want to know?")
-                                    .foregroundStyle(FiveQColor.secondary)
-                                    .padding(.top, FiveQSpacing.small)
-                                    .padding(.leading, FiveQSpacing.xSmall)
-                                    .accessibilityHidden(true)
+                        TextEditor(text: $model.text)
+                            .focused($isQuestionFocused)
+                            .disabled(model.isSending)
+                            .scrollContentBackground(.hidden)
+                            .frame(height: 150)
+                            .foregroundStyle(FiveQColor.ink)
+                            .accessibilityLabel("Question")
+                            .accessibilityIdentifier("ask.question")
+                            .background(alignment: .topLeading) {
+                                if model.text.isEmpty {
+                                    QuestionExamples(isFollowUp: model.sourceChapterID != nil)
+                                }
                             }
-
-                            TextEditor(text: $text)
-                                .focused($isQuestionFocused)
-                                .scrollContentBackground(.hidden)
-                                .frame(minHeight: 150)
-                                .foregroundStyle(FiveQColor.ink)
-                                .accessibilityLabel("Question")
-                        }
 
                         Divider()
                             .overlay(FiveQColor.divider)
@@ -321,84 +480,66 @@ struct QuestionComposerView: View {
                                 .font(.caption)
                                 .foregroundStyle(FiveQColor.secondary)
                             Spacer(minLength: FiveQSpacing.small)
-                            Text("\(text.count) / \(FiveQLimits.maximumQuestionLength)")
+                            Text("\(model.length) / \(FiveQLimits.maximumQuestionLength)")
                                 .font(.caption.monospacedDigit())
+                                .fixedSize()
                                 .foregroundStyle(
-                                    text.count > FiveQLimits.maximumQuestionLength
-                                        ? Color.red
+                                    model.length > FiveQLimits.maximumQuestionLength
+                                        ? FiveQColor.danger
                                         : FiveQColor.secondary
                                 )
                                 .accessibilityLabel(
-                                    "\(text.count) of \(FiveQLimits.maximumQuestionLength) characters"
+                                    "\(model.length) of \(FiveQLimits.maximumQuestionLength) characters"
                                 )
                         }
                     }
-                }
+                    .fiveQCard()
 
-                if sourceChapterID != nil {
-                    FiveQInlineNotice(
-                        message: "This follow-up will stay connected to the original video chapter.",
-                        systemImage: "arrowshape.turn.up.left"
-                    )
-                    .listRowBackground(Color.clear)
+                    if let message = model.message {
+                        FiveQInlineNotice(
+                            message: message,
+                            systemImage: "exclamationmark.triangle.fill",
+                            tint: FiveQColor.danger
+                        )
+                    } else if model.sourceChapterID != nil {
+                        FiveQInlineNotice(
+                            message: "This follow-up will stay connected to the original video chapter.",
+                            systemImage: "arrowshape.turn.up.left"
+                        )
+                    }
                 }
-
-                if let message {
-                    FiveQInlineNotice(
-                        message: message,
-                        systemImage: "exclamationmark.triangle.fill",
-                        tint: .red
-                    )
-                    .listRowBackground(Color.clear)
-                }
+                .frame(maxWidth: 600)
+                .padding(FiveQSpacing.large)
+                .frame(maxWidth: .infinity)
             }
-            .navigationTitle("Ask a Question")
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(model.sourceChapterID == nil ? "Ask a Question" : "Ask a Follow-Up")
             .navigationBarTitleDisplayMode(.inline)
             .fiveQScreenBackground()
-            .onChange(of: text) { oldValue, newValue in
-                if oldValue != newValue {
-                    idempotencyKey = UUID()
-                }
-            }
+            .onAppear { isQuestionFocused = true }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(model.isSending)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { await send() }
+                        Task {
+                            if await model.send() { dismiss() }
+                        }
                     } label: {
-                        if isSending {
-                            HStack(spacing: FiveQSpacing.xSmall) {
-                                ProgressView()
-                            }
+                        if model.isSending {
+                            ProgressView()
+                                .accessibilityLabel("Sending Question")
                         } else {
                             Text("Send")
-                                .fiveQPrimaryAction()
                         }
                     }
-                    .disabled(
-                        isSending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || text.count > FiveQLimits.maximumQuestionLength
-                    )
+                    .disabled(!model.canSend)
+                    .accessibilityIdentifier("ask.send")
                 }
             }
         }
-    }
-
-    private func send() async {
-        isSending = true
-        defer { isSending = false }
-        do {
-            _ = try await repository.send(
-                QuestionInput(
-                    recipientID: recipientID,
-                    text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                    sourceChapterID: sourceChapterID
-                ),
-                idempotencyKey: idempotencyKey
-            )
-            dismiss()
-        } catch {
-            message = "You must follow this person before asking them a question!"
-        }
+        .interactiveDismissDisabled(model.isSending)
     }
 }

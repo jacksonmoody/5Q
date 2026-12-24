@@ -22,6 +22,16 @@ final class CreatorModel {
     var selectedQuestionIDs: Set<UUID> = []
     var isLoading = false
     var message: String?
+    private(set) var hasLoadedQuestions = false
+    private(set) var loadError: String?
+    private(set) var decliningQuestionIDs: Set<UUID> = []
+
+    var canCreateChapters: Bool {
+        !isLoading && !selectedQuestionIDs.isEmpty
+            && selectedQuestionIDs.count <= FiveQLimits.maximumQuestionsPerReel
+            && selectedQuestionIDs.isDisjoint(with: decliningQuestionIDs)
+            && selectedQuestionIDs.isSubset(of: availableQuestions.map(\.id))
+    }
 
     var firstChapterNeedingRecordingID: UUID? {
         recipe.chapters.first { $0.clip == nil }?.id
@@ -31,7 +41,6 @@ final class CreatorModel {
     let dependencies: AppDependencies
     private let requestedDraftID: UUID?
     private let highlightedQuestionID: UUID?
-    private var shouldApplyRequestedContext = true
 
     init(
         draftID: UUID?,
@@ -46,27 +55,19 @@ final class CreatorModel {
     }
 
     func load() async {
-        let loadRequestedContext = shouldApplyRequestedContext
-        shouldApplyRequestedContext = false
-        await reload(loadRequestedDraft: loadRequestedContext)
-    }
-
-    func refresh() async {
-        await reload(loadRequestedDraft: false)
-    }
-
-    private func reload(loadRequestedDraft: Bool) async {
-        guard !isLoading else { return }
+        guard !isLoading, decliningQuestionIDs.isEmpty else { return }
         isLoading = true
         defer { isLoading = false }
         do {
             message = nil
-            if loadRequestedDraft,
+            if !hasLoadedQuestions, recipe.chapters.isEmpty,
                let requestedDraftID,
                let saved = try dependencies.persistence.recipe(id: requestedDraftID)
             {
                 recipe = saved
             }
+            // A draft may still be uploading even when questions are offline.
+            publisher.displayJob(for: recipe.id)
             loadSavedDrafts()
             var page = try await dependencies.repository.answerableQuestions(
                 cursor: nil,
@@ -75,12 +76,14 @@ final class CreatorModel {
             var answerable = page.items
             var seenCursors: Set<String> = []
             while let cursor = page.nextCursor, seenCursors.insert(cursor).inserted {
+                try Task.checkCancellation()
                 page = try await dependencies.repository.answerableQuestions(
                     cursor: cursor,
                     limit: 50
                 )
                 answerable.append(contentsOf: page.items)
             }
+            try Task.checkCancellation()
             var knownIDs: Set<UUID> = []
             availableQuestions = answerable.filter {
                 knownIDs.insert($0.id).inserted
@@ -88,20 +91,39 @@ final class CreatorModel {
                     && $0.reservedUntil.map { $0 <= .now } != false
             }
             selectedQuestionIDs.formIntersection(Set(availableQuestions.map(\.id)))
-            if loadRequestedDraft, let highlightedQuestionID {
+            if !hasLoadedQuestions, let highlightedQuestionID {
                 if availableQuestions.contains(where: { $0.id == highlightedQuestionID }) {
                     selectedQuestionIDs.insert(highlightedQuestionID)
                 } else {
                     message = Self.unavailableQuestionMessage
                 }
             }
-            await publisher.loadRecoveryJobs()
+            hasLoadedQuestions = true
+            loadError = nil
+            try dependencies.persistence.adoptLegacyDrafts(answerableQuestionIDs: Set(availableQuestions.map(\.id)))
+            loadSavedDrafts()
+        } catch is CancellationError {
+            return
         } catch {
-            message = "The creator could not load pending questions."
+            if !Task.isCancelled { loadError = "Questions couldn’t be loaded. Please try again." }
         }
     }
 
+    func closeEditor() {
+        guard !publisher.isPreparing else { return }
+        recipe = EditRecipe()
+        selectedQuestionIDs.removeAll()
+        publisher.displayJob(for: recipe.id)
+        message = nil
+        loadSavedDrafts()
+    }
+
+    func refresh() async {
+        await load()
+    }
+
     func toggle(_ question: Question) {
+        guard !decliningQuestionIDs.contains(question.id) else { return }
         if selectedQuestionIDs.contains(question.id) {
             selectedQuestionIDs.remove(question.id)
             if message == Self.selectionLimitMessage {
@@ -118,8 +140,14 @@ final class CreatorModel {
     }
 
     func decline(_ question: Question) async {
+        guard !isLoading, decliningQuestionIDs.insert(question.id).inserted else { return }
+        defer { decliningQuestionIDs.remove(question.id) }
         do {
-            _ = try await dependencies.repository.decline(id: question.id)
+            let result = try await dependencies.repository.decline(id: question.id)
+            guard result.id == question.id, result.state == .declined else {
+                message = "The question could not be declined."
+                return
+            }
             availableQuestions.removeAll { $0.id == question.id }
             selectedQuestionIDs.remove(question.id)
             message = nil
@@ -133,6 +161,8 @@ final class CreatorModel {
             try dependencies.persistence.deleteRecipe(id: draft.id)
             savedDrafts.removeAll { $0.id == draft.id }
             message = nil
+        } catch LocalPersistenceController.AccessError.publishing {
+            message = "This draft is publishing. Open it and cancel the upload before deleting it."
         } catch {
             message = "The draft could not be deleted."
         }
@@ -140,6 +170,7 @@ final class CreatorModel {
 
     @discardableResult
     func createChapters() -> Bool {
+        guard canCreateChapters else { return false }
         let previousRecipe = recipe
         recipe.chapters = availableQuestions
             .filter { selectedQuestionIDs.contains($0.id) }
@@ -158,6 +189,7 @@ final class CreatorModel {
     }
 
     func move(from offsets: IndexSet, to destination: Int) {
+        guard !publisher.isLocked else { return }
         let previousRecipe = recipe
         recipe.chapters.move(fromOffsets: offsets, toOffset: destination)
         if !touchAndSave() {
@@ -176,7 +208,8 @@ final class CreatorModel {
 
     @discardableResult
     func updateChapter(id: UUID, _ update: (inout EditChapter) -> Void) -> Bool {
-        guard let index = recipe.chapters.firstIndex(where: { $0.id == id }) else { return false }
+        guard !publisher.isLocked,
+              let index = recipe.chapters.firstIndex(where: { $0.id == id }) else { return false }
         let previousRecipe = recipe
         update(&recipe.chapters[index])
         guard touchAndSave() else {
@@ -184,6 +217,26 @@ final class CreatorModel {
             return false
         }
         return true
+    }
+
+    @discardableResult
+    func saveEdits(_ chapters: [EditChapter]) -> Bool {
+        guard !publisher.isLocked, chapters.count == recipe.chapters.count,
+              Set(chapters.map(\.id)) == Set(recipe.chapters.map(\.id)) else { return false }
+        let previousRecipe = recipe
+        recipe.chapters = chapters
+        guard touchAndSave() else {
+            recipe = previousRecipe
+            return false
+        }
+        message = nil
+        return true
+    }
+
+    func applyMusicToAll(_ selection: MusicSelection?) {
+        var chapters = recipe.chapters
+        for index in chapters.indices { chapters[index].music = selection }
+        saveEdits(chapters)
     }
 
     func importVideo(from url: URL, chapterID: UUID) async throws {
@@ -195,9 +248,7 @@ final class CreatorModel {
         }
         let imported = try await dependencies.videoImporter.importVideo(from: url)
         let saved = updateChapter(id: chapterID) { chapter in
-            let allowed = FiveQLimits.maximumChapterDurationMilliseconds
-                - chapter.titleCardDurationMilliseconds
-                - chapter.transition.durationMilliseconds
+            let allowed = chapter.recordingLimitMilliseconds
             chapter.clip = ClipEdit(
                 source: imported.reference,
                 trimEndMilliseconds: min(imported.durationMilliseconds, allowed),
@@ -263,7 +314,7 @@ struct CreatorView: View {
     @State private var model: CreatorModel
     @State private var showingPreview = false
     @State private var recordingPresentation: AnswerRecordingPresentation?
-    @State private var editMode: EditMode = .inactive
+    @Environment(\.dismiss) private var dismiss
 
     init(
         draftID: UUID?,
@@ -282,18 +333,23 @@ struct CreatorView: View {
 
     var body: some View {
         Group {
-            if model.isLoading {
+            if model.isLoading && !model.hasLoadedQuestions && model.loadError == nil {
                 FiveQLoadingView(message: "Loading questions…")
             } else if model.recipe.chapters.isEmpty {
                 questionSelection
             } else {
-                editor
+                VideoEditorView(
+                    model: model,
+                    close: closeVideo,
+                    preview: { showingPreview = true },
+                    continueRecording: startRecordingMissingAnswers
+                )
             }
         }
         .background(FiveQColor.canvas)
-        .navigationTitle(model.recipe.chapters.isEmpty ? "Answer" : "Edit Clips")
+        .navigationTitle(model.recipe.chapters.isEmpty ? "Answer" : "Edit Video")
         .task { await model.load() }
-        .sheet(isPresented: $showingPreview) {
+        .fullScreenCover(isPresented: $showingPreview) {
             CreatorPreviewView(
                 recipe: model.recipe,
                 builder: dependencies.compositionBuilder
@@ -309,6 +365,18 @@ struct CreatorView: View {
 
     private var questionSelection: some View {
         List {
+            if let error = model.loadError {
+                Section {
+                    FiveQInlineNotice(
+                        message: error,
+                        systemImage: "wifi.exclamationmark",
+                        tint: FiveQColor.secondary
+                    )
+                    Button("Try Again") { Task { await model.refresh() } }
+                        .disabled(model.isLoading)
+                }
+                .listRowBackground(Color.clear)
+            }
             Section {
                 HStack(alignment: .top, spacing: FiveQSpacing.medium) {
                     VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
@@ -322,11 +390,13 @@ struct CreatorView: View {
                     Spacer(minLength: FiveQSpacing.small)
                     Text("\(model.selectedQuestionIDs.count) of \(FiveQLimits.maximumQuestionsPerReel)")
                         .font(.caption.weight(.semibold))
+                        .fixedSize()
                         .foregroundStyle(FiveQColor.action)
                 }
                 .padding(.vertical, FiveQSpacing.xSmall)
                 ForEach(model.availableQuestions) { question in
                     let isSelected = model.selectedQuestionIDs.contains(question.id)
+                    let isDeclining = model.decliningQuestionIDs.contains(question.id)
                     Button {
                         model.toggle(question)
                     } label: {
@@ -346,24 +416,31 @@ struct CreatorView: View {
                                     .foregroundStyle(FiveQColor.secondary)
                             }
                             Spacer()
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
+                            if isDeclining {
+                                ProgressView().accessibilityLabel("Declining question")
+                            } else {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
+                            }
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isDeclining)
                     .fiveQListRow(emphasis: isSelected)
                     .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                    .accessibilityIdentifier("answer.question.\(question.id.uuidString)")
                     .accessibilityHint("Double tap to \(isSelected ? "remove" : "add") this question.")
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button("Decline", role: .destructive) {
                             Task { await model.decline(question) }
                         }
+                        .disabled(model.isLoading || isDeclining)
                         .accessibilityLabel("Decline question from \(question.asker.displayName)")
                     }
                 }
-                if model.availableQuestions.isEmpty {
+                if model.availableQuestions.isEmpty && model.loadError == nil {
                     FiveQEmptyStateView(
                         title: "No Questions Waiting",
                         message: "Questions from followers appear here.",
@@ -378,6 +455,7 @@ struct CreatorView: View {
                         NavigationLink(value: FiveQRoute.creator(draft.id)) {
                             SavedDraftRow(draft: draft)
                         }
+                        .accessibilityIdentifier("answer.draft.\(draft.id.uuidString)")
                         .fiveQListRow()
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button("Delete", role: .destructive) {
@@ -390,177 +468,49 @@ struct CreatorView: View {
                     FiveQSectionHeader("Saved Drafts", message: "Pick up where you left off.")
                 }
             }
-            if let message = model.message {
-                FiveQInlineNotice(
-                    message: message,
-                    systemImage: "exclamationmark.triangle.fill",
-                    tint: .orange
-                )
-                .listRowBackground(Color.clear)
-            }
         }
         .fiveQScreenBackground()
         .refreshable { await model.refresh() }
         .safeAreaInset(edge: .bottom) {
-            Button("Record Answer") {
-                if model.createChapters() {
-                    startRecordingMissingAnswers()
+            VStack(spacing: FiveQSpacing.small) {
+                if let message = model.message {
+                    FiveQInlineNotice(
+                        message: message,
+                        systemImage: "exclamationmark.triangle.fill",
+                        tint: .orange
+                    )
+                    .background(FiveQColor.canvas, in: .rect(cornerRadius: FiveQRadius.medium))
                 }
+                Button {
+                    if model.createChapters() {
+                        startRecordingMissingAnswers()
+                    }
+                } label: {
+                    Text("Record Answer")
+                        .frame(maxWidth: .infinity)
+                }
+                .fiveQPrimaryAction()
+                .disabled(!model.canCreateChapters)
+                .accessibilityIdentifier("answer.record")
             }
-            .frame(maxWidth: .infinity)
-            .fiveQPrimaryAction()
-            .disabled(model.selectedQuestionIDs.isEmpty)
             .padding(.horizontal, FiveQSpacing.medium)
             .padding(.top, FiveQSpacing.small)
             .padding(.bottom, FiveQSpacing.medium)
         }
     }
 
-    private var editor: some View {
-        List {
-            Section {
-                ForEach(Array(model.recipe.chapters.enumerated()), id: \.element.id) { index, chapter in
-                    NavigationLink {
-                        ChapterEditorView(chapterID: chapter.id, model: model)
-                    } label: {
-                        HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                            Text("\(index + 1)")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(FiveQColor.action)
-                                .frame(width: 32, height: 32)
-                                .background(FiveQColor.wash, in: .circle)
-                            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                                Text(chapter.questionText)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(FiveQColor.ink)
-                                    .lineLimit(3)
-                                HStack(spacing: FiveQSpacing.xSmall) {
-                                    Image(
-                                        systemName: chapter.clip == nil
-                                            ? "exclamationmark.circle"
-                                            : "checkmark.circle.fill"
-                                    )
-                                    Text(
-                                        chapter.clip == nil
-                                            ? "Clip Needed"
-                                            : "\(Double(chapter.totalDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
-                                    )
-                                }
-                                .font(.caption)
-                                .foregroundStyle(chapter.clip == nil ? .orange : FiveQColor.secondary)
-                                .accessibilityElement(children: .combine)
-                            }
-                        }
-                        .padding(.vertical, FiveQSpacing.xSmall)
-                    }
-                    .fiveQListRow()
-                }
-                .onMove(perform: model.move)
-            }
-
-            if let message = model.message ?? model.publisher.message {
-                Section {
-                    FiveQInlineNotice(
-                        message: message,
-                        systemImage: "exclamationmark.triangle.fill",
-                        tint: .orange
-                    )
-                }
-                .listRowBackground(Color.clear)
-            }
-            if let stage = model.publisher.stage {
-                Section("Publishing") {
-                    ProgressView(value: model.publisher.progressFraction)
-                        .tint(FiveQColor.action)
-                    HStack {
-                        Text(stage.displayName)
-                        Spacer()
-                        Text(model.publisher.progressFraction, format: .percent.precision(.fractionLength(0)))
-                            .foregroundStyle(FiveQColor.secondary)
-                    }
-                    .font(.subheadline)
-                    if model.publisher.activeJobID != nil {
-                        Button("Cancel", role: .destructive) { model.publisher.cancel() }
-                    }
-                }
-            }
-            if !model.publisher.recoveryJobs.isEmpty {
-                Section("Recovery") {
-                    ForEach(model.publisher.recoveryJobs) { job in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(job.stage.displayName)
-                                    .font(.subheadline.weight(.medium))
-                                Text(
-                                    job.updatedAt,
-                                    format: .relative(
-                                        presentation: .numeric,
-                                        unitsStyle: .abbreviated
-                                    )
-                                )
-                                    .font(.caption)
-                                    .foregroundStyle(FiveQColor.secondary)
-                            }
-                            Spacer()
-                            if job.stage == .failed || job.stage == .exporting || job.stage == .readyToUpload {
-                                Button("Retry") { model.publisher.retry(job: job) }
-                            } else if job.stage == .uploading || job.stage == .validating {
-                                Button("Cancel", role: .destructive) {
-                                    model.publisher.cancel(job: job)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    private func closeVideo() {
+        guard !model.publisher.isPreparing else { return }
+        if draftID != nil || highlightedQuestionID != nil {
+            dismiss()
+        } else {
+            model.closeEditor()
+            Task { await model.refresh() }
         }
-        .fiveQScreenBackground()
-        .environment(\.editMode, $editMode)
-        .safeAreaInset(edge: .bottom) {
-            reviewActions
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(editMode.isEditing ? "Done" : "Reorder") {
-                    withAnimation {
-                        editMode = editMode.isEditing ? .inactive : .active
-                    }
-                }
-                .disabled(model.recipe.chapters.count < 2)
-            }
-        }
-    }
-
-    private var reviewActions: some View {
-        HStack(spacing: FiveQSpacing.small) {
-            if model.firstChapterNeedingRecordingID != nil {
-                Button("Continue Recording", systemImage: "video.fill") {
-                    startRecordingMissingAnswers()
-                }
-                .frame(maxWidth: .infinity)
-                .fiveQPrimaryAction()
-            } else {
-                Button("Preview", systemImage: "play.rectangle") { showingPreview = true }
-                    .frame(maxWidth: .infinity)
-                    .fiveQSecondaryAction()
-                Button("Publish", systemImage: "arrow.up.circle.fill") { model.publish() }
-                    .frame(maxWidth: .infinity)
-                    .fiveQPrimaryAction()
-                    .disabled(
-                        !model.recipe.validationErrors().isEmpty
-                            || model.publisher.activeJobID != nil
-                    )
-            }
-        }
-        .padding(.horizontal, FiveQSpacing.medium)
-        .padding(.top, FiveQSpacing.small)
-        .padding(.bottom, FiveQSpacing.medium)
-        .frame(maxWidth: .infinity)
     }
 
     private func startRecordingMissingAnswers() {
         guard let startingChapterID = model.firstChapterNeedingRecordingID else { return }
-        editMode = .inactive
         recordingPresentation = AnswerRecordingPresentation(
             startingChapterID: startingChapterID
         )
@@ -606,7 +556,8 @@ private struct AnswerRecordingView: View {
                         questionText: chapter.questionText,
                         askerHandle: chapter.asker.handle,
                         position: position,
-                        total: model.recipe.chapters.count
+                        total: model.recipe.chapters.count,
+                        limitMilliseconds: chapter.recordingLimitMilliseconds
                     ),
                     notice: importMessage
                 ) { url in
@@ -623,7 +574,8 @@ private struct AnswerRecordingView: View {
                             return true
                         }
                     } catch {
-                        importMessage = "The response could not be saved. Record it again to continue."
+                        importMessage = (error as? VideoImportError)?.errorDescription
+                            ?? "The response couldn’t be saved. Please try again."
                         return false
                     }
                 }
@@ -687,446 +639,41 @@ private struct SavedDraftRow: View {
 }
 
 @MainActor
-private struct ChapterEditorView: View {
-    let chapterID: UUID
-    let model: CreatorModel
-    @State private var photoItem: PhotosPickerItem?
-    @State private var cameraPrompt: CameraRecordingPrompt?
-    @State private var isImporting = false
-    @State private var importMessage: String?
-
-    private var chapter: EditChapter? {
-        model.recipe.chapters.first { $0.id == chapterID }
-    }
-
-    var body: some View {
-        Form {
-            if let chapter {
-                Section("Video Response") {
-                    Button {
-                        cameraPrompt = recordingPrompt
-                    } label: {
-                        Label(
-                            chapter.clip == nil ? "Record Answer" : "Retake Answer",
-                            systemImage: "video"
-                        )
-                    }
-                    PhotosPicker(selection: $photoItem, matching: .videos) {
-                        Label(chapter.clip == nil ? "Import Answer" : "Replace Answer", systemImage: "photo.on.rectangle")
-                    }
-                    .disabled(isImporting)
-                    if isImporting {
-                        ProgressView("Importing video…")
-                    }
-                    if let importMessage {
-                        Text(importMessage).font(.footnote).foregroundStyle(.red)
-                    }
-                    if let clip = chapter.clip {
-                        let maximumClipDuration = FiveQLimits.maximumChapterDurationMilliseconds
-                            - chapter.titleCardDurationMilliseconds
-                            - chapter.transition.durationMilliseconds
-                        let trimEndUpperBound = clip.trimEndUpperBound(
-                            maximumClipDurationMilliseconds: maximumClipDuration
-                        )
-                        Picker("Filter", selection: bindingClip(\.filter, default: .normal)) {
-                            ForEach(VideoFilter.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                        }
-                        Slider(
-                            value: millisecondsClipBinding(\.trimStartMilliseconds),
-                            in: 0 ... Double(max(0, clip.trimEndMilliseconds - 100)),
-                            step: 100
-                        )
-                        .accessibilityLabel("Trim start")
-                        .accessibilityValue(
-                            "\(Double(clip.trimStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
-                        )
-                        Slider(
-                            value: millisecondsClipBinding(\.trimEndMilliseconds),
-                            in: Double(clip.trimStartMilliseconds + 100) ... Double(
-                                max(clip.trimStartMilliseconds + 100, trimEndUpperBound)
-                            ),
-                            step: 100
-                        )
-                        .accessibilityLabel("Trim end")
-                        .accessibilityValue(
-                            "\(Double(clip.trimEndMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
-                        )
-                        Picker("Crop", selection: cropPresetBinding) {
-                            Text("Full Frame").tag(0)
-                            Text("Centered 4:5").tag(1)
-                            Text("Centered Square").tag(2)
-                        }
-                        Slider(
-                            value: millisecondsBinding(\.coverFrameMilliseconds),
-                            in: 0 ... Double(max(0, clip.durationMilliseconds - 1)),
-                            step: 100
-                        )
-                        .accessibilityLabel("Cover frame")
-                        .accessibilityValue(
-                            "\(Double(chapter.coverFrameMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
-                        )
-                        Text(
-                            "Cover frame at \(Double(chapter.coverFrameMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s"
-                        )
-                        .font(.caption)
-                    }
-                }
-
-                Section("Title Card") {
-                    TitleCardPreview(chapter: chapter)
-                    Picker("Theme", selection: binding(\.theme, default: .dark)) {
-                        ForEach(TitleCardTheme.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                    }
-                    if chapter.theme == .accent {
-                        TransitionAccentColorPicker(
-                            selection: transitionAccentColorBinding
-                        )
-                    }
-                    VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                        HStack {
-                            Text("Duration")
-                            Spacer()
-                            Text(
-                                "\(Double(chapter.titleCardDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) s"
-                            )
-                            .foregroundStyle(FiveQColor.secondary)
-                            .monospacedDigit()
-                        }
-                        .font(.subheadline)
-
-                        Slider(
-                            value: millisecondsBinding(\.titleCardDurationMilliseconds),
-                            in: 2_500 ... 5_000,
-                            step: 100
-                        )
-                        .accessibilityLabel("Title card duration")
-                        .accessibilityValue(
-                            "\(Double(chapter.titleCardDurationMilliseconds) / 1_000, format: .number.precision(.fractionLength(1))) seconds"
-                        )
-                    }
-                }
-
-                Section("Transition") {
-                    Picker("Style", selection: binding(\.transition, default: .cut)) {
-                        ForEach(ChapterTransition.allCases, id: \.self) { Text(transitionLabel($0)).tag($0) }
-                    }
-                    if chapter.transition == .colorDip && chapter.theme != .accent {
-                        TransitionAccentColorPicker(
-                            selection: transitionAccentColorBinding
-                        )
-                    }
-                }
-
-            }
-        }
-        .fiveQScreenBackground()
-        .navigationTitle(chapter?.questionText ?? "Question")
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task {
-                isImporting = true
-                importMessage = nil
-                defer {
-                    isImporting = false
-                    photoItem = nil
-                }
-                do {
-                    guard let movie = try await item.loadTransferable(type: TransferMovie.self) else {
-                        importMessage = "The selected video was not available from iCloud."
-                        return
-                    }
-                    try Task.checkCancellation()
-                    try await model.importVideo(from: movie.url, chapterID: chapterID)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    importMessage = "The selected movie could not be imported."
-                }
-            }
-        }
-        .sheet(item: $cameraPrompt) { prompt in
-            CameraRecorderView(
-                service: model.dependencies.camera,
-                prompt: prompt,
-                notice: importMessage
-            ) { url in
-                guard let url else { return true }
-                do {
-                    try await model.importVideo(from: url, chapterID: chapterID)
-                    importMessage = nil
-                    return true
-                } catch {
-                    importMessage = "The response could not be saved. Record it again to continue."
-                    return false
-                }
-            }
-        }
-    }
-
-    private var recordingPrompt: CameraRecordingPrompt? {
-        guard let chapter,
-              let index = model.recipe.chapters.firstIndex(where: { $0.id == chapter.id })
-        else {
-            return nil
-        }
-        return CameraRecordingPrompt(
-            id: chapter.id,
-            questionText: chapter.questionText,
-            askerHandle: chapter.asker.handle,
-            position: index + 1,
-            total: model.recipe.chapters.count
-        )
-    }
-
-    private func binding<Value>(_ keyPath: WritableKeyPath<EditChapter, Value>, default value: Value) -> Binding<Value> {
-        Binding(
-            get: { chapter?[keyPath: keyPath] ?? value },
-            set: { newValue in model.updateChapter(id: chapterID) { $0[keyPath: keyPath] = newValue } }
-        )
-    }
-
-    private func bindingClip<Value>(_ keyPath: WritableKeyPath<ClipEdit, Value>, default value: Value) -> Binding<Value> {
-        Binding(
-            get: { chapter?.clip?[keyPath: keyPath] ?? value },
-            set: { newValue in
-                model.updateChapter(id: chapterID) { chapter in
-                    chapter.clip?[keyPath: keyPath] = newValue
-                }
-            }
-        )
-    }
-
-    private func millisecondsBinding(_ keyPath: WritableKeyPath<EditChapter, Int>) -> Binding<Double> {
-        Binding(
-            get: { Double(chapter?[keyPath: keyPath] ?? 0) },
-            set: { value in model.updateChapter(id: chapterID) { $0[keyPath: keyPath] = Int(value) } }
-        )
-    }
-
-    private func millisecondsClipBinding(_ keyPath: WritableKeyPath<ClipEdit, Int>) -> Binding<Double> {
-        Binding(
-            get: { Double(chapter?.clip?[keyPath: keyPath] ?? 0) },
-            set: { value in
-                model.updateChapter(id: chapterID) { chapter in
-                    chapter.clip?[keyPath: keyPath] = Int(value)
-                    if let duration = chapter.clip?.durationMilliseconds {
-                        chapter.coverFrameMilliseconds = min(
-                            max(0, chapter.coverFrameMilliseconds),
-                            max(0, duration - 1)
-                        )
-                    }
-                }
-            }
-        )
-    }
-
-    private var cropPresetBinding: Binding<Int> {
-        Binding(
-            get: {
-                guard let crop = chapter?.clip?.crop else { return 0 }
-                if crop.width == 1 && crop.height == 1 { return 0 }
-                if crop.width == crop.height { return 2 }
-                return 1
-            },
-            set: { preset in
-                let crop: NormalizedCrop = switch preset {
-                case 1: .init(x: 0.1, y: 0, width: 0.8, height: 1)
-                case 2: .init(x: 0, y: 0.21875, width: 1, height: 0.5625)
-                default: .fullFrame
-                }
-                model.updateChapter(id: chapterID) { $0.clip?.crop = crop }
-            }
-        )
-    }
-
-    private var transitionAccentColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                let accent = chapter?.transitionAccentColor ?? .fiveQBlue
-                return accent.swiftUIColor
-            },
-            set: { color in
-                let resolved = UIColor(color).resolvedColor(
-                    with: UITraitCollection(userInterfaceStyle: .light)
-                )
-                var red: CGFloat = 0
-                var green: CGFloat = 0
-                var blue: CGFloat = 0
-                var alpha: CGFloat = 0
-                guard resolved.getRed(
-                    &red,
-                    green: &green,
-                    blue: &blue,
-                    alpha: &alpha
-                ) else {
-                    return
-                }
-                let accent = TransitionAccentColor(
-                    red: Self.colorByte(red),
-                    green: Self.colorByte(green),
-                    blue: Self.colorByte(blue)
-                )
-                model.updateChapter(id: chapterID) {
-                    $0.transitionAccentColor = accent
-                }
-            }
-        )
-    }
-
-    private static func colorByte(_ component: CGFloat) -> UInt8 {
-        UInt8(clamping: Int((min(max(component, 0), 1) * 255).rounded()))
-    }
-
-    private func transitionLabel(_ transition: ChapterTransition) -> String {
-        switch transition {
-        case .cut: "Cut"
-        case .crossfade: "Crossfade"
-        case .colorDip: "Color Dip"
-        }
-    }
-}
-
-private struct TransitionAccentColorPicker: View {
-    @Binding var selection: Color
-
-    var body: some View {
-        ColorPicker(
-            "Color",
-            selection: $selection,
-            supportsOpacity: false
-        )
-    }
-}
-
-#Preview("Transition Accent Color") {
-    Form {
-        Section("Transition") {
-            TransitionAccentColorPicker(
-                selection: .constant(
-                    Color(
-                        .sRGB,
-                        red: TransitionAccentColor.fiveQBlue.redComponent,
-                        green: TransitionAccentColor.fiveQBlue.greenComponent,
-                        blue: TransitionAccentColor.fiveQBlue.blueComponent,
-                        opacity: 1
-                    )
-                )
-            )
-        }
-    }
-}
-
-#Preview("Accent Title Card") {
-    let accent = TransitionAccentColor(red: 244, green: 196, blue: 84)
-    let chapter = EditChapter(
-        questionID: UUID(),
-        questionText: "What made you smile today?",
-        asker: ProfileSummary(
-            id: UUID(),
-            handle: "maya",
-            displayName: "Maya"
-        ),
-        theme: .accent,
-        transition: .colorDip,
-        transitionAccentColor: accent
-    )
-
-    Form {
-        Section("Title Card") {
-            TitleCardPreview(chapter: chapter)
-            TransitionAccentColorPicker(
-                selection: .constant(accent.swiftUIColor)
-            )
-            Text("Used for the title card and color dip between answers.")
-                .font(.caption)
-                .foregroundStyle(FiveQColor.secondary)
-        }
-    }
-}
-
-private struct TitleCardPreview: View {
-    let chapter: EditChapter
-    var body: some View {
-        ZStack {
-            background
-            VStack(spacing: 8) {
-                Text(chapter.questionText).font(.headline).multilineTextAlignment(.center)
-                Text("@\(chapter.asker.handle)").font(.caption)
-            }
-            .padding()
-            .foregroundStyle(foreground)
-        }
-        .aspectRatio(9 / 16, contentMode: .fit)
-        .clipShape(.rect(cornerRadius: FiveQRadius.medium))
-        .overlay {
-            RoundedRectangle(cornerRadius: FiveQRadius.medium)
-                .stroke(chapter.theme == .light ? FiveQColor.divider : .clear, lineWidth: 1)
-        }
-        .frame(maxHeight: 280)
-    }
-
-    private var background: Color {
-        switch chapter.theme {
-        case .light: FiveQColor.canvas
-        case .dark: Color(red: 0.047, green: 0.094, blue: 0.125)
-        case .accent: chapter.transitionAccentColor.swiftUIColor
-        }
-    }
-
-    private var foreground: Color {
-        switch chapter.theme {
-        case .light: FiveQColor.ink
-        case .dark: .white
-        case .accent:
-            chapter.transitionAccentColor.usesDarkForeground ? .black : .white
-        }
-    }
-}
-
-private extension TransitionAccentColor {
-    var swiftUIColor: Color {
-        Color(
-            .sRGB,
-            red: redComponent,
-            green: greenComponent,
-            blue: blueComponent,
-            opacity: 1
-        )
-    }
-}
-
-@MainActor
 private struct CreatorPreviewView: View {
     let recipe: EditRecipe
     let builder: MediaCompositionBuilder
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var player: AVPlayer?
+    @State private var shouldResume = true
     @State private var message: String?
 
     var body: some View {
-        NavigationStack {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
             Group {
                 if let player {
-                    VideoPlayer(player: player)
-                        .onAppear { player.play() }
+                    FullScreenVideo(player: player)
+                        .ignoresSafeArea()
+                        .onAppear { playPreview() }
                 } else if let message {
                     FiveQEmptyStateView(
                         title: "Preview Unavailable",
                         message: message,
                         systemImage: "exclamationmark.triangle"
                     )
+                    .background(FiveQColor.canvas)
                 } else {
-                    FiveQLoadingView(message: "Preparing preview…")
+                    ProgressView("Preparing preview…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
                 }
             }
-            .background(FiveQColor.canvas)
-            .navigationTitle("Preview")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .task {
                 do {
                     let built = try await builder.build(recipe: recipe)
+                    try Task.checkCancellation()
                     let item = AVPlayerItem(asset: built.composition)
                     item.videoComposition = built.videoComposition
                     item.audioMix = built.audioMix
@@ -1135,12 +682,46 @@ private struct CreatorPreviewView: View {
                     message = (error as? LocalizedError)?.errorDescription ?? "The composition could not be built."
                 }
             }
-            .onDisappear { player?.pause() }
+            .onChange(of: scenePhase) { oldPhase, phase in
+                if phase == .active {
+                    playPreview()
+                } else if oldPhase == .active, let player {
+                    shouldResume = player.rate > 0
+                    player.pause()
+                    PlaybackAudioSession.end()
+                }
+            }
+            .onDisappear {
+                shouldResume = false
+                player?.pause()
+                player = nil
+                PlaybackAudioSession.end()
+            }
+
+            Button("Close", systemImage: "xmark") { dismiss() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .foregroundStyle(.white)
+                .accessibilityIdentifier("preview.close")
+                .padding(FiveQSpacing.medium)
+        }
+        .statusBarHidden()
+    }
+
+    private func playPreview() {
+        guard shouldResume, scenePhase == .active, let player else { return }
+        do {
+            try PlaybackAudioSession.prepare(muted: false)
+            player.play()
+        } catch {
+            self.player = nil
+            message = "Audio is unavailable. Check your output device and reopen the preview."
         }
     }
 }
 
-private extension PublishJobStage {
+extension PublishJobStage {
     var displayName: String {
         switch self {
         case .draft: "Preparing"
@@ -1155,7 +736,7 @@ private extension PublishJobStage {
     }
 }
 
-private struct TransferMovie: Transferable {
+struct TransferMovie: Transferable {
     let url: URL
 
     static var transferRepresentation: some TransferRepresentation {
@@ -1170,17 +751,30 @@ private struct TransferMovie: Transferable {
     }
 }
 
-private struct CameraRecordingPrompt: Identifiable, Equatable {
+extension EditChapter {
+    var recordingLimitMilliseconds: Int {
+        FiveQLimits.maximumChapterDurationMilliseconds
+            - titleCardDurationMilliseconds - transitionDurationMilliseconds
+    }
+}
+
+struct CameraRecordingPrompt: Identifiable, Equatable {
     let id: UUID
     let questionText: String
     let askerHandle: String
     let position: Int
     let total: Int
+    let limitMilliseconds: Int
 }
 
 private struct RecordingQuestionPromptView: View {
     let prompt: CameraRecordingPrompt
     let isRecording: Bool
+    var elapsedMilliseconds: Int = 0
+
+    private var secondsLeft: Int {
+        max(0, prompt.limitMilliseconds - elapsedMilliseconds + 999) / 1_000
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.small) {
@@ -1189,8 +783,9 @@ private struct RecordingQuestionPromptView: View {
                     .font(.caption.weight(.semibold))
                 Spacer()
                 if isRecording {
-                    Label("Recording", systemImage: "record.circle.fill")
+                    Label("Recording · \(secondsLeft)s left", systemImage: "record.circle.fill")
                         .font(.caption.weight(.semibold))
+                        .monospacedDigit()
                         .foregroundStyle(.red)
                 }
             }
@@ -1207,6 +802,7 @@ private struct RecordingQuestionPromptView: View {
         .accessibilityLabel(
             "Question \(prompt.position) of \(prompt.total). \(prompt.questionText), from \(prompt.askerHandle)"
         )
+        .accessibilityValue(isRecording ? "Recording, \(secondsLeft) seconds left" : "")
     }
 }
 
@@ -1219,7 +815,8 @@ private struct RecordingQuestionPromptView: View {
                 questionText: "What is one thing you changed your mind about this year?",
                 askerHandle: "maria",
                 position: 2,
-                total: 4
+                total: 4,
+                limitMilliseconds: 57_000
             ),
             isRecording: true
         )
@@ -1228,14 +825,20 @@ private struct RecordingQuestionPromptView: View {
 }
 
 @MainActor
-private struct CameraRecorderView: View {
+struct CameraRecorderView: View {
     let service: CameraCaptureService
     let prompt: CameraRecordingPrompt
     let notice: String?
     let completion: @MainActor (URL?) async -> Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var photoItem: PhotosPickerItem?
+    @State private var needsPermission = false
+    @State private var importMessage: String?
     @State private var preview: CameraPreviewSource?
     @State private var isRecording = false
+    @State private var elapsedMilliseconds = 0
     @State private var cameraMessage: String?
     @State private var isPreparing = true
     @State private var isProcessing = false
@@ -1249,21 +852,33 @@ private struct CameraRecorderView: View {
                 if let preview {
                     CapturePreview(session: preview.session).ignoresSafeArea()
                 } else if let cameraMessage {
-                    ContentUnavailableView(
-                        "Camera Unavailable",
-                        systemImage: "video.slash",
-                        description: Text(cameraMessage)
-                    )
-                    .foregroundStyle(.white)
+                    ContentUnavailableView {
+                        Label("Recording Unavailable", systemImage: "video.slash")
+                    } description: {
+                        Text(importMessage ?? notice ?? cameraMessage)
+                    } actions: {
+                        PhotosPicker(selection: $photoItem, matching: .videos) {
+                            Label("Import Answer", systemImage: "photo.on.rectangle")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("creator.import")
+                        if needsPermission, let url = URL(string: UIApplication.openSettingsURLString) {
+                            Button("Open Settings") { openURL(url) }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    .disabled(isProcessing)
+                    .environment(\.colorScheme, .dark)
                 } else if isPreparing {
                     ProgressView("Preparing camera…").tint(.white)
                 }
             }
-            .overlay(alignment: .top) {
+            .safeAreaInset(edge: .top) {
                 VStack(spacing: FiveQSpacing.small) {
                     RecordingQuestionPromptView(
                         prompt: prompt,
-                        isRecording: isRecording
+                        isRecording: isRecording,
+                        elapsedMilliseconds: elapsedMilliseconds
                     )
                     if preview != nil, let message = notice ?? cameraMessage {
                         FiveQInlineNotice(
@@ -1280,6 +895,28 @@ private struct CameraRecorderView: View {
                 recorderControls
             }
             .task { await prepareCamera() }
+            .task(id: isRecording) {
+                while isRecording, !Task.isCancelled {
+                    guard let elapsed = await service.recordingMilliseconds() else {
+                        guard !Task.isCancelled, isRecording, !isProcessing else { return }
+                        Task {
+                            if isRecording { await toggleRecording() }
+                        }
+                        return
+                    }
+                    elapsedMilliseconds = elapsed
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active, needsPermission, !isPreparing, !isProcessing {
+                    Task { await prepareCamera() }
+                }
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task { await importAnswer(item) }
+            }
             .onDisappear {
                 let ownerID = sessionOwnerID
                 Task { await service.stopSession(ownerID: ownerID) }
@@ -1302,6 +939,7 @@ private struct CameraRecorderView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.white)
             .disabled(isProcessing)
+            .accessibilityIdentifier("creator.cancelCapture")
 
             Spacer()
 
@@ -1312,7 +950,7 @@ private struct CameraRecorderView: View {
                     .padding(.horizontal, FiveQSpacing.medium)
                     .frame(minHeight: 48)
                     .background(.ultraThinMaterial, in: Capsule())
-            } else {
+            } else if preview != nil {
                 Button {
                     Task { await toggleRecording() }
                 } label: {
@@ -1333,8 +971,6 @@ private struct CameraRecorderView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(preview == nil)
-                .opacity(preview == nil ? 0.45 : 1)
                 .accessibilityLabel(isRecording ? "Stop recording" : "Record")
             }
         }
@@ -1343,19 +979,46 @@ private struct CameraRecorderView: View {
     }
 
     private func prepareCamera() async {
+        isPreparing = true
+        cameraMessage = nil
+        needsPermission = false
+        defer { isPreparing = false }
         do {
             let prepared = try await service.prepare(position: .front)
             try Task.checkCancellation()
-            preview = prepared
             await service.startSession(ownerID: sessionOwnerID)
             try Task.checkCancellation()
+            guard prepared.session.isRunning else { throw CameraCaptureError.cameraUnavailable }
+            preview = prepared
         } catch is CancellationError {
             await service.stopSession(ownerID: sessionOwnerID)
             return
         } catch {
-            cameraMessage = "Camera and microphone access are required to record an answer."
+            let failure = error as? CameraCaptureError
+            needsPermission = failure == .cameraPermissionDenied || failure == .microphonePermissionDenied
+            cameraMessage = failure?.errorDescription ?? "The camera couldn’t start. Please try again."
         }
-        isPreparing = false
+    }
+
+    private func importAnswer(_ item: PhotosPickerItem) async {
+        guard !isProcessing else { return }
+        processingMessage = "Importing…"
+        isProcessing = true
+        importMessage = nil
+        defer {
+            isProcessing = false
+            photoItem = nil
+        }
+        do {
+            guard let movie = try await item.loadTransferable(type: TransferMovie.self) else {
+                importMessage = "This video isn’t available. Choose another clip."
+                return
+            }
+            let shouldDismiss = await completion(movie.url)
+            await finishIfNeeded(shouldDismiss)
+        } catch {
+            importMessage = "The selected video couldn’t be imported."
+        }
     }
 
     private func cancel() async {
@@ -1383,13 +1046,15 @@ private struct CameraRecorderView: View {
             } else {
                 let destination = FileManager.default.temporaryDirectory
                     .appendingPathComponent("\(UUID().uuidString).mov")
-                try await service.startRecording(to: destination)
+                try await service.startRecording(to: destination, limitMilliseconds: prompt.limitMilliseconds)
+                elapsedMilliseconds = 0
                 cameraMessage = nil
                 isRecording = true
             }
         } catch {
             isRecording = false
-            cameraMessage = "Recording could not be completed."
+            cameraMessage = (error as? CameraCaptureError)?.errorDescription
+                ?? "Recording couldn’t be completed. Please try again."
         }
     }
 

@@ -6,6 +6,24 @@ public enum TitleCardTheme: String, Codable, CaseIterable, Sendable {
     case accent
 }
 
+public enum TitleCardFont: String, Codable, CaseIterable, Sendable {
+    case classic
+    case rounded
+    case serif
+    case mono
+}
+
+public enum TitleCardAlignment: String, Codable, CaseIterable, Sendable {
+    case center
+    case leading
+}
+
+public enum TitleCardEntrance: String, Codable, CaseIterable, Sendable {
+    case still
+    case fade
+    case slide
+}
+
 public enum VideoFilter: String, Codable, CaseIterable, Sendable {
     case normal
     case warm
@@ -19,10 +37,11 @@ public enum ChapterTransition: String, Codable, CaseIterable, Sendable {
     case crossfade
     case colorDip
 
+    /// The initial duration when choosing this style. Edits are stored on the chapter.
     public var durationMilliseconds: Int {
         switch self {
         case .cut: 0
-        case .crossfade, .colorDip: 300
+        case .crossfade, .colorDip: FiveQLimits.defaultTransitionDurationMilliseconds
         }
     }
 }
@@ -135,18 +154,27 @@ public struct ClipEdit: Codable, Hashable, Sendable {
 }
 
 public struct MusicSelection: Codable, Hashable, Sendable {
+    public enum Source: String, Codable, Sendable {
+        case bundled
+        case catalog
+    }
+
     public let trackID: UUID
+    /// Drafts written before the offline library only referenced the server catalog.
+    public let source: Source?
     public var cueMilliseconds: Int
     public var musicVolume: Double
     public var originalAudioVolume: Double
 
     public init(
         trackID: UUID,
+        source: Source? = nil,
         cueMilliseconds: Int = 0,
         musicVolume: Double = 0.35,
         originalAudioVolume: Double = 1
     ) {
         self.trackID = trackID
+        self.source = source
         self.cueMilliseconds = cueMilliseconds
         self.musicVolume = musicVolume
         self.originalAudioVolume = originalAudioVolume
@@ -161,7 +189,34 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
     public var clip: ClipEdit?
     public var titleCardDurationMilliseconds: Int
     public var theme: TitleCardTheme
-    public var transition: ChapterTransition
+    // Optional so existing drafts keep their original type and shared accent.
+    // These choices are baked into the video, not the publish manifest.
+    public var titleColor: TransitionAccentColor?
+    public var titleFont: TitleCardFont?
+    public var titleAlignment: TitleCardAlignment?
+    public var titleEntrance: TitleCardEntrance?
+    public var transition: ChapterTransition {
+        didSet {
+            if transition == .cut { transitionDurationOverrideMilliseconds = nil }
+        }
+    }
+    // Older drafts omit this field and retain the duration of their original style.
+    private var transitionDurationOverrideMilliseconds: Int?
+    public var transitionDurationMilliseconds: Int {
+        get { transition == .cut ? 0 : transitionDurationOverrideMilliseconds ?? transition.durationMilliseconds }
+        set {
+            transitionDurationOverrideMilliseconds = transition == .cut || newValue == transition.durationMilliseconds
+                ? nil : newValue
+        }
+    }
+
+    public var hasValidTransitionDuration: Bool {
+        let duration = transitionDurationMilliseconds
+        if transition == .cut { return duration == 0 }
+        return (FiveQLimits.minimumTransitionDurationMilliseconds ... FiveQLimits.maximumTransitionDurationMilliseconds)
+            .contains(duration) && duration.isMultiple(of: FiveQLimits.transitionDurationStepMilliseconds)
+    }
+
     public var transitionAccentColor: TransitionAccentColor
     public var music: MusicSelection?
     public var coverFrameMilliseconds: Int
@@ -174,7 +229,12 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
         clip: ClipEdit? = nil,
         titleCardDurationMilliseconds: Int = 3_000,
         theme: TitleCardTheme = .dark,
+        titleColor: TransitionAccentColor? = nil,
+        titleFont: TitleCardFont? = nil,
+        titleAlignment: TitleCardAlignment? = nil,
+        titleEntrance: TitleCardEntrance? = nil,
         transition: ChapterTransition = .cut,
+        transitionDurationMilliseconds: Int? = nil,
         transitionAccentColor: TransitionAccentColor = .fiveQBlue,
         music: MusicSelection? = nil,
         coverFrameMilliseconds: Int = 0
@@ -186,16 +246,27 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
         self.clip = clip
         self.titleCardDurationMilliseconds = titleCardDurationMilliseconds
         self.theme = theme
+        self.titleColor = titleColor
+        self.titleFont = titleFont
+        self.titleAlignment = titleAlignment
+        self.titleEntrance = titleEntrance
         self.transition = transition
         self.transitionAccentColor = transitionAccentColor
         self.music = music
         self.coverFrameMilliseconds = coverFrameMilliseconds
+        if let transitionDurationMilliseconds {
+            self.transitionDurationMilliseconds = transitionDurationMilliseconds
+        }
+    }
+
+    public var resolvedTitleColor: TransitionAccentColor {
+        titleColor ?? transitionAccentColor
     }
 
     public var totalDurationMilliseconds: Int {
         titleCardDurationMilliseconds
             + (clip?.durationMilliseconds ?? 0)
-            + transition.durationMilliseconds
+            + transitionDurationMilliseconds
     }
 }
 
@@ -240,6 +311,9 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
             {
                 errors.append(.invalidTitleDuration(chapter.id))
             }
+            if !chapter.hasValidTransitionDuration {
+                errors.append(.invalidTransitionDuration(chapter.id))
+            }
             if chapter.totalDurationMilliseconds > FiveQLimits.maximumChapterDurationMilliseconds {
                 errors.append(.chapterTooLong(chapter.id))
             }
@@ -265,7 +339,7 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
             )
             let transition = MillisecondRange(
                 start: answer.end,
-                duration: chapter.transition.durationMilliseconds
+                duration: chapter.transitionDurationMilliseconds
             )
             let result = ChapterTimeline(
                 chapterID: chapter.id,
@@ -286,6 +360,7 @@ public enum EditRecipeValidationError: Error, Equatable, Sendable {
     case missingClip(UUID)
     case invalidCrop(UUID)
     case invalidTitleDuration(UUID)
+    case invalidTransitionDuration(UUID)
     case chapterTooLong(UUID)
     case reelTooLong
 }
@@ -347,12 +422,14 @@ public struct PublishChapterManifest: Codable, Equatable, Sendable {
         questionID = chapter.questionID
         titleCardDurationMilliseconds = chapter.titleCardDurationMilliseconds
         answerDurationMilliseconds = chapter.clip?.durationMilliseconds ?? 0
-        transitionDurationMilliseconds = chapter.transition.durationMilliseconds
+        transitionDurationMilliseconds = chapter.transitionDurationMilliseconds
         totalDurationMilliseconds = chapter.totalDurationMilliseconds
         theme = chapter.theme
         transition = chapter.transition
         transitionAccentColor = chapter.transitionAccentColor
-        musicTrackID = chapter.music?.trackID
+        // Local music is mixed into the uploaded audio. Only catalog tracks
+        // have a server-side audio_tracks record to reference.
+        musicTrackID = chapter.music.flatMap { $0.source == .bundled ? nil : $0.trackID }
         coverFrameMilliseconds = chapter.coverFrameMilliseconds
     }
 
@@ -365,5 +442,21 @@ public struct PublishChapterManifest: Codable, Equatable, Sendable {
         case totalDurationMilliseconds = "totalDurationMs"
         case musicTrackID = "musicTrackId"
         case coverFrameMilliseconds = "coverFrameMs"
+    }
+
+    // The validation worker matches these IDs against PostgreSQL uuid::text.
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(position, forKey: .position)
+        try fields.encode(questionID.uuidString.lowercased(), forKey: .questionID)
+        try fields.encode(titleCardDurationMilliseconds, forKey: .titleCardDurationMilliseconds)
+        try fields.encode(answerDurationMilliseconds, forKey: .answerDurationMilliseconds)
+        try fields.encode(transitionDurationMilliseconds, forKey: .transitionDurationMilliseconds)
+        try fields.encode(totalDurationMilliseconds, forKey: .totalDurationMilliseconds)
+        try fields.encode(theme, forKey: .theme)
+        try fields.encode(transition, forKey: .transition)
+        try fields.encode(transitionAccentColor, forKey: .transitionAccentColor)
+        try fields.encodeIfPresent(musicTrackID?.uuidString.lowercased(), forKey: .musicTrackID)
+        try fields.encode(coverFrameMilliseconds, forKey: .coverFrameMilliseconds)
     }
 }

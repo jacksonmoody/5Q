@@ -102,6 +102,7 @@ import Testing
     let titleRange = MillisecondRange(start: 13_300, duration: 3_000)
     let timing = MediaCompositionBuilder.titleCardAnimationTiming(
         priorTransition: .colorDip,
+        priorDurationMilliseconds: 300,
         titleRange: titleRange
     )
 
@@ -110,6 +111,22 @@ import Testing
     #expect(timing.visibleDurationMilliseconds == 3_150)
     #expect(MediaCompositionBuilder.dipOpacityValues(revealsNextChapter: true) == [0, 1, 0])
     #expect(MediaCompositionBuilder.dipOpacityValues(revealsNextChapter: false) == [0, 1, 1])
+}
+
+@Test(arguments: [100, 900, 2_000])
+func incomingTitleTimingUsesTheOutgoingDuration(_ duration: Int) {
+    let title = MillisecondRange(start: 10_000, duration: 2_500)
+    let fade = MediaCompositionBuilder.titleCardAnimationTiming(
+        priorTransition: .crossfade, priorDurationMilliseconds: duration, titleRange: title
+    )
+    #expect(fade.enterDurationMilliseconds == duration)
+    #expect(fade.beginMilliseconds == title.start - duration)
+    let dip = MediaCompositionBuilder.titleCardAnimationTiming(
+        priorTransition: .colorDip, priorDurationMilliseconds: duration, titleRange: title
+    )
+    #expect(dip.enterDurationMilliseconds == 0)
+    #expect(dip.beginMilliseconds == title.start - duration / 2)
+    #expect(dip.visibleDurationMilliseconds == title.duration + duration / 2)
 }
 
 @Test func mediaFileInspectorComputesChecksumAndRequiresFastStart() async throws {

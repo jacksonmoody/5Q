@@ -20,6 +20,7 @@ public enum MediaTimelineValidationError: Error, Equatable, Sendable {
     case invalidTrim(UUID)
     case invalidCrop(UUID)
     case invalidTitleDuration(UUID)
+    case invalidTransitionDuration(UUID)
     case invalidCoverFrame(UUID)
     case invalidMusicCue(UUID)
     case invalidMixLevel(UUID)
@@ -46,6 +47,8 @@ extension MediaTimelineValidationError: LocalizedError {
             "Chapter \(chapterID) has an invalid normalized crop rectangle."
         case let .invalidTitleDuration(chapterID):
             "Chapter \(chapterID) has an invalid title-card duration."
+        case .invalidTransitionDuration:
+            "Choose a transition duration from 0.1 to 2.0 seconds."
         case let .invalidCoverFrame(chapterID):
             "Chapter \(chapterID) has a cover frame outside its trimmed answer."
         case let .invalidMusicCue(chapterID):
@@ -99,6 +102,9 @@ public enum MediaTimelineBuilder {
             else {
                 throw MediaTimelineValidationError.invalidTitleDuration(chapter.id)
             }
+            guard chapter.hasValidTransitionDuration else {
+                throw MediaTimelineValidationError.invalidTransitionDuration(chapter.id)
+            }
             guard (0 ..< clip.durationMilliseconds).contains(chapter.coverFrameMilliseconds) else {
                 throw MediaTimelineValidationError.invalidCoverFrame(chapter.id)
             }
@@ -125,7 +131,7 @@ public enum MediaTimelineBuilder {
             )
             let transition = MillisecondRange(
                 start: answer.end,
-                duration: chapter.transition.durationMilliseconds
+                duration: chapter.transitionDurationMilliseconds
             )
             let duration = transition.end - cursor
             guard duration <= FiveQLimits.maximumChapterDurationMilliseconds else {

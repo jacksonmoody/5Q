@@ -20,7 +20,6 @@ final class PublishLifecycleController {
     /// structured task by the app root, so cancellation also removes the
     /// underlying AsyncStream subscriber.
     func monitorUploadEvents() async {
-        await reconcileOnce()
         let events = await dependencies.uploads.events()
         for await event in events {
             guard !Task.isCancelled else { return }
@@ -53,10 +52,14 @@ final class PublishLifecycleController {
         )
 
         for job in jobs {
+            guard !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
             switch job.stage {
             case .uploading:
                 if let snapshot = snapshotsByJob[job.id], snapshot.phase != .completed {
                     await renewUploadLeaseIfNeeded(for: job)
+                    // A delegate completion or cancellation can arrive while
+                    // renewing. Never roll a newer phase back to uploading.
+                    guard job.stage == .uploading, !Task.isCancelled else { continue }
                     let fraction = snapshot.bytesExpected > 0
                         ? Double(snapshot.bytesSent) / Double(snapshot.bytesExpected)
                         : job.progressFraction
@@ -113,7 +116,9 @@ final class PublishLifecycleController {
                 byteLength: byteLength,
                 checksumSHA256: checksum
             )
-            guard response.upload.expiresAt > .now else { return }
+            guard job.stage == .uploading, job.attemptID == attemptID,
+                  response.upload.expiresAt > .now, !Task.isCancelled,
+                  dependencies.persistence.ownerProfileID != nil else { return }
             _ = try await dependencies.uploads.enqueue(
                 fileURL: fileURL,
                 instruction: response.upload,
@@ -153,6 +158,8 @@ final class PublishLifecycleController {
             return
         }
 
+        // Late delegate callbacks must not resurrect a canceled or terminal job.
+        guard job.stage == .uploading else { return }
         switch event {
         case .queued:
             update(job, stage: .uploading, fraction: 0)
@@ -201,6 +208,8 @@ final class PublishLifecycleController {
             return
         }
 
+        guard job.stage.isTransferring, job.attemptID == attemptID,
+              !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
         switch attempt.state {
         case .waitingForUpload:
             // The S3 event and backend transition may lag the URLSession
@@ -209,6 +218,7 @@ final class PublishLifecycleController {
             // server has not lazily materialized its expired state yet.
             if attempt.leaseExpiresAt <= .now {
                 await dependencies.uploads.cancel(publishJobID: job.id)
+                guard job.stage.isTransferring, job.attemptID == attemptID else { return }
                 update(job, stage: .failed, fraction: job.progressFraction)
                 job.lastErrorCode = PublishAttemptState.expired.rawValue
                 try? dependencies.persistence.saveChanges()

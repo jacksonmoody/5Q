@@ -10,7 +10,7 @@ struct AppDependencies {
     let credentials: CredentialVault
     let auth: any AuthRepository
     let repository: any FiveQRepository
-    let persistence: LocalPersistenceController
+    var persistence: LocalPersistenceController
     let mediaFiles: LocalMediaFileStore
     let uploads: BackgroundUploadCoordinator
     let compositionBuilder: MediaCompositionBuilder
@@ -50,7 +50,7 @@ struct AppDependencies {
             uploads: try BackgroundUploadCoordinator(
                 sessionIdentifier: FiveQBackground.uploadSessionIdentifier
             ),
-            compositionBuilder: MediaCompositionBuilder(mediaResolver: resolver),
+            compositionBuilder: MediaCompositionBuilder(mediaResolver: resolver, musicResolver: BundledMusicLibrary.shared),
             mediaExporter: MediaExporter(),
             videoImporter: LocalVideoImporter(mediaRoot: persistence.mediaRoot),
             playback: playback,
@@ -66,11 +66,13 @@ struct AppDependencies {
 
     static func mock(includeCurrentProfile: Bool = true) throws -> Self {
         let credentials = CredentialVault.ephemeral()
+        let previewMovie = ProcessInfo.processInfo.environment["FIVEQ_TEST_VIDEO"]
+            .map { URL(fileURLWithPath: $0) }
         let repository = InMemoryFiveQRepository(
-            includeCurrentProfile: includeCurrentProfile
+            includeCurrentProfile: includeCurrentProfile, previewMovie: previewMovie
         )
         let soundPreference = PlaybackSoundPreference(defaults: .init(suiteName: UUID().uuidString)!)
-        let playback = PlaybackCoordinator()
+        let playback = PlaybackCoordinator(previewMovie: previewMovie)
         playback.setMuted(soundPreference.isMuted)
         let persistence = try LocalPersistenceController(inMemory: true)
         let resolver = RootedLocalMediaResolver(rootDirectory: persistence.mediaRoot)
@@ -85,7 +87,7 @@ struct AppDependencies {
             uploads: try BackgroundUploadCoordinator(
                 sessionIdentifier: FiveQBackground.uploadSessionIdentifier
             ),
-            compositionBuilder: MediaCompositionBuilder(mediaResolver: resolver),
+            compositionBuilder: MediaCompositionBuilder(mediaResolver: resolver, musicResolver: BundledMusicLibrary.shared),
             mediaExporter: MediaExporter(),
             videoImporter: LocalVideoImporter(mediaRoot: persistence.mediaRoot),
             playback: playback,
@@ -99,3 +101,22 @@ struct AppDependencies {
         )
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension AppDependencies {
+    /// Allows the UI tests to start with imported clips without depending on the simulator's photo library.
+    func installCreatorDraft(for profileID: UUID) async throws {
+        guard isMock, let path = ProcessInfo.processInfo.environment["FIVEQ_TEST_VIDEO"] else { return }
+        let video = try await videoImporter.importVideo(from: URL(fileURLWithPath: path))
+        let asker = ProfileSummary(id: UUID(), handle: "maya", displayName: "Maya")
+        let chapters = ["Where do you go to unwind?", "What sound takes you there?"].enumerated().map { index, question in
+            EditChapter(
+                questionID: UUID(), questionText: question, asker: asker,
+                clip: ClipEdit(source: video.reference, trimStartMilliseconds: index * 3_000,
+                               trimEndMilliseconds: (index + 1) * 3_000, sourceDurationMilliseconds: 6_000)
+            )
+        }
+        try persistence.scoped(to: profileID).save(recipe: EditRecipe(chapters: chapters))
+    }
+}
+#endif

@@ -1,7 +1,17 @@
+import Contacts
 import FiveQDesign
 import FiveQDomain
 import SwiftUI
 import UserNotifications
+
+// Disable system-generated passwords only for the simulator fixture so the
+// automated tests can re-enter the same password after confirmation.
+private var registrationContentType: UITextContentType {
+    #if DEBUG && targetEnvironment(simulator)
+    if ProcessInfo.processInfo.arguments.contains("-fiveq-ui-tests") { return .password }
+    #endif
+    return .newPassword
+}
 
 @MainActor
 struct AuthFlowView: View {
@@ -31,6 +41,9 @@ struct AuthFlowView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var showingRecovery = false
+    @FocusState private var focusedField: Field?
+
+    private enum Field { case email, password }
 
     init(
         session: SessionController,
@@ -39,9 +52,8 @@ struct AuthFlowView: View {
     ) {
         self.session = session
         self.callout = callout
-        _mode = State(
-            initialValue: initialMode ?? Self.mode(after: callout, currentMode: .register)
-        )
+        let startMode: Mode = session.pendingConfirmationEmail == nil ? .register : .signIn
+        _mode = State(initialValue: initialMode ?? Self.mode(after: callout, currentMode: startMode))
     }
 
     static func mode(
@@ -54,7 +66,8 @@ struct AuthFlowView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: FiveQSpacing.xLarge) {
-                authHeader
+                FiveQBrandMark()
+                    .accessibilityLabel("5Q")
                 credentialPanel
             }
             .frame(maxWidth: 460)
@@ -65,21 +78,23 @@ struct AuthFlowView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .fiveQScreenBackground()
+        .navigationBarBackButtonHidden(session.isWorking)
         .onAppear {
             if email.isEmpty { email = session.suggestedEmail }
         }
-        .onChange(of: mode) { _, _ in session.clearError() }
+        .onChange(of: mode) { _, _ in
+            focusedField = nil
+            session.clearError()
+        }
         .onChange(of: callout) { _, newCallout in
             mode = Self.mode(after: newCallout, currentMode: mode)
         }
-        .sheet(isPresented: $showingRecovery) {
-            PasswordRecoveryView(session: session, email: email)
-        }
-    }
-
-    private var authHeader: some View {
-        VStack(spacing: FiveQSpacing.medium) {
-            FiveQBrandMark()
+        .sheet(isPresented: $showingRecovery, onDismiss: { session.clearError() }) {
+            PasswordRecoveryView(session: session, email: email) {
+                email = session.suggestedEmail
+                password = ""
+                mode = .signIn
+            }
         }
     }
 
@@ -97,9 +112,10 @@ struct AuthFlowView: View {
                     )
                 }
             )
-            .accessibilityIdentifier("auth.mode")
 
-            if mode == .signIn, let callout {
+            if mode == .signIn, let callout,
+               SessionController.normalizedEmail(email) == session.suggestedEmail,
+               session.errorMessage == nil {
                 FiveQInlineNotice(
                     message: callout.message,
                     systemImage: "checkmark.seal.fill",
@@ -112,15 +128,16 @@ struct AuthFlowView: View {
                 Text("Email")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(FiveQColor.secondary)
-                TextField(
-                    "Email",
-                    text: $email,
-                )
+                TextField("Email", text: $email, prompt: Text("name@example.com"))
                     .textContentType(.emailAddress)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .email)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .password }
                     .fiveQInputField()
+                    .accessibilityIdentifier("auth.email")
             }
 
             VStack(alignment: .leading, spacing: FiveQSpacing.small) {
@@ -128,23 +145,15 @@ struct AuthFlowView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(FiveQColor.secondary)
                 SecureField("Password", text: $password)
-                    .textContentType(mode == .register ? .newPassword : .password)
+                    .textContentType(mode == .register ? registrationContentType : .password)
+                    .focused($focusedField, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit(submit)
                     .fiveQInputField()
+                    .accessibilityIdentifier("auth.password")
 
                 if mode == .register {
-                    Label(
-                        RegistrationPasswordPolicy.guidance,
-                        systemImage: RegistrationPasswordPolicy.isValid(password)
-                            ? "checkmark.circle.fill"
-                            : "info.circle"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(
-                        password.isEmpty || RegistrationPasswordPolicy.isValid(password)
-                            ? FiveQColor.secondary
-                            : Color.red
-                    )
-                    .fixedSize(horizontal: false, vertical: true)
+                    PasswordGuidance(password: password)
                 }
             }
 
@@ -152,20 +161,12 @@ struct AuthFlowView: View {
                 FiveQInlineNotice(
                     message: error,
                     systemImage: "exclamationmark.triangle.fill",
-                    tint: .red
+                    tint: FiveQColor.danger
                 )
                 .accessibilityIdentifier("auth.error")
             }
 
-            Button {
-                Task {
-                    if mode == .signIn {
-                        await session.signIn(email: email, password: password)
-                    } else {
-                        await session.signUp(email: email, password: password)
-                    }
-                }
-            } label: {
+            Button(action: submit) {
                 Group {
                     if session.isWorking {
                         ProgressView()
@@ -180,15 +181,43 @@ struct AuthFlowView: View {
             .disabled(!isValid || session.isWorking)
             .accessibilityIdentifier("auth.submit")
 
-            VStack(spacing: FiveQSpacing.small) {
-                if mode == .signIn {
-                    Button("Forgot Password?") { showingRecovery = true }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(FiveQColor.action)
+            if let pending = session.pendingConfirmationEmail,
+               SessionController.normalizedEmail(email) == pending {
+                Button("Enter Confirmation Code") {
+                    focusedField = nil
+                    session.showConfirmation(email: pending)
                 }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("auth.resumeConfirmation")
+            }
+
+            if mode == .signIn {
+                Button("Forgot Password?") {
+                    focusedField = nil
+                    session.clearError()
+                    showingRecovery = true
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(FiveQColor.action)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("auth.forgotPassword")
             }
         }
+        .disabled(session.isWorking)
         .fiveQCard()
+    }
+
+    private func submit() {
+        guard isValid, !session.isWorking else { return }
+        focusedField = nil
+        Task {
+            if mode == .signIn {
+                await session.signIn(email: email, password: password)
+            } else {
+                await session.signUp(email: email, password: password)
+            }
+        }
     }
 
     private var isValid: Bool {
@@ -199,11 +228,98 @@ struct AuthFlowView: View {
     }
 }
 
+private struct PasswordGuidance: View {
+    let password: String
+
+    var body: some View {
+        let valid = RegistrationPasswordPolicy.isValid(password)
+        Label(
+            valid ? "Password meets all requirements." : RegistrationPasswordPolicy.guidance,
+            systemImage: valid ? "checkmark.circle.fill" : "info.circle"
+        )
+        .font(.caption)
+        .foregroundStyle(valid ? FiveQColor.success : FiveQColor.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct VerificationCodeField: View {
+    @Binding var code: String
+    let identifier: String
+
+    // Preserve leading zeroes and allow grouped codes pasted from an email.
+    static func normalized(_ input: String) -> String {
+        input.filter { !$0.isWhitespace && $0 != "-" && $0 != "‑" && $0 != "–" }
+    }
+
+    static func isValid(_ code: String) -> Bool {
+        code.count == 6 && code.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    var body: some View {
+        VStack(spacing: FiveQSpacing.small) {
+            TextField("6-digit code", text: $code)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .autocorrectionDisabled()
+                .font(.title3.monospacedDigit().weight(.medium))
+                .multilineTextAlignment(.center)
+                .fiveQInputField()
+                .accessibilityIdentifier(identifier)
+                .onChange(of: code) { _, input in code = Self.normalized(input) }
+            if code.count > 6 || !code.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                Text("Enter just the six digits from your email.")
+                    .font(.caption)
+                    .foregroundStyle(FiveQColor.danger)
+            }
+        }
+    }
+}
+
+private struct ResendCodeButton: View {
+    let availableAt: Date?
+    let action: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            let remaining = availableAt.map {
+                max(0, Int(ceil($0.timeIntervalSince(timeline.date))))
+            } ?? 0
+            Button(remaining > 0 ? "Resend in \(remaining)s" : "Resend Code", action: action)
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(remaining > 0)
+        }
+    }
+}
+
+private struct CodeRequestNotice: View {
+    let error: String?
+    let resent: Bool
+
+    var body: some View {
+        if let error {
+            FiveQInlineNotice(
+                message: error,
+                systemImage: "exclamationmark.triangle.fill",
+                tint: FiveQColor.danger
+            )
+        } else if resent {
+            FiveQInlineNotice(
+                message: "New code sent. Use the most recent email.",
+                systemImage: "checkmark.circle.fill",
+                tint: FiveQColor.success
+            )
+        }
+    }
+}
+
 @MainActor
 struct ConfirmationView: View {
     let session: SessionController
     let email: String
     @State private var code = ""
+    @State private var resent = false
 
     var body: some View {
         NavigationStack {
@@ -211,55 +327,55 @@ struct ConfirmationView: View {
                 VStack(spacing: FiveQSpacing.large) {
                     AuthPageIntro(
                         systemImage: "envelope.badge",
-                        message: "Enter the confirmation code sent to \(email)."
+                        title: "Check Your Email",
+                        message: "Enter the 6-digit code for \(email)."
                     )
 
                     VStack(spacing: FiveQSpacing.medium) {
-                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                            Text("Confirmation Code")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(FiveQColor.secondary)
-                            TextField("6-digit code", text: $code)
-                                .keyboardType(.numberPad)
-                                .textContentType(.oneTimeCode)
-                                .fiveQInputField()
-                        }
+                        VerificationCodeField(code: $code, identifier: "confirmation.code")
 
-                        if let error = session.errorMessage {
-                            FiveQInlineNotice(
-                                message: error,
-                                systemImage: "exclamationmark.triangle.fill",
-                                tint: .red
-                            )
-                        }
+                        CodeRequestNotice(error: session.errorMessage, resent: resent)
 
-                        Button("Confirm Email") {
+                        Button {
                             Task { await session.confirmSignUp(email: email, code: code) }
+                        } label: {
+                            Text("Confirm Email").frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
                         .fiveQPrimaryAction()
-                        .disabled(code.isEmpty || session.isWorking)
+                        .disabled(!VerificationCodeField.isValid(code))
+                        .accessibilityIdentifier("confirmation.submit")
 
-                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                            let remaining = session.resendAvailableAt.map {
-                                max(0, Int(ceil($0.timeIntervalSince(timeline.date))))
-                            } ?? 0
-                            Button(remaining > 0 ? "Resend in \(remaining)s" : "Resend Code") {
-                                Task { await session.resendConfirmation(email: email) }
+                        ResendCodeButton(availableAt: session.resendAvailableAt) {
+                            Task {
+                                if await session.resendConfirmation(email: email) {
+                                    code = ""
+                                    resent = true
+                                }
                             }
-                            .font(.subheadline.weight(.medium))
-                            .disabled(session.isWorking || remaining > 0)
                         }
+                        .accessibilityIdentifier("confirmation.resend")
                     }
                     .fiveQCard()
+                    .disabled(session.isWorking)
                 }
                 .frame(maxWidth: 460)
                 .padding(FiveQSpacing.large)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
             .fiveQScreenBackground()
             .navigationTitle("Confirm Email")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back") { session.cancelConfirmation() }
+                        .disabled(session.isWorking)
+                        .accessibilityIdentifier("confirmation.cancel")
+                }
+                if session.isWorking {
+                    ToolbarItem(placement: .topBarTrailing) { ProgressView() }
+                }
+            }
         }
     }
 }
@@ -267,15 +383,20 @@ struct ConfirmationView: View {
 @MainActor
 private struct PasswordRecoveryView: View {
     let session: SessionController
+    let didReset: () -> Void
     @State private var email: String
     @State private var code = ""
     @State private var password = ""
-    @State private var codeRequested = false
+    @State private var codeRequested: Bool
+    @State private var resent = false
     @Environment(\.dismiss) private var dismiss
 
-    init(session: SessionController, email: String) {
+    init(session: SessionController, email: String, didReset: @escaping () -> Void) {
         self.session = session
-        _email = State(initialValue: email)
+        self.didReset = didReset
+        let address = email.isEmpty ? session.recoveryEmail ?? "" : SessionController.normalizedEmail(email)
+        _email = State(initialValue: address)
+        _codeRequested = State(initialValue: session.recoveryEmail == address)
     }
 
     var body: some View {
@@ -284,107 +405,119 @@ private struct PasswordRecoveryView: View {
                 VStack(spacing: FiveQSpacing.large) {
                     AuthPageIntro(
                         systemImage: "key.fill",
+                        title: codeRequested ? "Choose a New Password" : "Reset Your Password",
                         message: codeRequested
-                            ? "Enter the verification code from your email and choose a new password."
-                            : "We’ll send a verification code to your email address."
+                            ? "If there’s an account for \(email), enter the 6-digit code from your email."
+                            : "Enter the email address you use for 5Q. We’ll send you a recovery code."
                     )
 
                     VStack(spacing: FiveQSpacing.medium) {
-                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                            Text("Email")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(FiveQColor.secondary)
-                            TextField("Email", text: $email)
-                                .keyboardType(.emailAddress)
-                                .textInputAutocapitalization(.never)
-                                .fiveQInputField()
-                        }
-
                         if codeRequested {
-                            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                                Text("Verification Code")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(FiveQColor.secondary)
-                                TextField("Verification Code", text: $code)
-                                    .textContentType(.oneTimeCode)
-                                    .fiveQInputField()
-                            }
-
+                            VerificationCodeField(code: $code, identifier: "recovery.code")
                             VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                                 Text("New Password")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(FiveQColor.secondary)
                                 SecureField("12+ characters", text: $password)
-                                    .textContentType(.newPassword)
+                                    .textContentType(registrationContentType)
                                     .fiveQInputField()
-                                Text(RegistrationPasswordPolicy.guidance)
-                                    .font(.caption)
-                                    .foregroundStyle(
-                                        password.isEmpty || RegistrationPasswordPolicy.isValid(password)
-                                            ? FiveQColor.secondary
-                                            : Color.red
-                                    )
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("recovery.password")
+                                PasswordGuidance(password: password)
                             }
+                        } else {
+                            TextField("Email", text: $email, prompt: Text("name@example.com"))
+                                .textContentType(.emailAddress)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .fiveQInputField()
+                                .accessibilityIdentifier("recovery.email")
                         }
 
-                        if let error = session.errorMessage {
-                            FiveQInlineNotice(
-                                message: error,
-                                systemImage: "exclamationmark.triangle.fill",
-                                tint: .red
-                            )
-                        }
+                        CodeRequestNotice(error: session.errorMessage, resent: resent)
 
-                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                            let remaining = codeRequested ? 0 : session.recoveryAvailableAt.map {
-                                max(0, Int(ceil($0.timeIntervalSince(timeline.date))))
-                            } ?? 0
-                            Button(
-                                remaining > 0
-                                    ? "Send Again in \(remaining)s"
-                                    : (codeRequested ? "Set New Password" : "Send Recovery Code")
-                            ) {
-                                Task {
-                                    if codeRequested {
-                                        await session.confirmPasswordReset(
-                                            email: email,
-                                            code: code,
-                                            password: password
-                                        )
-                                        if session.errorMessage == nil { dismiss() }
-                                    } else {
-                                        await session.beginPasswordReset(email: email)
-                                        if session.errorMessage == nil { codeRequested = true }
-                                    }
-                                }
+                        if codeRequested {
+                            resetButton
+                            ResendCodeButton(availableAt: session.recoveryAvailableAt) {
+                                requestCode(resending: true)
                             }
-                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("recovery.resend")
+                        } else {
+                            Button {
+                                requestCode(resending: false)
+                            } label: {
+                                Text(session.recoveryEmail == SessionController.normalizedEmail(email)
+                                     ? "Enter Recovery Code" : "Send Recovery Code")
+                                    .frame(maxWidth: .infinity)
+                            }
                             .fiveQPrimaryAction()
-                            .disabled(
-                                session.isWorking
-                                    || remaining > 0
-                                    || !EmailAddressValidation.isValid(email)
-                                    || (codeRequested && (
-                                        code.isEmpty
-                                            || !RegistrationPasswordPolicy.isValid(password)
-                                    ))
-                            )
+                            .disabled(!EmailAddressValidation.isValid(email))
+                            .accessibilityIdentifier("recovery.send")
                         }
                     }
                     .fiveQCard()
+
+                    if codeRequested {
+                        Button("Use a Different Email") {
+                            session.clearError()
+                            code = ""
+                            password = ""
+                            codeRequested = false
+                            resent = false
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("recovery.changeEmail")
+                    }
                 }
+                .disabled(session.isWorking)
                 .frame(maxWidth: 460)
                 .padding(FiveQSpacing.large)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
             .fiveQScreenBackground()
             .navigationTitle("Password Recovery")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button("Close") { dismiss() }.disabled(session.isWorking)
                 }
+                if session.isWorking {
+                    ToolbarItem(placement: .topBarTrailing) { ProgressView() }
+                }
+            }
+        }
+        .interactiveDismissDisabled(session.isWorking)
+    }
+
+    private var resetButton: some View {
+        Button {
+            Task {
+                if await session.confirmPasswordReset(email: email, code: code, password: password) {
+                    didReset()
+                    dismiss()
+                }
+            }
+        } label: {
+            Text("Set New Password").frame(maxWidth: .infinity)
+        }
+        .fiveQPrimaryAction()
+        .disabled(!VerificationCodeField.isValid(code) || !RegistrationPasswordPolicy.isValid(password))
+        .accessibilityIdentifier("recovery.submit")
+    }
+
+    private func requestCode(resending: Bool) {
+        email = SessionController.normalizedEmail(email)
+        if !resending, email == session.recoveryEmail {
+            session.clearError()
+            codeRequested = true
+            return
+        }
+        Task {
+            if await session.beginPasswordReset(email: email) {
+                code = ""
+                codeRequested = true
+                resent = resending
             }
         }
     }
@@ -392,7 +525,7 @@ private struct PasswordRecoveryView: View {
 
 @MainActor
 struct OnboardingView: View {
-    private enum Step: Equatable {
+    private enum Step: Hashable {
         case profile
         case people
         case notifications
@@ -421,6 +554,7 @@ struct OnboardingView: View {
     @State private var displayName = ""
     @State private var bio = ""
     @State private var avatarJPEGData: Data?
+    @State private var isLoadingPhoto = false
     @State private var step: Step
 
     init(
@@ -446,6 +580,9 @@ struct OnboardingView: View {
         self.suggestions = suggestions
         self.push = push
         _step = State(initialValue: initialStep)
+        _handle = State(initialValue: session.onboardingProfile?.handle ?? "")
+        _displayName = State(initialValue: session.onboardingProfile?.displayName ?? "")
+        _bio = State(initialValue: session.onboardingProfile?.bio ?? "")
     }
 
     #if DEBUG
@@ -499,9 +636,10 @@ struct OnboardingView: View {
                 .padding(FiveQSpacing.large)
                 .frame(maxWidth: .infinity)
             }
+            .id(step)
             .scrollDismissesKeyboard(.interactively)
             .fiveQScreenBackground()
-            .navigationTitle("Onboarding")
+            .navigationTitle("Set Up 5Q")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if let previousStep = step.previous {
@@ -509,6 +647,17 @@ struct OnboardingView: View {
                         Button("Back") {
                             withAnimation(.snappy) { step = previousStep }
                         }
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Sign Out") {
+                            Task {
+                                suggestions.reset()
+                                await session.signOut()
+                            }
+                        }
+                        .disabled(session.isWorking)
+                        .accessibilityIdentifier("onboarding.signOut")
                     }
                 }
             }
@@ -541,7 +690,7 @@ struct OnboardingView: View {
             AuthPageIntro(
                 systemImage: "person.crop.circle.badge.plus",
                 title: "Create Your Profile",
-                message: "This will be public for all questions you ask and answer. You can change this later."
+                message: "People will see your profile when you ask or answer a question. You can edit it later."
             )
 
             ProfileEditorCard(
@@ -549,8 +698,10 @@ struct OnboardingView: View {
                 displayName: $displayName,
                 bio: $bio,
                 avatarJPEGData: $avatarJPEGData,
-                avatarURL: nil
+                isLoadingPhoto: $isLoadingPhoto,
+                avatarURL: session.onboardingProfile?.avatarURL
             )
+            .disabled(session.isWorking)
 
             if let error = session.errorMessage {
                 FiveQInlineNotice(
@@ -562,11 +713,11 @@ struct OnboardingView: View {
 
             Button {
                 Task {
-                    await session.saveOnboardingProfile(
+                    if await session.saveOnboardingProfile(
                         profileInput,
                         avatarJPEGData: avatarJPEGData
-                    )
-                    if session.onboardingProfile != nil {
+                    ) {
+                        avatarJPEGData = nil
                         withAnimation(.snappy) { step = .people }
                     }
                 }
@@ -575,13 +726,16 @@ struct OnboardingView: View {
                     if session.isWorking {
                         ProgressView()
                     } else {
-                        Label("Create Profile", systemImage: "arrow.right")
+                        Label(
+                            session.onboardingProfile == nil ? "Create Profile" : "Save and Continue",
+                            systemImage: "arrow.right"
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity)
             }
             .fiveQPrimaryAction()
-            .disabled(!isProfileValid || session.isWorking)
+            .disabled(!isProfileValid || session.isWorking || isLoadingPhoto)
             .accessibilityIdentifier("onboarding.createProfile")
         }
     }
@@ -591,7 +745,7 @@ struct OnboardingView: View {
             AuthPageIntro(
                 systemImage: "person.2.fill",
                 title: "Start With Friendly Faces",
-                message: "See which of your contacts are already on 5Q. We securely compare hashed contact names to find possible matches."
+                message: "Find people you know on 5Q!"
             )
 
             PeopleSuggestionsCard(model: suggestions, style: .onboarding)
@@ -606,6 +760,14 @@ struct OnboardingView: View {
                 .fiveQPrimaryAction()
                 .accessibilityIdentifier("onboarding.continue")
                 .transition(.scale(scale: 0.96).combined(with: .opacity))
+            } else if suggestions.authorizationStatus == .notDetermined {
+                Button("Not Now") {
+                    withAnimation(.snappy) { step = .notifications }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(FiveQColor.secondary)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("onboarding.skipContacts")
             }
         }
         .animation(.snappy, value: suggestions.canContinueOnboarding)
@@ -615,8 +777,8 @@ struct OnboardingView: View {
         VStack(spacing: FiveQSpacing.large) {
             AuthPageIntro(
                 systemImage: "bell.badge.fill",
-                title: "Never Miss a Moment",
-                message: "Get notified whenever someone asks you a question or answers yours!"
+                title: "Stay in the Loop",
+                message: "Get notified when someone asks you a question or answers yours."
             )
 
             if let message = push.message {
@@ -694,6 +856,7 @@ struct OnboardingView: View {
         return ProfileInput(
             handle: ProfileEditorValidation.normalized(handle),
             displayName: ProfileEditorValidation.normalized(displayName),
+            avatarURL: session.onboardingProfile?.avatarURL,
             bio: normalizedBio.isEmpty ? nil : normalizedBio
         )
     }
@@ -750,6 +913,7 @@ private struct AuthPageIntro: View {
                     Text(title)
                         .font(.title2.weight(.bold))
                         .foregroundStyle(FiveQColor.ink)
+                        .multilineTextAlignment(.center)
                 }
                 Text(message)
                     .font(.subheadline)

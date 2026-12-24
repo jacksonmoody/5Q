@@ -1,0 +1,313 @@
+import AVFoundation
+import Combine
+import FiveQDesign
+import FiveQDomain
+import FiveQMedia
+import Foundation
+import Observation
+import SwiftUI
+
+struct CreatorMusicSection: View {
+    @Binding var selection: MusicSelection?
+    let applyToAll: ((MusicSelection?) -> Void)?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var isChoosing = false
+    @State private var isConfirmingApply = false
+
+    private var selectedTrack: BundledMusicTrack? {
+        guard let selection, selection.source == .bundled else { return nil }
+        return BundledMusicLibrary.shared.track(id: selection.trackID)
+    }
+
+    var body: some View {
+        Section("Background Music") {
+            if BundledMusicLibrary.shared.tracks.isEmpty {
+                Text("Music is unavailable in this version of 5Q.")
+                    .foregroundStyle(FiveQColor.secondary)
+            } else {
+                Button {
+                    isChoosing = true
+                } label: {
+                    HStack {
+                        if let track = selectedTrack {
+                            TrackLabel(track: track)
+                            Spacer()
+                            if !dynamicTypeSize.isAccessibilitySize {
+                                Text("Change").font(.subheadline)
+                            }
+                        } else {
+                            Label(selection == nil ? "Choose Music" : "Replace Missing Track", systemImage: "music.note.list")
+                            Spacer()
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(FiveQColor.action)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the music library to preview or choose a track.")
+                .accessibilityIdentifier("creator.music.choose")
+                .sheet(isPresented: $isChoosing) {
+                    MusicLibraryView(selectedID: selectedTrack?.id) { track in
+                        guard selectedTrack?.id != track.id else { return }
+                        selection = track.selection(replacing: selection)
+                    }
+                }
+            }
+
+            if selectedTrack != nil {
+                level("Music", \.musicVolume, identifier: "creator.music.level")
+                level("Original Audio", \.originalAudioVolume, identifier: "creator.music.original")
+                if let applyToAll {
+                    Button {
+                        isConfirmingApply = true
+                    } label: {
+                        Label("Apply Mix to All Answers", systemImage: "square.stack")
+                    }
+                    .accessibilityIdentifier("creator.music.applyAll")
+                    .confirmationDialog(
+                        "Replace the music and volume settings for every answer?",
+                        isPresented: $isConfirmingApply,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Apply to All Answers") { applyToAll(selection) }
+                    }
+                }
+            }
+            if selection != nil {
+                Button("Remove Music", role: .destructive) { selection = nil }
+                    .accessibilityIdentifier("creator.music.remove")
+            }
+        }
+        .fiveQListRow()
+    }
+
+    private func level(
+        _ title: String, _ key: WritableKeyPath<MusicSelection, Double>, identifier: String
+    ) -> some View {
+        let volume = Binding<Double>(
+            get: { selection?[keyPath: key] ?? 0 },
+            set: { value in
+                guard var mix = selection else { return }
+                mix[keyPath: key] = value
+                selection = mix
+            }
+        )
+        let percentage = volume.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
+        return VStack(spacing: FiveQSpacing.small) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(percentage)
+                    .monospacedDigit()
+                    .foregroundStyle(FiveQColor.secondary)
+            }
+            .font(.subheadline)
+            .accessibilityHidden(true)
+            Slider(value: volume, in: 0 ... 1, step: 0.01)
+                .accessibilityLabel(title)
+                .accessibilityValue(percentage)
+                .accessibilityIdentifier(identifier)
+        }
+    }
+}
+
+private struct TrackLabel: View {
+    let track: BundledMusicTrack
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
+            Text(track.title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(FiveQColor.ink)
+            Text(track.genre)
+                .font(.subheadline)
+                .foregroundStyle(FiveQColor.secondary)
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct MusicLibraryView: View {
+    let selectedID: UUID?
+    let choose: (BundledMusicTrack) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var audition = MusicAudition()
+    @State private var genre: String?
+    private let tracks = BundledMusicLibrary.shared.tracks
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: FiveQSpacing.small) {
+                        genreButton(nil)
+                        ForEach(Set(tracks.map(\.genre)).sorted(), id: \.self) { genreButton($0) }
+                    }
+                    .padding(.horizontal, FiveQSpacing.medium)
+                }
+                .scrollIndicators(.hidden)
+                .padding(.top, FiveQSpacing.medium)
+                .padding(.bottom, FiveQSpacing.xSmall)
+                List(tracks.filter { genre == nil || $0.genre == genre }) { track in
+                    row(track)
+                        .fiveQListRow()
+                }
+                .id(genre)
+                .contentMargins(.top, FiveQSpacing.small, for: .scrollContent)
+            }
+            .fiveQScreenBackground()
+            .navigationTitle("Music Library")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        audition.stop()
+                        dismiss()
+                    }
+                }
+            }
+            .alert("Couldn’t Play Track", isPresented: $audition.failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Try again or choose another track.")
+            }
+        }
+        .presentationBackground(FiveQColor.canvas)
+        .onDisappear { audition.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { audition.stop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: RunLoop.main)) { _ in
+            audition.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: RunLoop.main)) { note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                audition.stop()
+            }
+        }
+    }
+
+    private func genreButton(_ name: String?) -> some View {
+        let selected = genre == name
+        return Button {
+            guard !selected else { return }
+            audition.stop()
+            genre = name
+        } label: {
+            Text(name ?? "All")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? FiveQColor.surface : FiveQColor.ink)
+                .padding(.horizontal, FiveQSpacing.medium)
+                .padding(.vertical, FiveQSpacing.small)
+                .background(selected ? FiveQColor.action : FiveQColor.surface, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("music.genre.\(name ?? "all")")
+    }
+
+    private func row(_ track: BundledMusicTrack) -> some View {
+        let playing = audition.playingID == track.id
+        let selected = selectedID == track.id
+        return HStack(spacing: FiveQSpacing.medium) {
+            Button {
+                audition.toggle(track)
+            } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .foregroundStyle(playing ? FiveQColor.surface : FiveQColor.action)
+                    .frame(width: 44, height: 44)
+                    .background(playing ? FiveQColor.action : FiveQColor.action.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "Pause \(track.title)" : "Preview \(track.title)")
+            .accessibilityIdentifier("music.play.\(track.id.uuidString.lowercased())")
+
+            Button {
+                audition.stop()
+                choose(track)
+                dismiss()
+            } label: {
+                HStack {
+                    TrackLabel(track: track)
+                    Spacer()
+                    Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.title2)
+                        .foregroundStyle(FiveQColor.action)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Choose \(track.title), \(track.genre)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("music.choose.\(track.id.uuidString.lowercased())")
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class MusicAudition: NSObject, AVAudioPlayerDelegate {
+    private var player: AVAudioPlayer?
+    private(set) var playingID: UUID?
+    var failed = false
+
+    func toggle(_ track: BundledMusicTrack) {
+        if playingID == track.id {
+            player?.pause()
+            playingID = nil
+            PlaybackAudioSession.end()
+            return
+        }
+        if player?.url != track.url { stop() }
+        do {
+            let next = try player ?? AVAudioPlayer(contentsOf: track.url)
+            next.delegate = self
+            player = next
+            try PlaybackAudioSession.prepare(muted: false)
+            playingID = track.id
+            guard next.play() else {
+                stop()
+                failed = true
+                return
+            }
+        } catch {
+            stop()
+            failed = true
+        }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        if playingID != nil { PlaybackAudioSession.end() }
+        playingID = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        finished(ObjectIdentifier(player), failed: !flag)
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        finished(ObjectIdentifier(player), failed: true)
+    }
+
+    private nonisolated func finished(_ id: ObjectIdentifier, failed: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, let current = self.player, ObjectIdentifier(current) == id else { return }
+            stop()
+            self.failed = failed
+        }
+    }
+}

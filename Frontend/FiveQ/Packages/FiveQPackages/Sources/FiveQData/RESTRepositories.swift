@@ -5,6 +5,12 @@ import Foundation
 import FoundationNetworking
 #endif
 
+// Match PostgreSQL UUID text and the case-sensitive published media paths,
+// including older servers that scope playback cookies to the request UUID.
+private extension UUID {
+    var apiString: String { uuidString.lowercased() }
+}
+
 public enum ProfileImageUploadError: Error, Equatable, Sendable {
     case emptyImage
     case imageTooLarge
@@ -62,7 +68,7 @@ public actor RESTRepository: FiveQRepository {
     }
 
     public func profile(id: UUID) async throws -> Profile {
-        try await api.send(APIRequest(method: .get, path: "/profiles/\(id.uuidString)"))
+        try await api.send(APIRequest(method: .get, path: "/profiles/\(id.apiString)"))
     }
 
     public func search(
@@ -99,7 +105,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> CursorPage<ProfileSummary> {
         try await api.send(APIRequest(
             method: .get,
-            path: "/profiles/\(profileID.uuidString)/followers",
+            path: "/profiles/\(profileID.apiString)/followers",
             queryItems: pageQuery(cursor: cursor, limit: limit)
         ))
     }
@@ -111,7 +117,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> CursorPage<ProfileSummary> {
         try await api.send(APIRequest(
             method: .get,
-            path: "/profiles/\(profileID.uuidString)/following",
+            path: "/profiles/\(profileID.apiString)/following",
             queryItems: pageQuery(cursor: cursor, limit: limit)
         ))
     }
@@ -119,7 +125,7 @@ public actor RESTRepository: FiveQRepository {
     public func setFollowing(profileID: UUID, following: Bool) async throws -> FollowResult {
         try await api.send(APIRequest(
             method: following ? .put : .delete,
-            path: "/profiles/\(profileID.uuidString)/follow",
+            path: "/profiles/\(profileID.apiString)/follow",
             headers: mutationHeaders()
         ))
     }
@@ -173,13 +179,13 @@ public actor RESTRepository: FiveQRepository {
     public func decline(id: UUID) async throws -> Question {
         try await api.send(APIRequest(
             method: .post,
-            path: "/questions/\(id.uuidString)/decline",
+            path: "/questions/\(id.apiString)/decline",
             headers: mutationHeaders()
         ))
     }
 
     public func reel(id: UUID) async throws -> Reel {
-        try await api.send(APIRequest(method: .get, path: "/reels/\(id.uuidString)"))
+        try await api.send(APIRequest(method: .get, path: "/reels/\(id.apiString)"))
     }
 
     public func feed(cursor: String?, limit: Int) async throws -> CursorPage<Reel> {
@@ -197,7 +203,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> CursorPage<Reel> {
         try await api.send(APIRequest(
             method: .get,
-            path: "/profiles/\(profileID.uuidString)/reels",
+            path: "/profiles/\(profileID.apiString)/reels",
             queryItems: pageQuery(cursor: cursor, limit: limit)
         ))
     }
@@ -207,7 +213,7 @@ public actor RESTRepository: FiveQRepository {
             method: .post,
             path: "/media/playback-session",
             headers: mutationHeaders(),
-            body: ReelIDInput(reelID: reelID)
+            body: ReelIDInput(reelID: reelID.apiString)
         ))
     }
 
@@ -218,7 +224,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> ReelLikeResult {
         try await api.send(APIRequest(
             method: liked ? .put : .delete,
-            path: "/reels/\(reelID.uuidString)/like",
+            path: "/reels/\(reelID.apiString)/like",
             headers: mutationHeaders(idempotencyKey)
         ))
     }
@@ -230,7 +236,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> CursorPage<ReelComment> {
         try await api.send(APIRequest(
             method: .get,
-            path: "/reels/\(reelID.uuidString)/comments",
+            path: "/reels/\(reelID.apiString)/comments",
             queryItems: pageQuery(cursor: cursor, limit: limit)
         ))
     }
@@ -242,7 +248,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> ReelComment {
         try await api.send(try APIRequest(
             method: .post,
-            path: "/reels/\(reelID.uuidString)/comments",
+            path: "/reels/\(reelID.apiString)/comments",
             headers: mutationHeaders(idempotencyKey),
             body: CommentInput(text: text)
         ))
@@ -251,7 +257,7 @@ public actor RESTRepository: FiveQRepository {
     public func recordView(reelID: UUID) async throws -> ReelViewResult {
         try await api.send(APIRequest(
             method: .post,
-            path: "/reels/\(reelID.uuidString)/views"
+            path: "/reels/\(reelID.apiString)/views"
         ))
     }
 
@@ -261,7 +267,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> ReelShareResult {
         try await api.send(APIRequest(
             method: .post,
-            path: "/reels/\(reelID.uuidString)/shares",
+            path: "/reels/\(reelID.apiString)/shares",
             headers: mutationHeaders(idempotencyKey)
         ))
     }
@@ -281,7 +287,7 @@ public actor RESTRepository: FiveQRepository {
     public func attempt(id: UUID) async throws -> PublishAttempt {
         try await api.send(APIRequest(
             method: .get,
-            path: "/reel-publish-attempts/\(id.uuidString)"
+            path: "/reel-publish-attempts/\(id.apiString)"
         ))
     }
 
@@ -304,7 +310,7 @@ public actor RESTRepository: FiveQRepository {
     ) async throws -> PublishUploadResponse {
         try await api.send(try APIRequest(
             method: .post,
-            path: "/reel-publish-attempts/\(attemptID.uuidString)/upload",
+            path: "/reel-publish-attempts/\(attemptID.apiString)/upload",
             headers: mutationHeaders(),
             body: UploadInput(
                 byteLength: byteLength,
@@ -316,7 +322,7 @@ public actor RESTRepository: FiveQRepository {
     private func mutateAttempt(id: UUID, action: String) async throws -> PublishAttempt {
         try await api.send(APIRequest(
             method: .post,
-            path: "/reel-publish-attempts/\(id.uuidString)/\(action)",
+            path: "/reel-publish-attempts/\(id.apiString)/\(action)",
             headers: mutationHeaders()
         ))
     }
@@ -371,7 +377,7 @@ public actor RESTRepository: FiveQRepository {
     }
 
     private func mutationHeaders(_ idempotencyKey: UUID = UUID()) -> [String: String] {
-        ["Idempotency-Key": idempotencyKey.uuidString.lowercased()]
+        ["Idempotency-Key": idempotencyKey.apiString]
     }
 
     private func pageQuery(cursor: String?, limit: Int) -> [URLQueryItem] {
@@ -396,7 +402,7 @@ private struct AvatarUploadInput: Encodable, Sendable {
 }
 
 private struct ReelIDInput: Encodable, Sendable {
-    let reelID: UUID
+    let reelID: String
     enum CodingKeys: String, CodingKey { case reelID = "reelId" }
 }
 

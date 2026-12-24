@@ -7,25 +7,44 @@ import Observation
 @Observable
 final class PublishCoordinator {
     private(set) var activeJobID: UUID?
-    private(set) var stage: PublishJobStage?
-    private(set) var progressFraction = 0.0
+    // The background uploader updates the same SwiftData record after export
+    // returns. Reading it here keeps the editor in sync with the final outcome.
+    private(set) var currentJob: PublishJobRecord?
+    private var exportProgress = 0.0
+    var stage: PublishJobStage? { currentJob?.stage }
+    var progressFraction: Double {
+        stage == .exporting ? exportProgress : currentJob?.progressFraction ?? 0
+    }
+    var isPreparing: Bool { activeTask != nil }
+    var isLocked: Bool { isPreparing || currentJob?.isInProgress == true || stage == .succeeded }
+    var canRetry: Bool {
+        guard !isLocked, let currentJob else { return false }
+        return (try? dependencies.persistence.canRetry(currentJob)) == true
+    }
     private(set) var message: String?
-    private(set) var recoveryJobs: [PublishJobRecord] = []
 
     private let dependencies: AppDependencies
     private var activeTask: Task<Void, Never>?
 
     init(dependencies: AppDependencies) { self.dependencies = dependencies }
 
-    func loadRecoveryJobs() async {
-        recoveryJobs = (try? dependencies.persistence.publishJobs(needingRecoveryOnly: true)) ?? []
+    func displayJob(for recipeID: UUID) {
+        guard activeTask == nil else { return }
+        let jobs = (try? dependencies.persistence.publishJobs().filter { $0.recipeID == recipeID }) ?? []
+        currentJob = jobs.first(where: \.isInProgress) ?? jobs.first
+        message = nil
     }
 
     func publish(recipe: EditRecipe) {
-        guard activeTask == nil else { return }
+        guard !isLocked else { return }
         activeTask = Task {
+            defer { activeTask = nil }
             do {
                 _ = try MediaTimelineBuilder.build(for: recipe)
+                if let prior = currentJob, prior.recipeID == recipe.id,
+                   let id = prior.attemptID, prior.stage != .canceled {
+                    guard try await releasePriorAttempt(id, job: prior) else { return }
+                }
                 try dependencies.persistence.save(recipe: recipe)
                 let job = try dependencies.persistence.createPublishJob(recipeID: recipe.id)
                 await performPublish(job: job, recipe: recipe, existingAttemptID: nil)
@@ -33,21 +52,44 @@ final class PublishCoordinator {
                 message = (error as? LocalizedError)?.errorDescription
                     ?? "The video could not be prepared."
             }
-            activeTask = nil
-            await loadRecoveryJobs()
         }
     }
 
+    // An interrupted upload may still reserve the questions on the server.
+    // A fresh publish must release that reservation, or resume displaying
+    // the existing publication if the upload already made it through.
+    private func releasePriorAttempt(_ id: UUID, job: PublishJobRecord) async throws -> Bool {
+        let prior = try await dependencies.repository.attempt(id: id)
+        switch prior.state {
+        case .succeeded:
+            update(job: job, stage: .succeeded, fraction: 1)
+            return false
+        case .validating:
+            update(job: job, stage: .validating, fraction: 1)
+            return false
+        case .waitingForUpload:
+            let result = try await dependencies.repository.cancelAttempt(id: id)
+            guard result.state == .canceled else {
+                message = "The previous upload is still finishing. Please try again."
+                return false
+            }
+        case .expired, .failed, .canceled:
+            break
+        }
+        update(job: job, stage: .canceled, fraction: job.progressFraction)
+        return true
+    }
+
     func retry(job: PublishJobRecord) {
-        guard activeTask == nil else { return }
+        guard currentJob === job, canRetry else { return }
         activeTask = Task {
             defer { activeTask = nil }
-            guard let recipe = try? dependencies.persistence.recipe(id: job.recipeID) else {
-                message = "The saved edit recipe is missing."
+            guard (try? dependencies.persistence.canRetry(job)) == true,
+                  let recipe = try? dependencies.persistence.recipe(id: job.recipeID) else {
+                message = "This draft changed. Publish it again to use the latest edit."
                 return
             }
             await performPublish(job: job, recipe: recipe, existingAttemptID: job.attemptID)
-            await loadRecoveryJobs()
         }
     }
 
@@ -56,13 +98,9 @@ final class PublishCoordinator {
         activeTask?.cancel()
         Task { await dependencies.mediaExporter.cancel() }
         Task { await dependencies.uploads.cancel(publishJobID: jobID) }
-        if let job = try? dependencies.persistence.publishJobs().first(where: { $0.id == jobID }),
-           let attemptID = job.attemptID
-        {
-            Task { _ = try? await dependencies.repository.cancelAttempt(id: attemptID) }
-        }
         ContinuedProcessingRegistry.shared.complete(jobID: jobID, success: false)
-        stage = .canceled
+        currentJob?.stage = .canceled
+        try? dependencies.persistence.saveChanges()
     }
 
     func cancel(job: PublishJobRecord) {
@@ -89,7 +127,6 @@ final class PublishCoordinator {
             } else {
                 update(job: job, stage: .canceled, fraction: job.progressFraction)
             }
-            await loadRecoveryJobs()
         }
     }
 
@@ -98,8 +135,13 @@ final class PublishCoordinator {
         recipe: EditRecipe,
         existingAttemptID: UUID?
     ) async {
+        currentJob = job
         activeJobID = job.id
-        defer { activeJobID = nil }
+        job.isPreparing = true
+        defer {
+            job.isPreparing = false
+            activeJobID = nil
+        }
         var exportLeaseRenewalTask: Task<Void, Never>?
         defer { exportLeaseRenewalTask?.cancel() }
         message = nil
@@ -155,6 +197,7 @@ final class PublishCoordinator {
                 try dependencies.persistence.saveChanges()
             }
 
+            try Task.checkCancellation()
             update(job: job, stage: .exporting, fraction: 0.1)
             progress.completedUnitCount = 10
             exportLeaseRenewalTask = Task { [publishing = dependencies.repository] in
@@ -189,19 +232,25 @@ final class PublishCoordinator {
             guard upload.upload.expiresAt > .now else {
                 throw PublishCoordinatorError.expiredUploadInstruction
             }
+            try Task.checkCancellation()
+            update(job: job, stage: .uploading, fraction: 0)
             _ = try await dependencies.uploads.enqueue(
                 fileURL: prepared.url,
                 instruction: upload.upload,
                 publishJobID: job.id
             )
+            try Task.checkCancellation()
             progress.completedUnitCount = 100
-            update(job: job, stage: .uploading, fraction: 1)
             ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: true)
-            message = "Export finished. Upload continues in the background."
-        } catch is CancellationError {
-            update(job: job, stage: .canceled, fraction: job.progressFraction)
-            ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: false)
         } catch {
+            if Task.isCancelled || error is CancellationError {
+                update(job: job, stage: .canceled, fraction: job.progressFraction)
+                if let attemptID = job.attemptID {
+                    Task { _ = try? await dependencies.repository.cancelAttempt(id: attemptID) }
+                }
+                ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: false)
+                return
+            }
             update(job: job, stage: .failed, fraction: job.progressFraction)
             job.lastErrorCode = String(describing: error)
             try? dependencies.persistence.saveChanges()
@@ -246,7 +295,7 @@ final class PublishCoordinator {
         }
         let built = try await dependencies.compositionBuilder.build(recipe: recipe)
         progress.completedUnitCount = 30
-        progressFraction = 0.3
+        exportProgress = 0.3
         let destination = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
         let export = try await dependencies.mediaExporter.export(
             built,
@@ -280,7 +329,9 @@ final class PublishCoordinator {
             update(job: job, stage: .failed, fraction: job.progressFraction)
             job.lastErrorCode = attempt.errorCode ?? attempt.state.rawValue
             try? dependencies.persistence.saveChanges()
-        case .waitingForUpload, .validating:
+        case .validating:
+            update(job: job, stage: .validating, fraction: 1)
+        case .waitingForUpload:
             break
         }
     }
@@ -290,16 +341,14 @@ final class PublishCoordinator {
         job.progressFraction = fraction
         job.updatedAt = .now
         try? dependencies.persistence.saveChanges()
-        self.stage = stage
-        progressFraction = fraction
+        if stage == .exporting { exportProgress = fraction }
     }
 
     private func recordExportProgress(_ exportFraction: Double, progress: Progress) {
         let clamped = min(max(exportFraction, 0), 1)
         let overallFraction = 0.3 + (clamped * 0.5)
         progress.completedUnitCount = Int64((overallFraction * 100).rounded(.down))
-        stage = .exporting
-        progressFraction = overallFraction
+        exportProgress = overallFraction
     }
 
 }

@@ -61,4 +61,11 @@ public struct QuestionInput: Codable, Equatable, Sendable {
         case text
         case sourceChapterID = "sourceChapterId"
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(recipientID.uuidString.lowercased(), forKey: .recipientID)
+        try fields.encode(text, forKey: .text)
+        try fields.encodeIfPresent(sourceChapterID?.uuidString.lowercased(), forKey: .sourceChapterID)
+    }
 }

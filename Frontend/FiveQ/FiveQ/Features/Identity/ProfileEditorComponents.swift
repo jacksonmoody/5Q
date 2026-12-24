@@ -11,18 +11,16 @@ enum ProfileEditorValidation {
     static func isHandleValid(_ value: String) -> Bool {
         let handle = normalized(value)
         guard (3 ... 30).contains(handle.count) else { return false }
-        return handle.unicodeScalars.allSatisfy {
-            CharacterSet.alphanumerics.contains($0) || $0 == "_"
-        }
+        return handle.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
     }
 
     static func isDisplayNameValid(_ value: String) -> Bool {
         let displayName = normalized(value)
-        return !displayName.isEmpty && displayName.count <= 80
+        return !displayName.isEmpty && displayName.unicodeScalars.count <= 80
     }
 
     static func isBioValid(_ value: String) -> Bool {
-        normalized(value).count <= 280
+        normalized(value).unicodeScalars.count <= 280
     }
 }
 
@@ -31,10 +29,11 @@ struct ProfileEditorCard: View {
     @Binding var displayName: String
     @Binding var bio: String
     @Binding var avatarJPEGData: Data?
+    @Binding var isLoadingPhoto: Bool
     let avatarURL: URL?
+    var onRemovePhoto: (() -> Void)? = nil
     var showsPreview = true
     @State private var selectedPhoto: PhotosPickerItem?
-    @State private var isLoadingPhoto = false
     @State private var photoMessage: String?
 
     var body: some View {
@@ -44,36 +43,46 @@ struct ProfileEditorCard: View {
                 Divider().overlay(FiveQColor.divider)
             }
 
-            fieldLabel("Handle", systemImage: "at")
-            TextField("your_handle", text: $handle)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textContentType(.username)
-                .fiveQInputField()
-                .accessibilityIdentifier("profile.handle")
-            Text("3–30 letters, numbers, or underscores")
-                .font(.caption)
-                .foregroundStyle(handleMessageColor)
-                .padding(.top, -FiveQSpacing.medium)
-
-            fieldLabel("Display Name", systemImage: "person.text.rectangle")
-            TextField("Your preferred name", text: $displayName)
-                .textContentType(.name)
-                .fiveQInputField()
-                .accessibilityIdentifier("profile.displayName")
-
-            HStack(alignment: .firstTextBaseline) {
-                fieldLabel("Bio", systemImage: "text.quote")
-                Spacer()
-                Text("\(ProfileEditorValidation.normalized(bio).count)/280")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(bioMessageColor)
+            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                fieldLabel("Handle", systemImage: "at")
+                TextField("your_handle", text: $handle)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.username)
+                    .fiveQInputField()
+                    .accessibilityIdentifier("profile.handle")
+                Text("3–30 characters using A–Z, a–z, 0–9 or _")
+                    .font(.caption)
+                    .foregroundStyle(handleMessageColor)
             }
-            TextField("A little about you (optional)", text: $bio, axis: .vertical)
-                .lineLimit(3 ... 6)
-                .padding(.vertical, 12)
-                .fiveQInputField()
-                .accessibilityIdentifier("profile.bio")
+
+            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                fieldLabel("Display Name", systemImage: "person.text.rectangle")
+                TextField("Your preferred name", text: $displayName)
+                    .textContentType(.name)
+                    .fiveQInputField()
+                    .accessibilityIdentifier("profile.displayName")
+                if !displayName.isEmpty && !ProfileEditorValidation.isDisplayNameValid(displayName) {
+                    Text("Enter a name of up to 80 characters.")
+                        .font(.caption)
+                        .foregroundStyle(FiveQColor.danger)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                HStack(alignment: .firstTextBaseline) {
+                    fieldLabel("Bio", systemImage: "text.quote")
+                    Spacer()
+                    Text("\(ProfileEditorValidation.normalized(bio).unicodeScalars.count)/280")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(bioMessageColor)
+                }
+                TextField("A little about you (optional)", text: $bio, axis: .vertical)
+                    .lineLimit(3 ... 6)
+                    .padding(.vertical, 12)
+                    .fiveQInputField()
+                    .accessibilityIdentifier("profile.bio")
+            }
         }
         .fiveQCard()
         .task(id: selectedPhoto) {
@@ -86,6 +95,16 @@ struct ProfileEditorCard: View {
             HStack(spacing: FiveQSpacing.medium) {
                 ZStack {
                     avatarPreview
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "camera.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(FiveQColor.action, in: Circle())
+                                .overlay(Circle().stroke(.background, lineWidth: 2))
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
 
                     if isLoadingPhoto {
                         Circle()
@@ -103,7 +122,6 @@ struct ProfileEditorCard: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isLoadingPhoto)
-                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(
                         avatarIsSet ? "Change profile picture" : "Add profile picture"
                     )
@@ -116,12 +134,25 @@ struct ProfileEditorCard: View {
                         ? "Your Name"
                         : ProfileEditorValidation.normalized(displayName))
                         .font(.headline)
+                        .lineLimit(2)
                         .foregroundStyle(FiveQColor.ink)
                     Text(previewHandle)
                         .font(.subheadline)
+                        .lineLimit(1)
                         .foregroundStyle(FiveQColor.secondary)
                 }
                 Spacer(minLength: 0)
+            }
+
+            if avatarIsSet, let onRemovePhoto {
+                Button("Remove Photo", role: .destructive) {
+                    avatarJPEGData = nil
+                    photoMessage = nil
+                    onRemovePhoto()
+                }
+                .font(.subheadline.weight(.medium))
+                .disabled(isLoadingPhoto)
+                .accessibilityIdentifier("profile.avatar.remove")
             }
 
             if let photoMessage {

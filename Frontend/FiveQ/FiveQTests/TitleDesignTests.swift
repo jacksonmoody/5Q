@@ -1,0 +1,174 @@
+@preconcurrency import AVFoundation
+import FiveQDomain
+@testable import FiveQMedia
+import Foundation
+import Testing
+
+private func designChapter(question: String = "Sunset?", handle: String = "alex") -> EditChapter {
+    EditChapter(
+        questionID: UUID(), questionText: question,
+        asker: ProfileSummary(id: UUID(), handle: handle, displayName: "Alex"),
+        titleCardDurationMilliseconds: 2_700, theme: .accent,
+        transition: .colorDip, transitionAccentColor: .init(red: 255, green: 225, blue: 210)
+    )
+}
+
+@Test("Drafts remember each card's design independently of transition color and publish timing")
+func titleDesignDraftRoundTrip() throws {
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    let legacy = try encoder.encode(designChapter())
+    let oldKeys = try #require(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+    let designKeys = ["titleColor", "titleFont", "titleAlignment", "titleEntrance"]
+    #expect(designKeys.allSatisfy { oldKeys[$0] == nil })
+    let original = try decoder.decode(EditChapter.self, from: legacy)
+    #expect(original.resolvedTitleColor == original.transitionAccentColor)
+
+    var custom = original
+    custom.titleColor = .black
+    custom.titleFont = .mono
+    custom.titleAlignment = .leading
+    custom.titleEntrance = .slide
+    let data = try encoder.encode(EditRecipe(chapters: [custom, designChapter()]))
+    let loaded = try decoder.decode(EditRecipe.self, from: data)
+    #expect(loaded.chapters[0] == custom)
+    #expect(loaded.chapters[1].titleColor == nil)
+    let manifest = PublishChapterManifest(position: 1, chapter: custom)
+    #expect(manifest == PublishChapterManifest(position: 1, chapter: original))
+    #expect(manifest.transitionDurationMilliseconds == 300)
+    let fields = try #require(JSONSerialization.jsonObject(with: encoder.encode(manifest)) as? [String: Any])
+    #expect(designKeys.allSatisfy { fields[$0] == nil })
+}
+
+// Sample at one fifth of the export resolution. Greyscale lets these checks
+// tolerate differences in display profiles and video encoders.
+private func luminance(_ image: CGImage) throws -> [UInt8] {
+    let context = try #require(CGContext(
+        data: nil, width: 216, height: 384, bitsPerComponent: 8, bytesPerRow: 216,
+        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+    ))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: 216, height: 384))
+    let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+    return Array(UnsafeBufferPointer(start: bytes, count: 216 * 384))
+}
+
+private func cardPixels(_ chapter: EditChapter) throws -> [UInt8] {
+    let image = try MediaCompositionBuilder.titleCardPreview(chapter: chapter, position: 1, count: 2)
+    #expect(image.width == 1_080 && image.height == 1_920)
+    return try luminance(image)
+}
+
+@Test("Title previews render each font, alignment and background inside both phone crops")
+func titleDesignPreview() throws {
+    var chapter = designChapter()
+    let legacy = try cardPixels(chapter)
+    #expect(legacy[0] > 190)
+    chapter.titleColor = .black
+    let centered = try cardPixels(chapter)
+    #expect(centered[0] < 10)
+    chapter.titleAlignment = .leading
+    let leading = try cardPixels(chapter)
+    let firstTextColumn = { (pixels: [UInt8]) in
+        (0 ..< 216).first { x in (170 ..< 214).contains { y in pixels[y * 216 + x] > 130 } }
+    }
+    let leftEdge = try #require(firstTextColumn(leading))
+    let middleEdge = try #require(firstTextColumn(centered))
+    #expect(leftEdge + 20 < middleEdge)
+
+    var longCard = designChapter(
+        question: String(repeating: "W", count: FiveQLimits.maximumQuestionLength),
+        handle: String(repeating: "W", count: 30)
+    )
+    longCard.titleColor = .black
+    var renderings = Set<[UInt8]>()
+    for font in TitleCardFont.allCases {
+        longCard.titleFont = font
+        let pixels = try cardPixels(longCard)
+        renderings.insert(pixels)
+        // Unfolded 706:1003 aspect fill keeps the central 152 rows. A tall
+        // phone instead loses some of the sides of the portrait canvas.
+        let text = pixels.indices.filter { pixels[$0] > 120 }
+        #expect(text.count > 100)
+        #expect(text.allSatisfy { (116 ..< 268).contains($0 / 216) && (24 ..< 192).contains($0 % 216) })
+        let handle = text.filter { (31 ... 43).contains(abs($0 / 216 - 192)) }
+        let occupiedRows = Set(handle.map { $0 / 216 })
+        #expect(!occupiedRows.isEmpty && occupiedRows.count <= 7)
+    }
+    #expect(renderings.count == TitleCardFont.allCases.count)
+}
+
+@Test("Questions and handles retain contrast on both themes and near the accent color threshold")
+func titleDesignContrast() throws {
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    func relativeLuminance(_ color: CGColor) throws -> Double {
+        let rgb = try #require(color.converted(to: space, intent: .defaultIntent, options: nil)?.components)
+        let linear = rgb.map { component in
+            let c = Double(component)
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    }
+    for theme in TitleCardTheme.allCases {
+        for gray: UInt8 in [117, 118] {
+            let palette = TitlePalette(theme: theme, accentColor: .init(red: gray, green: gray, blue: gray))
+            let background = try relativeLuminance(palette.background)
+            for color in [palette.primaryText, palette.secondaryText] {
+                let foreground = try relativeLuminance(color)
+                let ratio = (max(background, foreground) + 0.05) / (min(background, foreground) + 0.05)
+                #expect(ratio >= 4.5)
+            }
+        }
+    }
+}
+
+private final class TitleFixture {}
+
+@Test("Fade and slide reveal the title over a solid card in the exported video")
+func titleDesignExport() async throws {
+    let source = try #require(Bundle(for: TitleFixture.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let imported = try await LocalVideoImporter(mediaRoot: root).importVideo(from: source)
+    let chapters = [TitleCardEntrance.fade, .slide].map { entrance in
+        var chapter = designChapter()
+        chapter.clip = ClipEdit(source: imported.reference, trimEndMilliseconds: 1_000)
+        chapter.titleColor = .black
+        chapter.titleEntrance = entrance
+        if entrance == .slide { chapter.transition = .cut }
+        return chapter
+    }
+    let recipe = EditRecipe(chapters: chapters)
+    let builder = MediaCompositionBuilder(mediaResolver: RootedLocalMediaResolver(rootDirectory: root))
+    let built = try await builder.build(recipe: recipe)
+    let result = try await MediaExporter().export(built, to: root.appendingPathComponent("title.mp4"))
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: result.fileURL))
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    for (design, chapter) in zip(chapters, recipe.timeline()) {
+        let start = CMTime(value: Int64(chapter.titleRange.start), timescale: 1_000)
+        let (opening, _) = try await generator.image(at: start)
+        let (moving, _) = try await generator.image(at: start + CMTime(value: 2, timescale: 30))
+        let (settled, _) = try await generator.image(at: start + CMTime(value: 15, timescale: 30))
+        let first = try luminance(opening)
+        let middle = try luminance(moving)
+        let last = try luminance(settled)
+        let firstPeak = try #require(first.max())
+        let middlePeak = try #require(middle.max())
+        #expect(firstPeak < 50)
+        #expect(middlePeak > 30 && middlePeak < 210)
+        #expect(last[0] < 20)
+        #expect(last.filter { $0 > 190 }.count > 40)
+
+        // Both entrances fade. Only Slide should move the question vertically.
+        func questionCenter(_ pixels: [UInt8]) throws -> Double {
+            let rows = (174 ..< 211).filter { y in
+                (0 ..< 216).contains { x in pixels[y * 216 + x] > 30 }
+            }
+            let top = try #require(rows.first)
+            let bottom = try #require(rows.last)
+            return Double(top + bottom) / 2
+        }
+        let movement = try abs(questionCenter(middle) - questionCenter(last))
+        #expect(design.titleEntrance == .slide ? movement > 2 : movement < 2)
+    }
+}

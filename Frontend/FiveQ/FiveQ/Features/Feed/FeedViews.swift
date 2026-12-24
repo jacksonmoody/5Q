@@ -15,6 +15,7 @@ final class FeedModel {
     var isLoading = false
     var isLoadingMore = false
     private(set) var pendingLikeReelIDs: Set<UUID> = []
+    private(set) var playbackError: String?
     var isMuted: Bool { soundPreference.isMuted }
     var message: String?
 
@@ -31,7 +32,9 @@ final class FeedModel {
     private var isEngagementOverlayPresented = false
     private var isForeground = true
     private var presentationGeneration = 0
+    private var feedGeneration = 0
     private var nextCursor: String?
+    private(set) var pageFailed = false
 
     init(
         repository: any ReelRepository,
@@ -48,20 +51,31 @@ final class FeedModel {
 
     func load() async {
         guard !isLoading else { return }
+        feedGeneration += 1
+        let request = feedGeneration
+        isLoadingMore = false
+        pageFailed = false
         presentationGeneration += 1
         let generation = presentationGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer { if feedGeneration == request { isLoading = false } }
         do {
             let page = try await repository.feed(cursor: nil, limit: 20)
-            guard presentationGeneration == generation else { return }
+            guard !Task.isCancelled, presentationGeneration == generation else { return }
             reels = page.items
             nextCursor = page.nextCursor
-            activeReelID = reels.first?.id
-            if let first = reels.first { await present(first) }
             message = nil
+            if let first = reels.first {
+                await present(first)
+            } else {
+                stop()
+            }
         } catch {
-            guard presentationGeneration == generation else { return }
+            guard !Task.isCancelled, presentationGeneration == generation else { return }
+            if activeReelID == nil {
+                reels = []
+                nextCursor = nil
+            }
             message = "The feed could not be loaded. Please try again later."
         }
     }
@@ -69,20 +83,22 @@ final class FeedModel {
     func loadMoreIfNeeded(after reel: Reel) async {
         guard reel.id == reels.last?.id,
               let cursor = nextCursor,
-              !isLoadingMore
+              !isLoading, !isLoadingMore
         else { return }
-        let generation = presentationGeneration
+        // Scrolling changes the playback generation, but not the feed's cursor.
+        let generation = feedGeneration
+        pageFailed = false
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer { if generation == feedGeneration { isLoadingMore = false } }
         do {
             let page = try await repository.feed(cursor: cursor, limit: 20)
-            guard presentationGeneration == generation else { return }
+            guard !Task.isCancelled, feedGeneration == generation else { return }
             let knownIDs = Set(reels.map(\.id))
             reels.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
             nextCursor = page.nextCursor
         } catch {
-            guard presentationGeneration == generation else { return }
-            message = "More videos could not be loaded."
+            guard !Task.isCancelled, feedGeneration == generation else { return }
+            pageFailed = true
         }
     }
 
@@ -90,6 +106,13 @@ final class FeedModel {
         guard reel.id != activeReelID || player == nil else { return }
         presentationGeneration += 1
         let generation = presentationGeneration
+        // Never keep the previous answer audible under a different question
+        // while the next signed media URL is loading or if it fails.
+        refreshTask?.cancel()
+        playback.pause()
+        player = nil
+        playbackError = nil
+        message = nil
         activeReelID = reel.id
         failureRecoveryReelID = nil
         do {
@@ -102,7 +125,7 @@ final class FeedModel {
             }
             try await playback.present(
                 session: session,
-                autoplay: isForeground && !isEngagementOverlayPresented,
+                autoplay: true,
                 onViewThreshold: { [weak self] mediaURL in
                     await self?.recordView(
                         reelID: reel.id,
@@ -126,8 +149,8 @@ final class FeedModel {
             guard presentationGeneration == generation,
                   activeReelID == reel.id
             else { return }
-            player = nil
-            message = "This video could not start playing. Try again in a moment."
+            sessions[reel.id] = nil
+            playbackError = "This video couldn’t start playing."
             return
         }
 
@@ -149,16 +172,21 @@ final class FeedModel {
         }
     }
 
+    func retryPlayback() async {
+        guard playbackError != nil,
+              let reel = reels.first(where: { $0.id == activeReelID }) else { return }
+        // A failed player can still have an unexpired session and a current item.
+        sessions[reel.id] = nil
+        player = nil
+        await present(reel)
+    }
+
     func setForeground(_ foreground: Bool) {
         isForeground = foreground
         playback.setMuted(soundPreference.isMuted)
-        playback.setForegroundPlayback(foreground)
-        if foreground {
-            guard !isEngagementOverlayPresented else { return }
-            Task { await refreshAfterForegroundEntryIfNeeded() }
-        } else {
-            playback.pause()
-        }
+        playback.setForegroundPlayback(foreground && !isEngagementOverlayPresented)
+        guard foreground, !isEngagementOverlayPresented, player != nil else { return }
+        Task { await refreshAfterForegroundEntryIfNeeded() }
     }
 
     func toggleLike(reelID: UUID) async {
@@ -226,31 +254,37 @@ final class FeedModel {
     }
 
     func toggleSound() {
-        soundPreference.toggle()
-        playback.setMuted(soundPreference.isMuted)
+        setMuted(!isMuted)
+    }
+
+    func setMuted(_ muted: Bool) {
+        playback.setMuted(muted)
+        soundPreference.isMuted = playback.isMuted
+        if muted != playback.isMuted { message = "Audio is unavailable. Try unmuting again." }
     }
 
     func setEngagementOverlayPresented(_ isPresented: Bool) {
         isEngagementOverlayPresented = isPresented
-        if isPresented {
-            playback.pause()
-        } else if activeReelID != nil, isForeground {
-            playback.play()
-        }
+        setForeground(isForeground)
     }
 
     func stop() {
+        feedGeneration += 1
+        isLoading = false
+        isLoadingMore = false
         presentationGeneration += 1
         refreshTask?.cancel()
         playback.reset()
         player = nil
+        playbackError = nil
         activeReelID = nil
     }
 
     private func refreshAfterForegroundEntryIfNeeded() async {
-        guard let reelID = activeReelID else { return }
+        guard let reelID = activeReelID, player != nil, isForeground,
+              !isEngagementOverlayPresented else { return }
         if let session = sessions[reelID], session.expiresAt > .now.addingTimeInterval(60) {
-            playback.play()
+            playback.resumeIfNeeded()
             return
         }
         failureRecoveryReelID = nil
@@ -262,7 +296,7 @@ final class FeedModel {
               sessions[reelID]?.mediaURL == url
         else { return }
         guard failureRecoveryReelID != reelID else {
-            message = "This video stopped playing. Swipe away and back to try again."
+            playbackError = "This video stopped playing."
             return
         }
         failureRecoveryReelID = reelID
@@ -274,16 +308,17 @@ final class FeedModel {
         let generation = presentationGeneration
         isRecoveringPlayback = true
         defer { isRecoveringPlayback = false }
-        let currentTime = player?.currentTime()
         do {
             let refreshed = try await repository.playbackSession(reelID: reelID)
             guard presentationGeneration == generation,
                   activeReelID == reelID
             else { return }
             sessions[reelID] = refreshed
+            let currentTime = player?.currentTime()
+            let shouldPlay = playback.intendsToPlay || failureRecoveryReelID == reelID
             try await playback.present(
                 session: refreshed,
-                autoplay: isForeground && !isEngagementOverlayPresented,
+                autoplay: false,
                 onViewThreshold: { [weak self] mediaURL in
                     await self?.recordView(
                         reelID: reelID,
@@ -303,15 +338,17 @@ final class FeedModel {
             else { return }
             player = playback.player
             if let currentTime { await player?.seek(to: currentTime) }
+            guard presentationGeneration == generation, activeReelID == reelID else { return }
+            if shouldPlay { playback.play() }
             schedulePlaybackRefresh(reelID: reelID, expiresAt: refreshed.expiresAt)
-            message = nil
+            playbackError = nil
         } catch is CancellationError {
             return
         } catch {
             guard presentationGeneration == generation,
                   activeReelID == reelID
             else { return }
-            message = "This video could not resume. Try again in a moment."
+            playbackError = "This video couldn’t resume."
         }
     }
 
@@ -324,10 +361,8 @@ final class FeedModel {
                 guard let self, !Task.isCancelled, activeReelID == reelID else { return }
                 failureRecoveryReelID = nil
                 await refreshPlaybackSession(reelID: reelID)
-            } catch is CancellationError {
-                return
             } catch {
-                self?.message = "This video paused. Swipe away and back to resume it."
+                // Changing videos cancels the scheduled refresh.
             }
         }
     }
@@ -385,6 +420,7 @@ struct FeedView: View {
     @State private var visibleReelID: UUID?
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     init(dependencies: AppDependencies, openAsk: @escaping () -> Void) {
         self.dependencies = dependencies
@@ -399,15 +435,24 @@ struct FeedView: View {
 
     var body: some View {
         Group {
-            if model.isLoading && model.reels.isEmpty {
+            if model.isLoading && model.activeReelID == nil {
                 FiveQLoadingView(message: "Loading your feed…")
             } else if model.reels.isEmpty {
                 if let message = model.message {
-                    FiveQEmptyStateView(
-                        title: "Your Feed Is Quiet",
-                        message: message,
-                        systemImage: "play.rectangle"
-                    )
+                    VStack(spacing: FiveQSpacing.small) {
+                        FiveQEmptyStateView(
+                            title: "Feed Unavailable",
+                            message: message,
+                            systemImage: "wifi.exclamationmark"
+                        )
+                        Button("Try Again") {
+                            Task {
+                                await model.load()
+                                visibleReelID = model.activeReelID
+                            }
+                        }
+                        .fiveQSecondaryAction()
+                    }
                 } else {
                     FiveQEmptyStateView(
                         title: "Your Feed Is Quiet",
@@ -422,44 +467,60 @@ struct FeedView: View {
                 }
             } else {
                 ZStack(alignment: .top) {
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(model.reels) { reel in
-                                ReelPage(
-                                    reel: reel,
-                                    player: model.activeReelID == reel.id ? model.player : nil,
-                                    engagement: dependencies.repository,
-                                    isLikePending: model.pendingLikeReelIDs.contains(reel.id),
-                                    isMuted: model.isMuted,
-                                    toggleLike: {
-                                        Task { await model.toggleLike(reelID: reel.id) }
-                                    },
-                                    commentAdded: { model.commentAdded(reelID: reel.id) },
-                                    completedShare: { request in
-                                        Task {
-                                            await model.recordCompletedShare(
-                                                reelID: request.reelID,
-                                                idempotencyKey: request.idempotencyKey
-                                            )
-                                        }
-                                    },
-                                    toggleSound: { model.toggleSound() },
-                                    engagementPresentationChanged: {
-                                        model.setEngagementOverlayPresented($0)
-                                    },
-                                    openProfile: { router.navigate(to: .profile(reel.author.id)) },
-                                    openReel: { router.navigate(to: .reel(reel.id)) }
-                                )
-                                .id(reel.id)
-                                .containerRelativeFrame(.vertical)
-                                .task { await model.loadMoreIfNeeded(after: reel) }
+                    GeometryReader { viewport in
+                        let pageWidth = viewport.size.width
+                            + viewport.safeAreaInsets.leading + viewport.safeAreaInsets.trailing
+                        let pageHeight = viewport.size.height
+                            + viewport.safeAreaInsets.top + viewport.safeAreaInsets.bottom
+                        ScrollView(.vertical) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(model.reels) { reel in
+                                    ReelPage(
+                                        reel: reel,
+                                        player: model.activeReelID == reel.id ? model.player : nil,
+                                        playbackError: model.activeReelID == reel.id ? model.playbackError : nil,
+                                        retryPlayback: { Task { await model.retryPlayback() } },
+                                        engagement: dependencies.repository,
+                                        isLikePending: model.pendingLikeReelIDs.contains(reel.id),
+                                        isMuted: model.isMuted,
+                                        toggleLike: {
+                                            Task { await model.toggleLike(reelID: reel.id) }
+                                        },
+                                        commentAdded: { model.commentAdded(reelID: reel.id) },
+                                        completedShare: { request in
+                                            Task {
+                                                await model.recordCompletedShare(
+                                                    reelID: request.reelID,
+                                                    idempotencyKey: request.idempotencyKey
+                                                )
+                                            }
+                                        },
+                                        toggleSound: { model.toggleSound() },
+                                        engagementPresentationChanged: {
+                                            model.setEngagementOverlayPresented($0)
+                                        },
+                                        openProfile: { router.navigate(to: .profile(reel.author.id)) },
+                                        openReel: { router.navigate(to: .reel(reel.id)) },
+                                        controlsInsets: viewport.safeAreaInsets,
+                                        compactActions: pageHeight < 760 && pageWidth < pageHeight
+                                    )
+                                    .id(reel.id)
+                                    .frame(width: pageWidth, height: pageHeight)
+                                    .clipped()
+                                    .task(id: model.isLoading) { await model.loadMoreIfNeeded(after: reel) }
+                                }
                             }
+                            .scrollTargetLayout()
                         }
-                        .scrollTargetLayout()
+                        .scrollTargetBehavior(.paging)
+                        .scrollPosition(id: $visibleReelID)
+                        .scrollIndicators(.hidden)
+                        .contentMargins(.all, 0, for: .scrollContent)
+                        .ignoresSafeArea(.container)
                     }
-                    .scrollTargetBehavior(.paging)
-                    .scrollPosition(id: $visibleReelID)
-                    .scrollIndicators(.hidden)
+                    // The keyboard belongs to the presented composer. Keep
+                    // page height, scroll position and video framing stable.
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
 
                     if let message = model.message {
                         Label(message, systemImage: "exclamationmark.circle.fill")
@@ -470,6 +531,22 @@ struct FeedView: View {
                             .background(.black.opacity(0.72), in: .capsule)
                             .padding(.top, FiveQSpacing.small)
                             .padding(.horizontal, FiveQSpacing.medium)
+                    } else if model.pageFailed, let last = model.reels.last, last.id == visibleReelID {
+                        Button("Retry Loading More Videos", systemImage: "arrow.clockwise") {
+                            Task { await model.loadMoreIfNeeded(after: last) }
+                        }
+                        .buttonStyle(.glass)
+                        .foregroundStyle(.white)
+                        .padding(.top, FiveQSpacing.small)
+                    } else {
+                        // Overlay the mark without reserving a header or intercepting swipes.
+                        Text("5Q")
+                            .font(.headline.weight(.black))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                            .padding(.top, horizontalSizeClass == .regular ? 18 : 6)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -478,22 +555,22 @@ struct FeedView: View {
         .background(model.reels.isEmpty ? FiveQColor.canvas : .black)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: FiveQSpacing.small) {
-                    Text("5Q")
-                        .font(.headline.weight(.black))
-                        .foregroundStyle(FiveQColor.action)
-                }
-                .accessibilityElement(children: .combine)
+                Text("5Q")
+                    .font(.headline.weight(.black))
+                    .foregroundStyle(FiveQColor.action)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(model.reels.isEmpty ? .automatic : .hidden, for: .navigationBar)
+        .statusBarHidden(!model.reels.isEmpty)
         .task {
             model.setForeground(scenePhase == .active)
             await model.load()
             visibleReelID = model.activeReelID
         }
         .onChange(of: visibleReelID) { _, id in
-            guard let reel = model.reels.first(where: { $0.id == id }) else { return }
+            guard id != model.activeReelID,
+                  let reel = model.reels.first(where: { $0.id == id }) else { return }
             Task { await model.present(reel) }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -517,9 +594,52 @@ struct FeedView: View {
     }
 }
 
+private struct PlaybackRetryView: View {
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: FiveQSpacing.medium) {
+            Label(message, systemImage: "play.slash")
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.center)
+            Button("Try Again", systemImage: "arrow.clockwise", action: retry)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("video.retry")
+        }
+        .padding(FiveQSpacing.large)
+        .background(.regularMaterial, in: .rect(cornerRadius: FiveQRadius.medium))
+        .padding(.horizontal, FiveQSpacing.medium)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// AVKit provides the standard playback controls. Aspect fill keeps the
+/// footage proportional as the device rotates or the available space changes.
+struct FullScreenVideo: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.videoGravity = .resizeAspectFill
+        controller.player = player
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) {
+        controller.player = nil
+    }
+}
+
 private struct ReelPage: View {
     let reel: Reel
     let player: AVPlayer?
+    let playbackError: String?
+    let retryPlayback: () -> Void
     let engagement: any EngagementRepository
     let isLikePending: Bool
     let isMuted: Bool
@@ -530,6 +650,8 @@ private struct ReelPage: View {
     let engagementPresentationChanged: (Bool) -> Void
     let openProfile: () -> Void
     let openReel: (() -> Void)?
+    var controlsInsets = EdgeInsets()
+    var compactActions = false
 
     @State private var presentedSheet: EngagementSheetDestination?
 
@@ -537,9 +659,12 @@ private struct ReelPage: View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
             if let player {
-                VideoPlayer(player: player)
+                FullScreenVideo(player: player)
                     .ignoresSafeArea()
-            } else {
+                    .onChange(of: player.isMuted, initial: true) { _, muted in
+                        if muted != isMuted { toggleSound() }
+                    }
+            } else if playbackError == nil {
                 ProgressView().tint(.white)
             }
             LinearGradient(
@@ -607,9 +732,18 @@ private struct ReelPage: View {
                     share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
                     toggleSound: toggleSound
                 )
+                .controlSize(compactActions ? .small : .regular)
             }
             .foregroundStyle(.white)
             .padding(FiveQSpacing.large)
+            .padding(.bottom, controlsInsets.bottom)
+            .padding(.leading, controlsInsets.leading)
+            .padding(.trailing, controlsInsets.trailing)
+        }
+        .overlay {
+            if let playbackError {
+                PlaybackRetryView(message: playbackError, retry: retryPlayback)
+            }
         }
         .accessibilityIdentifier("feed.reel.\(reel.id.uuidString)")
         .sheet(item: $presentedSheet) { destination in
@@ -646,7 +780,7 @@ struct ProfileReelPlayerView: View {
         _model = State(initialValue: ReelDetailModel(
             repository: dependencies.repository,
             engagement: dependencies.repository,
-            playback: dependencies.playback,
+            playback: dependencies.playback.makeIndependentCoordinator(),
             soundPreference: dependencies.soundPreference
         ))
     }
@@ -659,6 +793,8 @@ struct ProfileReelPlayerView: View {
                 ReelPage(
                     reel: reel,
                     player: model.player,
+                    playbackError: model.playbackError,
+                    retryPlayback: { Task { await model.retryPlayback() } },
                     engagement: dependencies.repository,
                     isLikePending: model.isLikePending,
                     isMuted: model.isMuted,
@@ -674,13 +810,20 @@ struct ProfileReelPlayerView: View {
                     openProfile: { dismiss() },
                     openReel: nil
                 )
-            } else if let message = model.message {
-                ContentUnavailableView(
-                    "Video Unavailable",
-                    systemImage: "play.slash",
-                    description: Text(message)
-                )
-                .foregroundStyle(.white)
+                .overlay(alignment: .topLeading) {
+                    if let message = model.message {
+                        Text(message)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(FiveQSpacing.small)
+                            .background(.black.opacity(0.72), in: .rect(cornerRadius: FiveQRadius.medium))
+                            .padding(.trailing, 64)
+                            .padding(FiveQSpacing.medium)
+                    }
+                }
+            } else if let error = model.playbackError {
+                PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
+                    .frame(maxHeight: .infinity)
             } else {
                 ProgressView("Loading video…")
                     .tint(.white)
@@ -695,9 +838,12 @@ struct ProfileReelPlayerView: View {
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.glass)
+            .foregroundStyle(.white)
             .accessibilityLabel("Close video")
             .padding(FiveQSpacing.medium)
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .statusBarHidden()
         .task(id: reelID) {
             model.setForeground(scenePhase == .active)
             await model.load(id: reelID)
@@ -714,6 +860,7 @@ struct ProfileReelPlayerView: View {
 final class ReelDetailModel {
     var reel: Reel?
     var player: AVPlayer?
+    private(set) var playbackError: String?
     private(set) var isLikePending = false
     var isMuted: Bool { soundPreference.isMuted }
     var message: String?
@@ -748,6 +895,8 @@ final class ReelDetailModel {
     func load(id: UUID) async {
         presentationGeneration += 1
         let generation = presentationGeneration
+        playbackError = nil
+        if reel?.id != id { reel = nil }
         reelID = id
         didRecordView = false
         isRecordingView = false
@@ -765,25 +914,30 @@ final class ReelDetailModel {
             )
         } catch {
             guard presentationGeneration == generation, reelID == id else { return }
-            message = "This video could not be loaded."
+            playbackError = "This video couldn’t be loaded."
         }
+    }
+
+    func retryPlayback() async {
+        guard playbackError != nil, let reelID else { return }
+        refreshTask?.cancel()
+        playback.pause()
+        player = nil
+        session = nil
+        await load(id: reelID)
     }
 
     func setForeground(_ foreground: Bool) {
         isForeground = foreground
         playback.setMuted(soundPreference.isMuted)
-        playback.setForegroundPlayback(foreground)
-        guard foreground else {
-            playback.pause()
-            return
-        }
-        guard !isEngagementOverlayPresented else { return }
+        playback.setForegroundPlayback(foreground && !isEngagementOverlayPresented)
+        guard foreground, !isEngagementOverlayPresented else { return }
         guard let session else { return }
         if session.expiresAt <= .now.addingTimeInterval(60) {
             failureRecoveryAttempted = false
             Task { await refreshSession() }
         } else {
-            playback.play()
+            playback.resumeIfNeeded()
         }
     }
 
@@ -847,17 +1001,18 @@ final class ReelDetailModel {
     }
 
     func toggleSound() {
-        soundPreference.toggle()
-        playback.setMuted(soundPreference.isMuted)
+        setMuted(!isMuted)
+    }
+
+    func setMuted(_ muted: Bool) {
+        playback.setMuted(muted)
+        soundPreference.isMuted = playback.isMuted
+        if muted != playback.isMuted { message = "Audio is unavailable. Try unmuting again." }
     }
 
     func setEngagementOverlayPresented(_ isPresented: Bool) {
         isEngagementOverlayPresented = isPresented
-        if isPresented {
-            playback.pause()
-        } else if reelID != nil, isForeground {
-            playback.play()
-        }
+        setForeground(isForeground)
     }
 
     func stop() {
@@ -875,9 +1030,10 @@ final class ReelDetailModel {
         generation: Int
     ) async throws {
         let priorTime = preservingPosition ? player?.currentTime() : nil
+        let shouldPlay = !preservingPosition || playback.intendsToPlay || failureRecoveryAttempted
         try await playback.present(
             session: session,
-            autoplay: isForeground && !isEngagementOverlayPresented,
+            autoplay: false,
             onViewThreshold: { [weak self] mediaURL in
                 await self?.recordView(
                     expectedMediaURL: session.mediaURL,
@@ -895,8 +1051,10 @@ final class ReelDetailModel {
         self.session = session
         player = playback.player
         if let priorTime { await player?.seek(to: priorTime) }
+        guard presentationGeneration == generation else { throw CancellationError() }
+        if shouldPlay { playback.play() }
         scheduleRefresh(expiresAt: session.expiresAt)
-        message = nil
+        playbackError = nil
     }
 
     private func recordView(
@@ -934,7 +1092,7 @@ final class ReelDetailModel {
     private func recoverPlaybackFailure() async {
         guard reelID != nil else { return }
         guard !failureRecoveryAttempted else {
-            message = "This video stopped playing. Please try again."
+            playbackError = "This video stopped playing."
             return
         }
         failureRecoveryAttempted = true
@@ -956,7 +1114,7 @@ final class ReelDetailModel {
             )
         } catch {
             guard presentationGeneration == generation, self.reelID == reelID else { return }
-            message = "This video could not resume. Please try again."
+            playbackError = "This video couldn’t resume."
         }
     }
 
@@ -981,35 +1139,111 @@ final class ReelDetailModel {
 @MainActor
 struct ReelDetailView: View {
     let reelID: UUID
+    let viewerProfileID: UUID?
     let dependencies: AppDependencies
     @State private var model: ReelDetailModel
     @State private var presentedSheet: EngagementSheetDestination?
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    init(reelID: UUID, dependencies: AppDependencies) {
+    init(reelID: UUID, viewerProfileID: UUID?, dependencies: AppDependencies) {
         self.reelID = reelID
+        self.viewerProfileID = viewerProfileID
         self.dependencies = dependencies
         _model = State(initialValue: ReelDetailModel(
             repository: dependencies.repository,
             engagement: dependencies.repository,
-            playback: dependencies.playback,
+            playback: dependencies.playback.makeIndependentCoordinator(),
             soundPreference: dependencies.soundPreference
         ))
     }
 
     var body: some View {
+        GeometryReader { space in
+            let wide = horizontalSizeClass == .regular && space.size.width >= 740 && model.reel != nil
+            HStack(spacing: 0) {
+                if wide {
+                    playerView
+                        .frame(width: min(space.size.width * 0.40, space.size.height * 9 / 16))
+                        .padding(.leading, FiveQSpacing.large)
+                        .padding(.vertical, FiveQSpacing.medium)
+                }
+                details(showVideoBesideList: wide)
+            }
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .fiveQScreenBackground()
+        .navigationTitle("Video")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: reelID) {
+            model.setForeground(scenePhase == .active)
+            await model.load(id: reelID)
+        }
+        .sheet(item: $presentedSheet) { destination in
+            switch destination {
+            case let .comments(reelID):
+                CommentsSheet(
+                    reelID: reelID,
+                    repository: dependencies.repository,
+                    onCommentAdded: { model.commentAdded() }
+                )
+            case let .share(request):
+                ReelShareSheet(request: request) { request in
+                    Task { await model.recordCompletedShare(request) }
+                }
+            }
+        }
+        .onChange(of: presentedSheet != nil || router.sheet != nil) { _, presented in
+            model.setEngagementOverlayPresented(presented)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            model.setForeground(phase == .active)
+        }
+        .onDisappear { model.stop() }
+    }
+
+    @ViewBuilder
+    private var playerView: some View {
+        if let player = model.player {
+            VideoPlayer(player: player)
+                .onChange(of: player.isMuted, initial: true) { _, muted in
+                    if muted != model.isMuted { model.setMuted(muted) }
+                }
+                .aspectRatio(9 / 16, contentMode: .fit)
+                .clipShape(.rect(cornerRadius: FiveQRadius.large))
+        } else if model.playbackError == nil {
+            ProgressView("Loading video…")
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func details(showVideoBesideList: Bool) -> some View {
         List {
             if let reel = model.reel {
                 Section {
-                    ProfileSummaryRow(profile: reel.author)
+                    NavigationLink(value: FiveQRoute.profile(reel.author.id)) {
+                        ProfileSummaryRow(profile: reel.author)
+                    }
                 }
-                if let player = model.player {
-                    VideoPlayer(player: player)
-                        .aspectRatio(9 / 16, contentMode: .fit)
+                if !showVideoBesideList {
+                    playerView
+                        .frame(maxHeight: 600)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
                         .listRowInsets(.init())
                 }
-                Section("Engagement") {
+                if let error = model.playbackError {
+                    PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
+                }
+                Section {
+                    if let message = model.message {
+                        FiveQInlineNotice(
+                            message: message,
+                            systemImage: "exclamationmark.circle",
+                            tint: FiveQColor.danger
+                        )
+                    }
                     DetailEngagementBar(
                         reel: reel,
                         isLikePending: model.isLikePending,
@@ -1040,55 +1274,27 @@ struct ReelDetailView: View {
                                 Text("Asked by @\(chapter.asker.handle) · \(Double(chapter.timelineStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
                                     .font(.caption)
                                     .foregroundStyle(FiveQColor.secondary)
-                                Button("Ask a Follow-Up") {
-                                    router.sheet = .ask(
-                                        recipientID: reel.author.id,
-                                        sourceChapterID: chapter.id
-                                    )
+                                if let viewerProfileID, viewerProfileID != reel.author.id {
+                                    Button("Ask a Follow-Up") {
+                                        router.sheet = .ask(
+                                            recipientID: reel.author.id,
+                                            sourceChapterID: chapter.id
+                                        )
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(FiveQColor.action)
                                 }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(FiveQColor.action)
                             }
                         }
                         .padding(.vertical, FiveQSpacing.xSmall)
                     }
                 }
-            } else if let message = model.message {
-                FiveQEmptyStateView(
-                    title: "Video Unavailable",
-                    message: message,
-                    systemImage: "play.slash"
-                )
+            } else if let error = model.playbackError {
+                PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
             } else {
                 FiveQLoadingView(message: "Loading video…")
             }
         }
-        .fiveQScreenBackground()
-        .navigationTitle("Video")
-        .task(id: reelID) {
-            model.setForeground(scenePhase == .active)
-            await model.load(id: reelID)
-        }
-        .sheet(item: $presentedSheet) { destination in
-            switch destination {
-            case let .comments(reelID):
-                CommentsSheet(
-                    reelID: reelID,
-                    repository: dependencies.repository,
-                    onCommentAdded: { model.commentAdded() }
-                )
-            case let .share(request):
-                ReelShareSheet(request: request) { request in
-                    Task { await model.recordCompletedShare(request) }
-                }
-            }
-        }
-        .onChange(of: presentedSheet?.id) { _, id in
-            model.setEngagementOverlayPresented(id != nil)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            model.setForeground(phase == .active)
-        }
-        .onDisappear { model.stop() }
     }
 }

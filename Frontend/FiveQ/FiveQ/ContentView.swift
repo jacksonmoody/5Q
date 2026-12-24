@@ -9,7 +9,7 @@ struct ContentView: View {
     let dependencies: AppDependencies
     let configurationError: String?
     @State private var session: SessionController
-    @State private var publishLifecycle: PublishLifecycleController
+    @State private var signedInDependencies: AppDependencies?
     @State private var peopleSuggestions: PeopleSuggestionsModel
     @State private var pendingDeepLink: URL?
     @Environment(\.scenePhase) private var scenePhase
@@ -18,9 +18,6 @@ struct ContentView: View {
         self.dependencies = dependencies
         self.configurationError = configurationError
         _session = State(initialValue: SessionController(dependencies: dependencies))
-        _publishLifecycle = State(
-            initialValue: PublishLifecycleController(dependencies: dependencies)
-        )
         _peopleSuggestions = State(
             initialValue: PeopleSuggestionsModel(repository: dependencies.repository)
         )
@@ -38,7 +35,26 @@ struct ContentView: View {
             } else {
                 switch session.phase {
                 case .restoring:
-                    FiveQLoadingView(message: "")
+                    if let message = session.errorMessage {
+                        VStack(spacing: FiveQSpacing.medium) {
+                            FiveQEmptyStateView(
+                                title: "Reconnecting to 5Q",
+                                message: message,
+                                systemImage: "wifi.exclamationmark"
+                            )
+                            Button("Try Again") { Task { await session.restore() } }
+                                .fiveQPrimaryAction()
+                                .accessibilityIdentifier("restore.retry")
+                            Button("Sign Out", role: .destructive) {
+                                Task { await session.signOut() }
+                            }
+                            .accessibilityIdentifier("restore.signOut")
+                        }
+                        .padding()
+                        .disabled(session.isWorking)
+                    } else {
+                        FiveQLoadingView(message: "")
+                    }
                 case .signedOut(let context):
                     SignedOutFlowView(session: session, context: context)
                 case .awaitingConfirmation(let email):
@@ -49,13 +65,21 @@ struct ContentView: View {
                         suggestions: peopleSuggestions,
                         push: dependencies.push
                     )
-                case .authenticated:
-                    MainTabView(
-                        dependencies: dependencies,
-                        session: session,
-                        peopleSuggestions: peopleSuggestions,
-                        pendingDeepLink: $pendingDeepLink
-                    )
+                case .authenticated(let profile):
+                    // Never construct a creator or recover uploads with an
+                    // unscoped store, even for the first frame after sign-in.
+                    if let signedInDependencies,
+                       signedInDependencies.persistence.ownerProfileID == profile.id {
+                        MainTabView(
+                            dependencies: signedInDependencies,
+                            session: session,
+                            peopleSuggestions: peopleSuggestions,
+                            pendingDeepLink: $pendingDeepLink
+                        )
+                        .id(profile.id)
+                    } else {
+                        FiveQLoadingView(message: "")
+                    }
                 case .failedConfiguration(let message):
                     FiveQEmptyStateView(
                         title: "Error",
@@ -70,16 +94,25 @@ struct ContentView: View {
         .tint(FiveQColor.action)
         .task {
             guard configurationError == nil else { return }
+            #if DEBUG && targetEnvironment(simulator)
+            if dependencies.isMock && ProcessInfo.processInfo.arguments.contains("-fiveq-social-tests") {
+                await session.signIn(email: "review@example.com", password: UUID().uuidString)
+                if ProcessInfo.processInfo.arguments.contains("-fiveq-creator-draft"),
+                   let profileID = session.authenticatedProfile?.id {
+                    try? await dependencies.installCreatorDraft(for: profileID)
+                }
+                return
+            }
+            #endif
             await session.restore()
             await session.ensureFreshSession()
         }
-        .task {
-            guard configurationError == nil else { return }
-            await publishLifecycle.monitorUploadEvents()
-        }
-        .task {
-            guard configurationError == nil else { return }
-            await publishLifecycle.monitorRecovery()
+        .task(id: signedInDependencies?.persistence.ownerProfileID) {
+            guard let signedInDependencies else { return }
+            let lifecycle = PublishLifecycleController(dependencies: signedInDependencies)
+            async let uploads: Void = lifecycle.monitorUploadEvents()
+            await lifecycle.monitorRecovery()
+            await uploads
         }
         .task {
             if pendingDeepLink == nil {
@@ -94,8 +127,15 @@ struct ContentView: View {
             guard phase == .active, configurationError == nil else { return }
             Task { await session.ensureFreshSession() }
         }
-        .onChange(of: session.authenticatedProfile?.id) { oldID, newID in
-            if oldID != nil, newID == nil { peopleSuggestions.reset() }
+        .onChange(of: session.authenticatedProfile?.id, initial: true) { oldID, newID in
+            guard signedInDependencies?.persistence.ownerProfileID != newID else { return }
+            if oldID != nil { peopleSuggestions.reset() }
+            signedInDependencies?.persistence.endSession()
+            signedInDependencies = newID.map { profileID in
+                var scoped = dependencies
+                scoped.persistence = dependencies.persistence.scoped(to: profileID)
+                return scoped
+            }
         }
     }
 }
@@ -201,7 +241,11 @@ private struct MainTabView: View {
                 dependencies: dependencies
             )
         case .reel(let id):
-            ReelDetailView(reelID: id, dependencies: dependencies)
+            ReelDetailView(
+                reelID: id,
+                viewerProfileID: session.authenticatedProfile?.id,
+                dependencies: dependencies
+            )
         case .question(let id):
             CreatorView(
                 draftID: nil,
@@ -224,7 +268,7 @@ private struct MainTabView: View {
                 sourceChapterID: sourceChapterID,
                 repository: dependencies.repository
             )
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
         case .editProfile:
             EditProfileView(session: session)
         }

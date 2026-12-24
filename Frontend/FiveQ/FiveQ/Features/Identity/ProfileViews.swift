@@ -16,33 +16,39 @@ final class ProfileSearchModel {
     private let repository: any ProfileRepository
     private var nextCursor: String?
     private var currentQuery = ""
+    private var generation = 0
 
     init(repository: any ProfileRepository) { self.repository = repository }
 
+    static func handle(in query: String) -> String {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+    }
+
     func search(_ query: String) async {
-        let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedQuery = Self.handle(in: query)
+        generation += 1
+        let request = generation
         currentQuery = normalizedQuery
-        guard !normalizedQuery.isEmpty else {
-            results = []
-            nextCursor = nil
-            errorMessage = nil
-            isLoading = false
-            return
-        }
-        isLoading = true
+        results = []
+        nextCursor = nil
         errorMessage = nil
-        defer { isLoading = false }
+        isLoadingMore = false
+        isLoading = !normalizedQuery.isEmpty && normalizedQuery.utf16.count <= 30
+        guard isLoading else { return }
+        defer { if generation == request { isLoading = false } }
         do {
             try await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == request else { return }
             let page = try await repository.search(query: normalizedQuery, cursor: nil, limit: 25)
-            guard currentQuery == normalizedQuery else { return }
+            guard !Task.isCancelled, generation == request else { return }
             results = page.items
             nextCursor = page.nextCursor
             errorMessage = nil
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled, generation == request else { return }
             errorMessage = "Search is unavailable right now."
         }
     }
@@ -50,20 +56,24 @@ final class ProfileSearchModel {
     func loadMoreIfNeeded(after profile: ProfileSummary) async {
         guard profile.id == results.last?.id,
               let cursor = nextCursor,
-              !isLoadingMore,
+              !isLoading, !isLoadingMore,
               !currentQuery.isEmpty
         else { return }
         let query = currentQuery
+        let request = generation
+        errorMessage = nil
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer { if generation == request { isLoadingMore = false } }
         do {
             let page = try await repository.search(query: query, cursor: cursor, limit: 25)
-            guard currentQuery == query else { return }
+            guard !Task.isCancelled, generation == request else { return }
             let knownIDs = Set(results.map(\.id))
             results.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
             nextCursor = page.nextCursor
+        } catch is CancellationError {
+            return
         } catch {
-            guard currentQuery == query else { return }
+            guard !Task.isCancelled, generation == request else { return }
             errorMessage = "More search results could not be loaded."
         }
     }
@@ -180,6 +190,7 @@ private final class ProfileDetailModel {
     var reels: [Reel] = []
     var isLoading = false
     var isLoadingMore = false
+    var isUpdatingFollow = false
     var message: String?
     private let profiles: any ProfileRepository
     private let reelRepository: any ReelRepository
@@ -251,12 +262,16 @@ private final class ProfileDetailModel {
     }
 
     func toggleFollow() async {
-        guard let profile else { return }
+        guard let profile, !isUpdatingFollow else { return }
+        isUpdatingFollow = true
+        defer { isUpdatingFollow = false }
         do {
             let result = try await profiles.setFollowing(
                 profileID: profile.id,
                 following: !profile.isFollowedByViewer
             )
+            guard result.profileID == profile.id, self.profile?.id == profile.id else { return }
+            let change = result.following == profile.isFollowedByViewer ? 0 : (result.following ? 1 : -1)
             self.profile = Profile(
                 id: profile.id,
                 handle: profile.handle,
@@ -265,7 +280,7 @@ private final class ProfileDetailModel {
                 bio: profile.bio,
                 contactNameDiscoverable: profile.contactNameDiscoverable,
                 isFollowedByViewer: result.following,
-                followerCount: max(0, profile.followerCount + (result.following ? 1 : -1)),
+                followerCount: max(0, profile.followerCount + change),
                 followingCount: profile.followingCount,
                 createdAt: profile.createdAt
             )
@@ -309,7 +324,7 @@ struct ProfileDetailView: View {
                         showFollowing: { router.navigate(to: .following(profile.id)) }
                     )
 
-                    if profile.isFollowedByViewer {
+                    if profile.id != viewerProfileID && profile.isFollowedByViewer {
                         HStack(spacing: FiveQSpacing.small) {
                             Button {
                                 router.sheet = .ask(recipientID: profile.id, sourceChapterID: nil)
@@ -318,6 +333,7 @@ struct ProfileDetailView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .fiveQPrimaryAction()
+                            .accessibilityIdentifier("profile.ask")
 
                             Button {
                                 Task { await model.toggleFollow() }
@@ -326,9 +342,10 @@ struct ProfileDetailView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .fiveQSecondaryAction()
-                            .disabled(profile.id == viewerProfileID)
+                            .disabled(model.isUpdatingFollow)
+                            .accessibilityIdentifier("profile.unfollow")
                         }
-                    } else {
+                    } else if profile.id != viewerProfileID {
                         Button {
                             Task { await model.toggleFollow() }
                         } label: {
@@ -336,7 +353,8 @@ struct ProfileDetailView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .fiveQPrimaryAction()
-                        .disabled(profile.id == viewerProfileID)
+                        .disabled(model.isUpdatingFollow)
+                        .accessibilityIdentifier("profile.follow")
                     }
                 }
                 .fiveQCard()
@@ -369,6 +387,7 @@ struct ProfileDetailView: View {
                     ProfileVideoGrid(
                         reels: model.reels,
                         repository: dependencies.repository,
+                        playback: dependencies.playback,
                         select: { selectedReel = $0 },
                         loadMore: { await model.loadMoreIfNeeded(after: $0) }
                     )
@@ -412,6 +431,7 @@ struct ProfileDetailView: View {
         .fiveQScreenBackground()
         .navigationTitle(model.profile.map { "@\($0.handle)" } ?? "Profile")
         .task(id: profileID) { await model.load(id: profileID) }
+        .refreshable { await model.load(id: profileID) }
         .fullScreenCover(item: $selectedReel) { reel in
             ProfileReelPlayerView(reelID: reel.id, dependencies: dependencies)
         }
@@ -425,6 +445,7 @@ struct MeView: View {
     @Environment(TabRouter.self) private var router
     @State private var model: ProfileDetailModel
     @State private var selectedReel: Reel?
+    @State private var isSigningOut = false
 
     init(session: SessionController, dependencies: AppDependencies) {
         self.session = session
@@ -447,6 +468,7 @@ struct MeView: View {
 
                     HStack(spacing: FiveQSpacing.small) {
                         Button {
+                            session.clearError()
                             router.sheet = .editProfile
                         } label: {
                             Text("Edit Profile")
@@ -456,13 +478,20 @@ struct MeView: View {
                         .accessibilityIdentifier("me.editProfile")
 
                         Button(role: .destructive) {
+                            isSigningOut = true
                             Task {
                                 await dependencies.push.setAuthenticated(false)
                                 await session.signOut()
                             }
                         } label: {
-                            Text("Sign Out")
-                                .frame(maxWidth: .infinity)
+                            Group {
+                                if isSigningOut {
+                                    ProgressView().accessibilityLabel("Signing out")
+                                } else {
+                                    Text("Sign Out")
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                         .fiveQDestructiveAction()
                         .accessibilityIdentifier("me.signOut")
@@ -498,6 +527,7 @@ struct MeView: View {
                     ProfileVideoGrid(
                         reels: model.reels,
                         repository: dependencies.repository,
+                        playback: dependencies.playback,
                         select: { selectedReel = $0 },
                         loadMore: { await model.loadMoreIfNeeded(after: $0) }
                     )
@@ -526,13 +556,19 @@ struct MeView: View {
         .scrollContentBackground(.hidden)
         .fiveQScreenBackground()
         .navigationTitle("My Profile")
-        .task(id: session.authenticatedProfile?.id) {
-            guard let profileID = session.authenticatedProfile?.id else { return }
-            await model.loadReels(id: profileID)
-        }
+        .disabled(isSigningOut)
+        .task(id: session.authenticatedProfile?.id) { await refresh() }
+        .refreshable { await refresh() }
         .fullScreenCover(item: $selectedReel) { reel in
             ProfileReelPlayerView(reelID: reel.id, dependencies: dependencies)
         }
+    }
+
+    private func refresh() async {
+        guard let profileID = session.authenticatedProfile?.id else { return }
+        async let counts: Void = session.refreshCurrentProfile()
+        await model.loadReels(id: profileID)
+        await counts
     }
 }
 
@@ -577,6 +613,7 @@ struct ProfileConnectionsView: View {
                 }
                 .buttonStyle(.plain)
                 .contentShape(.rect)
+                .accessibilityIdentifier("connections.\(profile.handle)")
                 .listRowBackground(FiveQColor.surface)
                 .task {
                     await model.loadMoreIfNeeded(
@@ -625,6 +662,8 @@ struct EditProfileView: View {
     @State private var displayName: String
     @State private var bio: String
     @State private var avatarJPEGData: Data?
+    @State private var isLoadingPhoto = false
+    @State private var removePhoto = false
     private let avatarURL: URL?
 
     init(session: SessionController) {
@@ -640,19 +679,16 @@ struct EditProfileView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: FiveQSpacing.large) {
-                    VStack(spacing: FiveQSpacing.small) {
-                        Text("Edit Profile")
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(FiveQColor.ink)
-                    }
-
                     ProfileEditorCard(
                         handle: $handle,
                         displayName: $displayName,
                         bio: $bio,
                         avatarJPEGData: $avatarJPEGData,
-                        avatarURL: avatarURL
+                        isLoadingPhoto: $isLoadingPhoto,
+                        avatarURL: removePhoto ? nil : avatarURL,
+                        onRemovePhoto: { removePhoto = true }
                     )
+                    .disabled(session.isWorking)
 
                     if let error = session.errorMessage {
                         FiveQInlineNotice(
@@ -664,11 +700,10 @@ struct EditProfileView: View {
 
                     Button {
                         Task {
-                            await session.updateProfile(
+                            if await session.updateProfile(
                                 profileInput,
                                 avatarJPEGData: avatarJPEGData
-                            )
-                            if session.errorMessage == nil { dismiss() }
+                            ) { dismiss() }
                         }
                     } label: {
                         Group {
@@ -681,7 +716,7 @@ struct EditProfileView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .fiveQPrimaryAction()
-                    .disabled(!isProfileValid || session.isWorking)
+                    .disabled(!isProfileValid || session.isWorking || isLoadingPhoto)
                     .accessibilityIdentifier("profile.save")
                 }
                 .frame(maxWidth: 560)
@@ -690,10 +725,15 @@ struct EditProfileView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .fiveQScreenBackground()
+            .navigationTitle("Edit Profile")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(session.isWorking)
+                }
             }
         }
+        .interactiveDismissDisabled(session.isWorking)
     }
 
     private var isProfileValid: Bool {
@@ -707,7 +747,8 @@ struct EditProfileView: View {
         return ProfileInput(
             handle: ProfileEditorValidation.normalized(handle),
             displayName: ProfileEditorValidation.normalized(displayName),
-            avatarURL: avatarURL,
+            avatarURL: removePhoto ? nil : avatarURL,
+            removeAvatar: removePhoto && avatarURL != nil && avatarJPEGData == nil,
             bio: normalizedBio.isEmpty ? nil : normalizedBio
         )
     }
@@ -802,7 +843,7 @@ private struct ProfileMetric: View {
                 Text(value, format: .number)
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(FiveQColor.ink)
-                Text(label)
+                Text(metricLabel)
                     .font(.caption)
                     .foregroundStyle(FiveQColor.secondary)
             }
@@ -810,9 +851,13 @@ private struct ProfileMetric: View {
         }
         .buttonStyle(.plain)
         .contentShape(.rect)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(value) \(label.lowercased())")
+        .accessibilityIdentifier("profile.metric.\(label.lowercased())")
+        .accessibilityLabel("\(value) \(metricLabel.lowercased())")
         .accessibilityHint("Shows \(label.lowercased())")
+    }
+
+    private var metricLabel: String {
+        value == 1 && label == "Followers" ? "Follower" : label
     }
 }
 
@@ -820,6 +865,7 @@ private struct ProfileMetric: View {
 private struct ProfileVideoGrid: View {
     let reels: [Reel]
     let repository: any ReelRepository
+    let playback: PlaybackCoordinator
     let select: (Reel) -> Void
     let loadMore: (Reel) async -> Void
 
@@ -890,10 +936,12 @@ private struct ProfileVideoGrid: View {
 
         do {
             let session = try await repository.playbackSession(reelID: reel.id)
-            let asset = try PlaybackAssetFactory.makeAsset(session: session)
+            let asset = try playback.asset(for: session)
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 480, height: 640)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
             let coverTime = CMTime(
                 value: Int64(reel.media.coverFrameMilliseconds),
                 timescale: 1_000
@@ -923,7 +971,14 @@ private struct ProfileVideoGridCell: View {
                 Image(decorative: thumbnail, scale: 1)
                     .resizable()
                     .scaledToFill()
-            } else if !failedToLoad {
+            } else if failedToLoad {
+                Image(systemName: "film")
+                    .font(.title)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(FiveQColor.ink)
+                    .accessibilityHidden(true)
+            } else {
                 ProgressView()
                     .tint(.white)
             }

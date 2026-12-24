@@ -181,6 +181,8 @@ public actor CognitoAuthRepository: AuthRepository {
             (data, response) = try await session.data(for: request)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw CognitoAuthError.actionFailed(
                 code: "network_error",
@@ -194,7 +196,14 @@ public actor CognitoAuthRepository: AuthRepository {
             let serviceError = try? JSONDecoder().decode(CognitoServiceError.self, from: data)
             let rawCode = serviceError?.type
                 ?? http.value(forHTTPHeaderField: "x-amzn-errortype")
-            let code = normalizedCognitoErrorType(rawCode) ?? "request_failed"
+            // A proxy or service outage can return an untyped HTTP error.
+            // Preserve the session when the request can be retried later.
+            let fallback: String = switch http.statusCode {
+            case 429: "TooManyRequestsException"
+            case 500 ... 599: "ServiceUnavailableException"
+            default: "request_failed"
+            }
+            let code = normalizedCognitoErrorType(rawCode) ?? fallback
             let message = serviceError?.message
                 ?? http.value(forHTTPHeaderField: "x-amzn-errormessage")
             throw CognitoAuthError.actionFailed(code: code, message: message)

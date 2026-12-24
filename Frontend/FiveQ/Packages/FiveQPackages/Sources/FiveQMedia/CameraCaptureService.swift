@@ -20,6 +20,23 @@ public enum CameraCaptureError: Error, Equatable, Sendable {
     case recordingFailed
 }
 
+extension CameraCaptureError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .cameraPermissionDenied:
+            "Allow camera access for 5Q in Settings to record an answer."
+        case .microphonePermissionDenied:
+            "Allow microphone access for 5Q in Settings to record your voice."
+        case .microphoneUnavailable:
+            "The microphone is unavailable. Check your audio connection and try again."
+        case .cameraUnavailable:
+            "You can import a video with sound from Photos instead."
+        default:
+            "Recording couldn’t be completed. Please try again."
+        }
+    }
+}
+
 public final class CameraPreviewSource: @unchecked Sendable {
     public let session: AVCaptureSession
 
@@ -45,11 +62,13 @@ public actor CameraCaptureService: CameraCaptureServicing {
     private let recordingDelegate = MovieRecordingDelegate()
     private var isConfigured = false
     private var activeDestination: URL?
+    private var isFinishingRecording = false
     private var activeSessionOwnerID: UUID?
 
     public init() {}
 
     public func prepare(position: CameraPosition = .front) async throws -> CameraPreviewSource {
+        guard AVCaptureDevice.default(for: .video) != nil else { throw CameraCaptureError.cameraUnavailable }
         try await requireAuthorization()
         if !isConfigured {
             try configure(position: position)
@@ -67,8 +86,7 @@ public actor CameraCaptureService: CameraCaptureServicing {
     public func stopSession() async {
         activeSessionOwnerID = nil
         await cancelRecording()
-        guard session.isRunning else { return }
-        session.stopRunning()
+        stopIfUnowned()
     }
 
     public func startSession(ownerID: UUID) {
@@ -82,13 +100,30 @@ public actor CameraCaptureService: CameraCaptureServicing {
         guard activeSessionOwnerID == ownerID else { return }
         activeSessionOwnerID = nil
         await cancelRecording()
+        stopIfUnowned()
+    }
+
+    private func stopIfUnowned() {
         guard activeSessionOwnerID == nil, session.isRunning else { return }
         session.stopRunning()
+        #if os(iOS)
+        let audio = AVAudioSession.sharedInstance()
+        if audio.category == .playAndRecord || audio.category == .record {
+            try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        #endif
     }
 
     public func startRecording(to destinationURL: URL) throws {
-        guard isConfigured else { throw CameraCaptureError.cameraUnavailable }
-        guard !movieOutput.isRecording, activeDestination == nil else {
+        try startRecording(to: destinationURL, limitMilliseconds: nil)
+    }
+
+    public func startRecording(to destinationURL: URL, limitMilliseconds: Int?) throws {
+        guard isConfigured, session.isRunning else { throw CameraCaptureError.cameraUnavailable }
+        guard movieOutput.connection(with: .audio)?.isActive == true else {
+            throw CameraCaptureError.microphoneUnavailable
+        }
+        guard !isFinishingRecording, !movieOutput.isRecording, activeDestination == nil else {
             throw CameraCaptureError.alreadyRecording
         }
         guard !FileManager.default.fileExists(atPath: destinationURL.path) else {
@@ -108,16 +143,31 @@ public actor CameraCaptureService: CameraCaptureServicing {
             }
             #endif
         }
+        movieOutput.maxRecordedDuration = limitMilliseconds.map {
+            CMTime(value: Int64($0), timescale: 1_000)
+        } ?? .invalid
         activeDestination = destinationURL
         recordingDelegate.begin(expectedURL: destinationURL)
         movieOutput.startRecording(to: destinationURL, recordingDelegate: recordingDelegate)
+    }
+
+    /// A duration limit or an interruption can finish the file before the
+    /// user taps Stop. In either case the caller still collects it via stopRecording.
+    public func recordingMilliseconds() -> Int? {
+        guard activeDestination != nil, !recordingDelegate.hasFinished else { return nil }
+        let time = movieOutput.recordedDuration
+        return time.isNumeric ? Int(time.convertScale(1_000, method: .roundTowardZero).value) : 0
     }
 
     public func stopRecording() async throws -> URL {
         guard let destination = activeDestination else {
             throw CameraCaptureError.notRecording
         }
-        defer { activeDestination = nil }
+        // Claim the recording before suspending so view teardown can't
+        // replace the delegate's pending stop continuation.
+        activeDestination = nil
+        isFinishingRecording = true
+        defer { isFinishingRecording = false }
         do {
             return try await recordingDelegate.stop(output: movieOutput, expectedURL: destination)
         } catch {
@@ -128,16 +178,17 @@ public actor CameraCaptureService: CameraCaptureServicing {
 
     public func cancelRecording() async {
         guard let destination = activeDestination else { return }
-        defer { activeDestination = nil }
-        if movieOutput.isRecording {
-            _ = try? await recordingDelegate.stop(output: movieOutput, expectedURL: destination)
-        }
+        activeDestination = nil
+        isFinishingRecording = true
+        defer { isFinishingRecording = false }
+        _ = try? await recordingDelegate.stop(output: movieOutput, expectedURL: destination)
         try? FileManager.default.removeItem(at: destination)
     }
 
     private func requireAuthorization() async throws {
         let cameraAllowed = await authorization(for: .video)
         guard cameraAllowed else { throw CameraCaptureError.cameraPermissionDenied }
+        try Task.checkCancellation()
         let microphoneAllowed = await authorization(for: .audio)
         guard microphoneAllowed else { throw CameraCaptureError.microphonePermissionDenied }
     }
@@ -176,12 +227,18 @@ public actor CameraCaptureService: CameraCaptureServicing {
         } catch {
             throw CameraCaptureError.cannotCreateInput
         }
-        guard session.canAddInput(cameraInput), session.canAddInput(microphoneInput) else {
+        guard session.canAddInput(cameraInput) else {
             throw CameraCaptureError.cannotAddInput
         }
         session.addInput(cameraInput)
+        guard session.canAddInput(microphoneInput) else {
+            session.removeInput(cameraInput)
+            throw CameraCaptureError.cannotAddInput
+        }
         session.addInput(microphoneInput)
         guard session.canAddOutput(movieOutput) else {
+            session.removeInput(microphoneInput)
+            session.removeInput(cameraInput)
             throw CameraCaptureError.cannotAddOutput
         }
         session.addOutput(movieOutput)
@@ -192,11 +249,17 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
     private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, any Error>?
     private var expectedURL: URL?
+    private var didStart = false
     private var completedResult: Result<URL, any Error>?
+
+    var hasFinished: Bool {
+        lock.withLock { completedResult != nil }
+    }
 
     func begin(expectedURL: URL) {
         lock.lock()
         self.expectedURL = expectedURL
+        didStart = false
         completedResult = nil
         lock.unlock()
     }
@@ -205,6 +268,7 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             let completedResult = self.completedResult
+            let didStart = self.didStart
             self.completedResult = nil
             if completedResult == nil {
                 self.continuation = continuation
@@ -213,10 +277,23 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
             lock.unlock()
             if let completedResult {
                 continuation.resume(with: completedResult)
-            } else if output.isRecording {
+            } else if didStart {
                 output.stopRecording()
             }
         }
+    }
+
+    // A quick stop can arrive while AVFoundation is still starting up.
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didStartRecordingTo fileURL: URL,
+        from connections: [AVCaptureConnection]
+    ) {
+        lock.lock()
+        didStart = true
+        let shouldStop = continuation != nil
+        lock.unlock()
+        if shouldStop { output.stopRecording() }
     }
 
     func fileOutput(

@@ -46,7 +46,7 @@ public actor InMemoryFiveQRepository: FiveQRepository {
     private var commentsByKey: [UUID: PreviewCommentMutation] = [:]
     private var shareResultsByKey: [UUID: PreviewShareMutation] = [:]
 
-    public init(includeCurrentProfile: Bool = true) {
+    public init(includeCurrentProfile: Bool = true, previewMovie: URL? = nil) {
         let memberID = UUID(uuidString: "28AF2E44-2AFD-4D42-8B76-31A72186953B")!
         let friendID = UUID(uuidString: "64D1FA3B-701A-4A92-B8A4-3BCB73A4B157")!
         let member = Profile(
@@ -100,7 +100,7 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             author: member.summary,
             chapters: [chapter],
             media: ReelMedia(
-                url: URL(string: "https://media.example.com/reels/preview.mp4")!,
+                url: previewMovie ?? URL(string: "https://media.example.com/reels/preview.mp4")!,
                 durationMilliseconds: 15_000,
                 coverFrameMilliseconds: 4_000
             ),
@@ -111,7 +111,7 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             viewerHasLiked: false,
             publishedAt: .now.addingTimeInterval(-3_600)
         )
-        reelsByID = [reelID: reel]
+        reelsByID = includeCurrentProfile ? [reelID: reel] : [:]
         commentsByReel[reelID] = [
             ReelComment(
                 id: UUID(uuidString: "640E9CD8-6E98-4D24-8304-C684C43474AF")!,
@@ -270,7 +270,14 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             .prefix(limit)
         return CursorPage(items: Array(items), nextCursor: nil)
     }
-    public func playbackSession(reelID: UUID) async throws -> PlaybackSession { throw PreviewRepositoryError.notFound }
+    public func playbackSession(reelID: UUID) async throws -> PlaybackSession {
+        guard let movie = reelsByID[reelID]?.media.url, movie.isFileURL else {
+            throw PreviewRepositoryError.notFound
+        }
+        return PlaybackSession(
+            reelID: reelID, mediaURL: movie, expiresAt: .now.addingTimeInterval(3_600), cookies: []
+        )
+    }
 
     public func setLiked(
         reelID: UUID,

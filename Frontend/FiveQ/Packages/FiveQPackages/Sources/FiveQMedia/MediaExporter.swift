@@ -234,7 +234,7 @@ public actor MediaExporter {
         }
 
         let frameRate = Double(try await video.load(.nominalFrameRate))
-        guard abs(frameRate - Double(MediaOutputContract.framesPerSecond)) <= 0.1 else {
+        guard abs(frameRate - Double(MediaOutputContract.framesPerSecond)) <= 0.05 else {
             throw MediaExportError.invalidFrameRate(frameRate)
         }
 

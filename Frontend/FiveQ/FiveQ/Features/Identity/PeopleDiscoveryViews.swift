@@ -31,6 +31,7 @@ final class PeopleSuggestionsModel {
     private let repository: any ProfileRepository
     private let store = CNContactStore()
     private let defaults: UserDefaults
+    private var generation = 0
 
     init(repository: any ProfileRepository, defaults: UserDefaults = .standard) {
         self.repository = repository
@@ -60,7 +61,9 @@ final class PeopleSuggestionsModel {
     }
 
     func loadIfAuthorized() async {
-        authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
+        if authorizationStatus != CNContactStore.authorizationStatus(for: .contacts) {
+            reset()
+        }
         guard phase == .idle,
               authorizationStatus == .authorized || authorizationStatus == .limited
         else { return }
@@ -69,6 +72,7 @@ final class PeopleSuggestionsModel {
 
     func findMatches(requestPermission: Bool = true) async {
         guard phase != .loading else { return }
+        let request = generation
         recordDiscoveryAttempt()
         authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
 
@@ -76,16 +80,20 @@ final class PeopleSuggestionsModel {
             if authorizationStatus == .notDetermined {
                 guard requestPermission else { return }
                 _ = try await store.requestAccess(for: .contacts)
+                guard request == generation else { return }
                 authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
             }
 
             guard authorizationStatus == .authorized || authorizationStatus == .limited else {
+                matches = []
                 phase = .idle
                 return
             }
 
             phase = .loading
-            let hashes = try contactNameHashes()
+            let hashes = try await Self.contactNameHashes()
+            try Task.checkCancellation()
+            guard request == generation else { return }
             guard !hashes.isEmpty else {
                 matches = []
                 phase = .emptyContacts
@@ -93,10 +101,19 @@ final class PeopleSuggestionsModel {
             }
 
             let page = try await repository.matchContacts(nameHashes: hashes)
+            try Task.checkCancellation()
+            guard request == generation else { return }
             matches = page.items
             phase = matches.isEmpty ? .emptyMatches : .loaded
         } catch {
-            phase = .failed("We couldn’t check your contacts right now. Try again in a moment.")
+            guard request == generation else { return }
+            authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
+            if Task.isCancelled || authorizationStatus == .denied || authorizationStatus == .restricted {
+                matches = []
+                phase = .idle
+            } else {
+                phase = .failed("We couldn’t check your contacts right now. Try again in a moment.")
+            }
         }
     }
 
@@ -104,20 +121,27 @@ final class PeopleSuggestionsModel {
         guard !followedProfileIDs.contains(profile.id),
               followingProfileIDs.insert(profile.id).inserted
         else { return }
-        defer { followingProfileIDs.remove(profile.id) }
+        let request = generation
+        defer { if request == generation { followingProfileIDs.remove(profile.id) } }
 
         do {
             let result = try await repository.setFollowing(
                 profileID: profile.id,
                 following: true
             )
-            if result.following { followedProfileIDs.insert(profile.id) }
+            guard request == generation else { return }
+            if result.following {
+                followedProfileIDs.insert(profile.id)
+                if !matches.isEmpty { phase = .loaded }
+            }
         } catch {
+            guard request == generation else { return }
             phase = .failed("We found your people, but that follow didn’t go through. Try again.")
         }
     }
 
     func reset() {
+        generation += 1
         matches = []
         phase = .idle
         authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
@@ -131,7 +155,9 @@ final class PeopleSuggestionsModel {
         defaults.set(true, forKey: Self.discoveryAttemptedStorageKey)
     }
 
-    private func contactNameHashes() throws -> [String] {
+    @concurrent
+    private nonisolated static func contactNameHashes() async throws -> [String] {
+        let store = CNContactStore()
         let descriptor = CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
         let request = CNContactFetchRequest(keysToFetch: [descriptor])
         var hashes: [String] = []
@@ -164,18 +190,22 @@ struct PeopleSuggestionsCard: View {
 
     @State private var showingContactAccessPicker = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
             switch style {
             case .card:
                 content
-                    .fiveQCard(emphasis: true)
+                    .fiveQCard(emphasis: model.matches.isEmpty)
             case .onboarding:
                 content
             }
         }
         .task { await model.loadIfAuthorized() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await model.loadIfAuthorized() } }
+        }
         .contactAccessPicker(isPresented: $showingContactAccessPicker) { _ in
             Task { await model.findMatches(requestPermission: false) }
         }
@@ -206,12 +236,6 @@ struct PeopleSuggestionsCard: View {
                         }
                     }
                 }
-                .padding(.horizontal, FiveQSpacing.medium)
-                .background(FiveQColor.surface, in: .rect(cornerRadius: FiveQRadius.medium))
-                .overlay {
-                    RoundedRectangle(cornerRadius: FiveQRadius.medium, style: .continuous)
-                        .stroke(FiveQColor.divider, lineWidth: 1)
-                }
             }
 
             statusContent
@@ -235,20 +259,11 @@ struct PeopleSuggestionsCard: View {
     private var header: some View {
         switch style {
         case .card:
-            HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                Image(systemName: "person.2.fill")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(FiveQColor.action)
-                    .frame(width: 46, height: 46)
-                    .background(FiveQColor.surface, in: .circle)
-                    .overlay { Circle().stroke(FiveQColor.divider, lineWidth: 1) }
-
-                VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                    Text("People You May Know")
-                        .font(.headline)
-                        .foregroundStyle(FiveQColor.ink)
-                    Text("Connect with other people in your contacts using 5Q!")
-                        .font(.footnote)
+            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                PeopleSuggestionsHeading()
+                if model.matches.isEmpty {
+                    Text("Find people you know on 5Q!")
+                        .font(.subheadline)
                         .foregroundStyle(FiveQColor.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -258,39 +273,14 @@ struct PeopleSuggestionsCard: View {
         }
     }
 
-    @ViewBuilder
     private func suggestionRow(_ profile: ProfileSummary) -> some View {
-        HStack(spacing: FiveQSpacing.small) {
-            if let onSelect {
-                Button { onSelect(profile) } label: {
-                    ProfileSummaryRow(profile: profile)
-                }
-                .buttonStyle(.plain)
-            } else {
-                ProfileSummaryRow(profile: profile)
-            }
-
-            Button {
-                Task { await model.follow(profile) }
-            } label: {
-                if model.followingProfileIDs.contains(profile.id) {
-                    ProgressView().controlSize(.small)
-                } else if model.followedProfileIDs.contains(profile.id) {
-                    Label("Following", systemImage: "checkmark")
-                } else {
-                    Text("Follow")
-                }
-            }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .tint(FiveQColor.action)
-            .disabled(
-                model.followedProfileIDs.contains(profile.id)
-                    || model.followingProfileIDs.contains(profile.id)
-            )
-        }
-        .padding(.vertical, FiveQSpacing.small)
+        ContactSuggestionRow(
+            profile: profile,
+            followed: model.followedProfileIDs.contains(profile.id),
+            pending: model.followingProfileIDs.contains(profile.id),
+            onSelect: onSelect,
+            follow: { Task { await model.follow(profile) } }
+        )
     }
 
     @ViewBuilder
@@ -462,4 +452,98 @@ struct PeopleSuggestionsCard: View {
             .foregroundStyle(FiveQColor.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+private struct PeopleSuggestionsHeading: View {
+    var body: some View {
+        Label {
+            Text("People You May Know")
+                .foregroundStyle(FiveQColor.ink)
+        } icon: {
+            Image(systemName: "person.2.fill")
+                .foregroundStyle(FiveQColor.action)
+        }
+        .font(.headline)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct ContactSuggestionRow: View {
+    let profile: ProfileSummary
+    let followed: Bool
+    let pending: Bool
+    let onSelect: ((ProfileSummary) -> Void)?
+    let follow: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: FiveQSpacing.small) {
+                identity.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                action.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
+                identity
+                action
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(.vertical, FiveQSpacing.xSmall)
+    }
+
+    @ViewBuilder
+    private var identity: some View {
+        if let onSelect {
+            Button { onSelect(profile) } label: {
+                ProfileSummaryRow(profile: profile)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("contacts.profile.\(profile.handle)")
+        } else {
+            ProfileSummaryRow(profile: profile)
+        }
+    }
+
+    @ViewBuilder
+    private var action: some View {
+        if followed {
+            Label("Following", systemImage: "checkmark")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(FiveQColor.action)
+                .accessibilityIdentifier("contacts.following.\(profile.handle)")
+        } else if pending {
+            ProgressView("Following…")
+                .labelsHidden()
+                .frame(minWidth: 44, minHeight: 44)
+        } else {
+            Button("Follow", action: follow)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(FiveQColor.action)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Follow @\(profile.handle)")
+                .accessibilityIdentifier("contacts.follow.\(profile.handle)")
+        }
+    }
+}
+
+#Preview("People You May Know", traits: .sizeThatFitsLayout) {
+    VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
+        PeopleSuggestionsHeading()
+        VStack(spacing: 0) {
+            ContactSuggestionRow(
+                profile: ProfileSummary(id: UUID(), handle: "camera_friend", displayName: "Camera Friend"),
+                followed: true, pending: false, onSelect: { _ in }, follow: {}
+            )
+            Divider()
+            ContactSuggestionRow(
+                profile: ProfileSummary(id: UUID(), handle: "avery", displayName: "Avery Chen"),
+                followed: false, pending: false, onSelect: { _ in }, follow: {}
+            )
+        }
+    }
+    .fiveQCard()
+    .padding(FiveQSpacing.medium)
+    .frame(width: 390)
+    .background(FiveQColor.canvas)
 }

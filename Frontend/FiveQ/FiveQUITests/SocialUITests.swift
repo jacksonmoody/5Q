@@ -1,0 +1,219 @@
+import XCTest
+import UIKit
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+final class SocialUITests: XCTestCase {
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = Bundle(for: Self.self)
+            .url(forResource: "FiveQSample", withExtension: "mp4")?.path
+        app.launch()
+        XCTAssertTrue(app.buttons["Ask"].firstMatch.waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.exists || element.waitForExistence(timeout: 6), file: file, line: line)
+        XCTAssertTrue(element.isEnabled || element.wait(for: \.isEnabled, toEqual: true, timeout: 5), file: file, line: line)
+        element.tap()
+    }
+
+    func testOpeningVideoAndQuestionLinks() throws {
+        let app = launch()
+        let video = try XCTUnwrap(URL(string: "fiveq://reels/9cb3df4b-10aa-4711-97a8-a94f064ae95a"))
+        app.open(video)
+        XCTAssertTrue(app.navigationBars["Video"].waitForExistence(timeout: 8))
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["What makes a question worth answering?"].firstMatch.waitForExistence(timeout: 6))
+
+        let question = try XCTUnwrap(URL(string: "fiveq://questions/6ad606d3-f175-4ce1-84dc-c3ad8f0348c1"))
+        app.open(question)
+        let record = app.buttons["answer.record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 8))
+        XCTAssertTrue(record.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    }
+
+    func testSearchAndAsk() {
+        let app = launch()
+        tap(app.buttons["Ask"].firstMatch)
+        let following = app.buttons["ask.following.camera_friend"]
+        XCTAssertTrue(following.waitForExistence(timeout: 6))
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("@camera")
+        XCTAssertEqual(search.value as? String, "@camera")
+        tap(app.buttons["ask.result.camera_friend"])
+        let question = app.textViews["ask.question"]
+        tap(question)
+        let send = app.buttons["ask.send"]
+        XCTAssertFalse(send.isEnabled)
+        question.typeText("What was the first film you made?")
+        XCTAssertTrue(send.isEnabled)
+        tap(send)
+        XCTAssertTrue(question.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["ask.result.camera_friend"].waitForExistence(timeout: 6))
+    }
+
+    func testQuestionExamplesRotateUntilTypingAndRestartWhenCleared() throws {
+        let app = launch()
+        tap(app.buttons["Ask"].firstMatch)
+        tap(app.buttons["ask.following.camera_friend"])
+        let question = app.textViews["ask.question"]
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        let send = app.buttons["ask.send"]
+
+        // Examples stay hidden from VoiceOver. Compare the rendered field past
+        // the blinking caret and the short text we enter below.
+        func exampleRegion() throws -> [UInt8] {
+            let size = question.frame.size
+            let image = try XCTUnwrap(question.screenshot().image.cgImage)
+            let scale = CGFloat(image.width) / size.width
+            let region = CGRect(x: 85 * scale, y: 0, width: (size.width - 105) * scale, height: 42 * scale)
+            let crop = try XCTUnwrap(image.cropping(to: region))
+            let buffer = try XCTUnwrap(CGContext(data: nil, width: 170, height: 42, bitsPerComponent: 8,
+                                                 bytesPerRow: 170, space: CGColorSpaceCreateDeviceGray(),
+                                                 bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            buffer.draw(crop, in: CGRect(x: 0, y: 0, width: 170, height: 42))
+            let pixels = try XCTUnwrap(buffer.data).assumingMemoryBound(to: UInt8.self)
+            return Array(UnsafeBufferPointer(start: pixels, count: 170 * 42))
+        }
+        func changedPixels(since initial: [UInt8]) throws -> Int {
+            zip(initial, try exampleRegion()).filter { abs(Int($0) - Int($1)) > 32 }.count
+        }
+
+        func checkRotation() throws {
+            let first = try exampleRegion()
+            Thread.sleep(forTimeInterval: 3.6)
+            XCTAssertGreaterThan(try changedPixels(since: first), 50)
+            XCTAssertEqual(question.label, "Question")
+            XCTAssertFalse(send.isEnabled)
+        }
+
+        try checkRotation()
+        let draft = "Why"
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists && keyboard.keys["W"].exists {
+            for key in draft { keyboard.keys[String(key)].tap() }
+        } else {
+            question.typeText(draft)
+        }
+        let typing = try exampleRegion()
+        Thread.sleep(forTimeInterval: 3.6)
+        XCTAssertLessThan(try changedPixels(since: typing), 10)
+        XCTAssertEqual(question.value as? String, draft)
+        XCTAssertTrue(send.isEnabled)
+        if keyboard.exists && keyboard.keys["delete"].exists {
+            for _ in draft { keyboard.keys["delete"].tap() }
+        } else {
+            question.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.count))
+        }
+        try checkRotation()
+    }
+
+    func testSelectAndDeclineQuestion() {
+        let app = launch()
+        tap(app.buttons["Answer"].firstMatch)
+        let question = app.buttons["answer.question.6AD606D3-F175-4CE1-84DC-C3AD8F0348C1"]
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        let record = app.buttons["answer.record"]
+        XCTAssertFalse(record.isEnabled)
+        tap(question)
+        XCTAssertTrue(record.isEnabled)
+        tap(question)
+        XCTAssertFalse(record.isEnabled)
+        question.swipeLeft()
+        let decline = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Decline'")).firstMatch
+        if decline.waitForExistence(timeout: 1) { decline.tap() }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 6))
+        let empty = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS 'No Questions Waiting'")
+        ).firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        XCTAssertFalse(record.isEnabled)
+    }
+
+    func testConnectionsAndFollow() {
+        let app = launch()
+        tap(app.buttons["Me"].firstMatch)
+        tap(app.buttons["profile.metric.following"])
+        tap(app.buttons["connections.camera_friend"])
+        let ask = app.buttons["profile.ask"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 6))
+        tap(app.buttons["profile.unfollow"])
+        XCTAssertTrue(ask.waitForNonExistence(timeout: 6))
+        tap(app.buttons["profile.follow"])
+        tap(ask)
+        XCTAssertTrue(app.textViews["ask.question"].waitForExistence(timeout: 6))
+        tap(app.navigationBars["Ask a Question"].buttons["Cancel"])
+        XCTAssertTrue(app.textViews["ask.question"].waitForNonExistence(timeout: 6))
+        tap(app.buttons["profile.metric.followers"])
+        tap(app.buttons["connections.fiveq_member"])
+        XCTAssertTrue(app.navigationBars["@fiveq_member"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["profile.follow"].exists)
+        XCTAssertFalse(ask.exists)
+    }
+
+    func testMuteAndUnmute() {
+        let app = launch()
+        let unmute = app.buttons.matching(identifier: "Unmute Video").firstMatch
+        tap(unmute)
+        tap(app.buttons.matching(identifier: "Mute Video").firstMatch)
+        XCTAssertTrue(unmute.waitForExistence(timeout: 6))
+    }
+
+    func testLikeAndComment() {
+        let app = launch()
+        let like = app.buttons.matching(identifier: "Like Video").firstMatch
+        let comments = app.buttons.matching(identifier: "Comments").firstMatch
+        tap(like)
+        tap(app.buttons.matching(identifier: "Unlike Video").firstMatch)
+        XCTAssertTrue(like.waitForExistence(timeout: 6))
+        tap(comments)
+        let draft = app.descendants(matching: .any).matching(identifier: "comments.draft").firstMatch
+        tap(draft)
+        let post = app.buttons["comments.send"]
+        XCTAssertFalse(post.isEnabled)
+        let comment = "How did you choose this shot?"
+        draft.typeText(comment)
+        XCTAssertTrue(post.isEnabled)
+        tap(post)
+        let posted = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label ENDSWITH %@", "commented: \(comment)")
+        ).firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 6))
+        XCTAssertFalse(post.isEnabled)
+        tap(app.navigationBars["Comments"].buttons["Done"])
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 6))
+        tap(comments)
+        XCTAssertTrue(posted.waitForExistence(timeout: 6))
+        tap(app.navigationBars["Comments"].buttons["Done"])
+    }
+
+    func testOpenAndDismissShareSheet() {
+        let app = launch()
+        let share = app.buttons.matching(identifier: "Share Video").firstMatch
+        tap(share)
+        let copy = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == 'Copy' OR label == 'Copy Link'")
+        ).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 6))
+        if #available(iOS 27.1, *), XCUIDevice.shared.hinge != nil {
+            add(XCTAttachment(screenshot: app.screenshot()))
+        }
+        let close = app.buttons.matching(
+            NSPredicate(format: "label == 'Close' OR label == 'Cancel'")
+        ).firstMatch
+        if close.exists {
+            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            close.tap()
+        } else {
+            app.sheets.firstMatch.swipeDown()
+        }
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 6))
+    }
+}
+#endif

@@ -18,7 +18,15 @@ struct FiveQApp: App {
     init() {
         PlaybackObservationBootstrap.enable()
         do {
+            #if DEBUG && targetEnvironment(simulator)
+            let arguments = ProcessInfo.processInfo.arguments
+            let social = arguments.contains("-fiveq-social-tests")
+            let dependencies = try social || arguments.contains("-fiveq-ui-tests")
+                ? AppDependencies.mock(includeCurrentProfile: social)
+                : AppDependencies.production()
+            #else
             let dependencies = try AppDependencies.production()
+            #endif
             self.dependencies = dependencies
             configurationError = nil
             FiveQAppDelegate.uploadCoordinator = dependencies.uploads

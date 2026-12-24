@@ -3,7 +3,7 @@ import FiveQDomain
 import Foundation
 import SwiftData
 
-enum PublishJobStage: String, Codable, CaseIterable {
+nonisolated enum PublishJobStage: String, Codable, CaseIterable {
     case draft
     case exporting
     case readyToUpload
@@ -12,17 +12,27 @@ enum PublishJobStage: String, Codable, CaseIterable {
     case succeeded
     case failed
     case canceled
+
+    var isTransferring: Bool { self == .uploading || self == .validating }
+
+    var supportsRetry: Bool {
+        self == .draft || self == .exporting || self == .readyToUpload || self == .failed
+    }
 }
 
 @Model
 final class DraftRecord {
     @Attribute(.unique) var id: UUID
+    // Older stores have no owner. They stay hidden until the server confirms
+    // that all the questions in a draft belong to the signed-in recipient.
+    fileprivate(set) var ownerProfileID: UUID?
     var recipeData: Data
     var createdAt: Date
     var updatedAt: Date
 
-    init(id: UUID, recipeData: Data, createdAt: Date, updatedAt: Date) {
+    init(id: UUID, recipeData: Data, createdAt: Date, updatedAt: Date, ownerProfileID: UUID? = nil) {
         self.id = id
+        self.ownerProfileID = ownerProfileID
         self.recipeData = recipeData
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -32,6 +42,7 @@ final class DraftRecord {
 @Model
 final class PublishJobRecord {
     @Attribute(.unique) var id: UUID
+    fileprivate(set) var ownerProfileID: UUID?
     var recipeID: UUID
     var attemptID: UUID?
     var stageRawValue: String
@@ -40,6 +51,10 @@ final class PublishJobRecord {
     var checksumSHA256: String?
     var lastErrorCode: String?
     var progressFraction: Double
+    // A second editor can open the draft while the first is exporting.
+    // After relaunch, interrupted preparation is safe to retry.
+    @Transient var isPreparing = false
+    var isInProgress: Bool { isPreparing || stage.isTransferring }
     var createdAt: Date
     var updatedAt: Date
 
@@ -48,8 +63,14 @@ final class PublishJobRecord {
         set { stageRawValue = newValue.rawValue }
     }
 
-    init(id: UUID = UUID(), recipeID: UUID, stage: PublishJobStage = .draft) {
+    init(
+        id: UUID = UUID(),
+        recipeID: UUID,
+        stage: PublishJobStage = .draft,
+        ownerProfileID: UUID? = nil
+    ) {
         self.id = id
+        self.ownerProfileID = ownerProfileID
         self.recipeID = recipeID
         attemptID = nil
         stageRawValue = stage.rawValue
@@ -65,8 +86,12 @@ final class PublishJobRecord {
 
 @MainActor
 final class LocalPersistenceController {
+    enum AccessError: Error { case signedOut, unavailableDraft, publishing }
+
     let container: ModelContainer
     let mediaRoot: URL
+    private let context: ModelContext
+    private(set) var ownerProfileID: UUID?
 
     init(inMemory: Bool = false) throws {
         let schema = Schema([DraftRecord.self, PublishJobRecord.self])
@@ -76,6 +101,11 @@ final class LocalPersistenceController {
             isStoredInMemoryOnly: inMemory
         )
         container = try ModelContainer(for: schema, configurations: [configuration])
+        context = ModelContext(container)
+        context.autosaveEnabled = false
+        // Standalone previews and tests use an isolated, disposable account.
+        // The production root remains locked until a profile is authenticated.
+        ownerProfileID = inMemory ? UUID() : nil
 
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory,
@@ -90,14 +120,62 @@ final class LocalPersistenceController {
         )
     }
 
+    private init(sharing store: LocalPersistenceController, profileID: UUID) {
+        container = store.container
+        mediaRoot = store.mediaRoot
+        context = ModelContext(store.container)
+        context.autosaveEnabled = false
+        ownerProfileID = profileID
+    }
+
+    /// Keep an old editor or delayed upload callback bound to its original
+    /// session. It must never inherit a subsequent account's write access.
+    func scoped(to profileID: UUID) -> LocalPersistenceController {
+        LocalPersistenceController(sharing: self, profileID: profileID)
+    }
+
+    func endSession() {
+        ownerProfileID = nil
+        context.rollback()
+    }
+
+    func adoptLegacyDrafts(answerableQuestionIDs: Set<UUID>) throws {
+        guard let ownerProfileID, !answerableQuestionIDs.isEmpty else { return }
+        let drafts = try context.fetch(FetchDescriptor<DraftRecord>(
+            predicate: #Predicate { $0.ownerProfileID == nil }
+        ))
+        var confirmedIDs = Set<UUID>()
+        for draft in drafts {
+            guard let recipe = try? FiveQJSON.decoder().decode(EditRecipe.self, from: draft.recipeData),
+                  recipe.id == draft.id, !recipe.chapters.isEmpty,
+                  recipe.chapters.allSatisfy({ answerableQuestionIDs.contains($0.questionID) })
+            else { continue }
+            confirmedIDs.insert(draft.id)
+        }
+        guard !confirmedIDs.isEmpty else { return }
+        let jobs = try context.fetch(FetchDescriptor<PublishJobRecord>(
+            predicate: #Predicate { $0.ownerProfileID == nil }
+        ))
+        for draft in drafts where confirmedIDs.contains(draft.id) {
+            draft.ownerProfileID = ownerProfileID
+        }
+        for job in jobs where confirmedIDs.contains(job.recipeID) {
+            job.ownerProfileID = ownerProfileID
+        }
+        try saveChanges()
+    }
+
     func save(recipe: EditRecipe) throws {
-        let context = container.mainContext
+        guard let ownerProfileID else { throw AccessError.signedOut }
         let id = recipe.id
+        // Look for *any* existing ID before insert. SwiftData's unique-key
+        // upsert could otherwise overwrite another owner's or a legacy draft.
         let descriptor = FetchDescriptor<DraftRecord>(
             predicate: #Predicate { $0.id == id }
         )
         let data = try FiveQJSON.encoder().encode(recipe)
         if let record = try context.fetch(descriptor).first {
+            guard record.ownerProfileID == ownerProfileID else { throw AccessError.unavailableDraft }
             record.recipeData = data
             record.updatedAt = .now
         } else {
@@ -105,62 +183,84 @@ final class LocalPersistenceController {
                 id: id,
                 recipeData: data,
                 createdAt: recipe.createdAt,
-                updatedAt: recipe.updatedAt
+                updatedAt: recipe.updatedAt,
+                ownerProfileID: ownerProfileID
             ))
         }
+        try saveChanges()
+    }
+
+    private func draftRecord(id: UUID) throws -> DraftRecord? {
+        guard let ownerProfileID else { return nil }
+        let descriptor = FetchDescriptor<DraftRecord>(
+            predicate: #Predicate { $0.id == id && $0.ownerProfileID == ownerProfileID }
+        )
+        return try context.fetch(descriptor).first
+    }
+
+    func recipe(id: UUID) throws -> EditRecipe? {
+        guard let record = try draftRecord(id: id) else { return nil }
+        return try FiveQJSON.decoder().decode(EditRecipe.self, from: record.recipeData)
+    }
+
+    func recipes() throws -> [EditRecipe] {
+        guard let ownerProfileID else { return [] }
+        let descriptor = FetchDescriptor<DraftRecord>(
+            predicate: #Predicate { $0.ownerProfileID == ownerProfileID },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        return try context.fetch(descriptor).compactMap {
+            try? FiveQJSON.decoder().decode(EditRecipe.self, from: $0.recipeData)
+        }
+    }
+
+    func deleteRecipe(id: UUID) throws {
+        if let record = try draftRecord(id: id) {
+            let jobs = try publishJobs().filter { $0.recipeID == id }
+            guard !jobs.contains(where: \.isInProgress) else { throw AccessError.publishing }
+            for job in jobs { context.delete(job) }
+            context.delete(record)
+            try saveChanges()
+        }
+    }
+
+    // Use the store's write time, not the JSON date (which loses fractions
+    // of a second). Failed jobs are allowed to reuse only their original edit.
+    func canRetry(_ job: PublishJobRecord) throws -> Bool {
+        guard job.ownerProfileID == ownerProfileID, job.stage.supportsRetry, !job.isInProgress,
+              let draft = try draftRecord(id: job.recipeID) else { return false }
+        return draft.updatedAt <= job.createdAt
+    }
+
+    func createPublishJob(recipeID: UUID) throws -> PublishJobRecord {
+        guard let ownerProfileID else { throw AccessError.signedOut }
+        guard try draftRecord(id: recipeID) != nil else { throw AccessError.unavailableDraft }
+        let record = PublishJobRecord(recipeID: recipeID, ownerProfileID: ownerProfileID)
+        context.insert(record)
+        try saveChanges()
+        return record
+    }
+
+    func publishJobs(needingRecoveryOnly: Bool = false) throws -> [PublishJobRecord] {
+        guard let ownerProfileID else { return [] }
+        let descriptor = FetchDescriptor<PublishJobRecord>(
+            predicate: #Predicate { $0.ownerProfileID == ownerProfileID },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        let jobs = try context.fetch(descriptor)
+        guard needingRecoveryOnly else { return jobs }
+        return jobs.filter { $0.stage != .succeeded && $0.stage != .canceled }
+    }
+
+    func saveChanges() throws {
         do {
+            guard ownerProfileID != nil else { throw AccessError.signedOut }
             try context.save()
         } catch {
             context.rollback()
             throw error
         }
     }
-
-    func recipe(id: UUID) throws -> EditRecipe? {
-        let descriptor = FetchDescriptor<DraftRecord>(
-            predicate: #Predicate { $0.id == id }
-        )
-        guard let record = try container.mainContext.fetch(descriptor).first else { return nil }
-        return try FiveQJSON.decoder().decode(EditRecipe.self, from: record.recipeData)
-    }
-
-    func recipes() throws -> [EditRecipe] {
-        var descriptor = FetchDescriptor<DraftRecord>(
-            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
-        )
-        descriptor.fetchLimit = 50
-        return try container.mainContext.fetch(descriptor).compactMap {
-            try? FiveQJSON.decoder().decode(EditRecipe.self, from: $0.recipeData)
-        }
-    }
-
-    func deleteRecipe(id: UUID) throws {
-        let descriptor = FetchDescriptor<DraftRecord>(
-            predicate: #Predicate { $0.id == id }
-        )
-        if let record = try container.mainContext.fetch(descriptor).first {
-            container.mainContext.delete(record)
-            try container.mainContext.save()
-        }
-    }
-
-    func createPublishJob(recipeID: UUID) throws -> PublishJobRecord {
-        let record = PublishJobRecord(recipeID: recipeID)
-        container.mainContext.insert(record)
-        try container.mainContext.save()
-        return record
-    }
-
-    func publishJobs(needingRecoveryOnly: Bool = false) throws -> [PublishJobRecord] {
-        let descriptor = FetchDescriptor<PublishJobRecord>(
-            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
-        )
-        let jobs = try container.mainContext.fetch(descriptor)
-        guard needingRecoveryOnly else { return jobs }
-        return jobs.filter { $0.stage != .succeeded && $0.stage != .canceled }
-    }
-
-    func saveChanges() throws { try container.mainContext.save() }
 }
 
 actor LocalMediaFileStore {

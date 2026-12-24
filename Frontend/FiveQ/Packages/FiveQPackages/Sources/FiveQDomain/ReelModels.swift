@@ -245,6 +245,13 @@ public struct PlaybackSession: Codable, Hashable, Sendable {
     public let expiresAt: Date
     public let cookies: [PlaybackCookie]
 
+    public init(reelID: UUID, mediaURL: URL, expiresAt: Date, cookies: [PlaybackCookie]) {
+        self.reelID = reelID
+        self.mediaURL = mediaURL
+        self.expiresAt = expiresAt
+        self.cookies = cookies
+    }
+
     enum CodingKeys: String, CodingKey {
         case expiresAt, cookies
         case reelID = "reelId"
