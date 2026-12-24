@@ -437,35 +437,12 @@ private struct QuestionExamples: View {
     let isFollowUp: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var index = 0
-
-    private static let questions = [
-        "What made you laugh today?",
-        "What’s your hidden talent?",
-        "Where do you go to unwind?",
-        "Who taught you the most?",
-        "What’s your go-to karaoke song?",
-        "What would you try if you had a free week?",
-        "What meal feels like home?",
-        "What’s the best advice you ignored?"
-    ]
-
-    private static let followUps = [
-        "What happened next?",
-        "How did that feel?",
-        "What surprised you most?",
-        "Would you do anything differently?",
-        "Who did you tell first?",
-        "What do you remember most?",
-        "What was the hardest part?",
-        "How do you feel about it now?"
-    ]
+    @State private var example = ""
 
     var body: some View {
-        let examples = isFollowUp ? Self.followUps : Self.questions
         ZStack(alignment: .topLeading) {
-            Text(examples[index])
-                .id(index)
+            Text(example)
+                .id(example)
                 .transition(.opacity)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -477,10 +454,12 @@ private struct QuestionExamples: View {
         .accessibilityHidden(true)
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            let deck = isFollowUp ? QuestionPromptDeck.followUps : QuestionPromptDeck.questions
+            if example.isEmpty { example = deck.next() }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32)) {
-                    index = (index + 1) % examples.count
+                    example = deck.next()
                 }
             }
         }
