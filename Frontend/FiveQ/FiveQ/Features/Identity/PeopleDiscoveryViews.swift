@@ -202,6 +202,7 @@ struct PeopleSuggestionsCard: View {
 
     let model: PeopleSuggestionsModel
     var style: Style = .card
+    var displayedProfileIDs: Set<UUID> = []
     var onSelect: ((ProfileSummary) -> Void)?
 
     @State private var showingContactAccessPicker = false
@@ -219,12 +220,13 @@ struct PeopleSuggestionsCard: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
+        let suggestions = model.matches.filter { !displayedProfileIDs.contains($0.id) }
+        return VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
             if showsInvitation {
                 ContactInvitation(onboarding: style == .onboarding) {
                     Task { await model.findMatches() }
                 }
-            } else {
+            } else if model.phase != .loaded || !suggestions.isEmpty {
                 PeopleSuggestionsHeading()
             }
 
@@ -239,12 +241,12 @@ struct PeopleSuggestionsCard: View {
                 .padding(.vertical, FiveQSpacing.small)
             }
 
-            if !model.matches.isEmpty {
+            if !suggestions.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(Array(model.matches.enumerated()), id: \.element.id) { index, profile in
+                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, profile in
                         suggestionRow(profile)
 
-                        if index < model.matches.count - 1 {
+                        if index < suggestions.count - 1 {
                             Divider().overlay(FiveQColor.divider).padding(.leading, 66)
                         }
                     }
@@ -386,41 +388,45 @@ private struct ContactInvitation: View {
     let findContacts: () -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            ContactPortraits()
-                .scaleEffect(onboarding ? 1.2 : 1)
-                .padding(.vertical, onboarding ? 18 : 2)
-
-            VStack(spacing: 6) {
-                PeopleSuggestionsHeading()
+        if onboarding {
+            VStack(spacing: 0) {
+                Spacer(minLength: FiveQSpacing.large)
+                ContactPortraits()
+                    .scaleEffect(1.35)
+                    .padding(.vertical, 16)
+                Text("People You May Know")
+                    .font(.system(.title, design: .rounded, weight: .bold))
+                    .foregroundStyle(FiveQColor.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 20)
                 Text("Find people you know on 5Q!")
-                    .font(.subheadline)
+                    .font(.body)
                     .foregroundStyle(FiveQColor.secondary)
+                    .padding(.top, FiveQSpacing.small)
+                Spacer(minLength: FiveQSpacing.xLarge)
+
+                Button(action: findContacts) {
+                    Text("Find Contacts")
+                        .font(.system(.body, design: .rounded, weight: .bold))
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundStyle(FiveQColor.onAction)
+                        .background(FiveQColor.action, in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("contacts.find")
             }
             .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-
+        } else {
             Button(action: findContacts) {
-                Text("Find Contacts")
-                    .font(.system(.body, design: .rounded, weight: .bold))
-                    .padding(.horizontal, FiveQSpacing.medium)
-                    .frame(maxWidth: onboarding ? .infinity : nil, minHeight: 44)
-                    .foregroundStyle(FiveQColor.onAction)
-                    .background(FiveQColor.action, in: .capsule)
+                Label("Find Contacts", systemImage: "person.2")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(FiveQColor.action)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityHint("Find people you know on 5Q")
             .accessibilityIdentifier("contacts.find")
-        }
-        .padding(.horizontal, onboarding ? 0 : 20)
-        .padding(.vertical, onboarding ? 12 : 24)
-        .frame(maxWidth: .infinity)
-        .background {
-            if !onboarding {
-                RoundedRectangle(cornerRadius: FiveQRadius.large, style: .continuous)
-                    .fill(LinearGradient(colors: [FiveQColor.wash, FiveQColor.surface],
-                                         startPoint: .top, endPoint: .bottom))
-                    .strokeBorder(FiveQColor.divider, lineWidth: 1)
-            }
         }
     }
 }

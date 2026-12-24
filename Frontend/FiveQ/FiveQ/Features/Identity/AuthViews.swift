@@ -616,28 +616,34 @@ struct OnboardingView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: FiveQSpacing.large) {
-                    progressHeader
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(spacing: FiveQSpacing.large) {
+                        progressHeader
 
-                    switch step {
-                    case .profile:
-                        profileStep
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                    case .people:
-                        peopleStep
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    case .notifications:
-                        notificationsStep
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                        switch step {
+                        case .profile:
+                            profileStep
+                                .transition(.move(edge: .leading).combined(with: .opacity))
+                        case .people:
+                            peopleStep
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        case .notifications:
+                            notificationsStep
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
+                    .frame(maxWidth: 560)
+                    .padding(FiveQSpacing.large)
+                    .frame(
+                        maxWidth: .infinity,
+                        minHeight: step == .people ? viewport.size.height : nil,
+                        alignment: .top
+                    )
                 }
-                .frame(maxWidth: 560)
-                .padding(FiveQSpacing.large)
-                .frame(maxWidth: .infinity)
+                .id(step)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .id(step)
-            .scrollDismissesKeyboard(.interactively)
             .fiveQScreenBackground()
             .navigationTitle("Set Up 5Q")
             .navigationBarTitleDisplayMode(.inline)
@@ -740,7 +746,7 @@ struct OnboardingView: View {
     }
 
     private var peopleStep: some View {
-        VStack(spacing: FiveQSpacing.large) {
+        VStack(spacing: FiveQSpacing.small) {
             PeopleSuggestionsCard(model: suggestions, style: .onboarding)
 
             if suggestions.canContinueOnboarding {
@@ -757,7 +763,7 @@ struct OnboardingView: View {
                 Button("Not Now") {
                     withAnimation(.snappy) { step = .notifications }
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.body.weight(.medium))
                 .foregroundStyle(FiveQColor.secondary)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("onboarding.skipContacts")

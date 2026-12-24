@@ -112,10 +112,12 @@ struct AskView: View {
                         attemptedBeforeVisit: attemptedBeforeVisit,
                         authorizationStatus: suggestions.authorizationStatus
                     ) {
-                        PeopleSuggestionsCard(model: suggestions) { profile in
+                        PeopleSuggestionsCard(
+                            model: suggestions,
+                            displayedProfileIDs: Set(following.profiles.map(\.id))
+                        ) { profile in
                             if selectingProfileID == nil { selectingProfileID = profile.id }
                         }
-                        .padding(.top, FiveQSpacing.medium)
                     }
                 } else {
                     searchResults
