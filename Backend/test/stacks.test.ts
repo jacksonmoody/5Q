@@ -248,7 +248,7 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
     Runtime: "nodejs24.x",
     Architectures: ["arm64"],
     MemorySize: 512,
-    Timeout: 15,
+    Timeout: 27,
     EphemeralStorage: { Size: 512 },
     ReservedConcurrentExecutions: Match.absent(),
     VpcConfig: Match.absent(),
@@ -264,6 +264,10 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
   template.hasResourceProperties("AWS::ApiGatewayV2::Api", {
     DisableExecuteApiEndpoint: true,
     Name: "fiveq-production-api",
+  });
+  template.hasResourceProperties("AWS::ApiGatewayV2::Integration", {
+    IntegrationType: "AWS_PROXY",
+    TimeoutInMillis: Match.absent(), // Keep the HTTP API's 30-second default.
   });
   template.hasResourceProperties("AWS::ApiGatewayV2::DomainName", {
     DomainName: "api.5q.io",

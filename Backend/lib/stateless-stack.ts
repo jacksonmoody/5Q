@@ -384,7 +384,8 @@ export class StatelessStack extends Stack {
       architecture: Architecture.ARM_64,
       role: executionRole,
       memorySize: 512,
-      timeout: Duration.seconds(15),
+      // Allow Aurora to resume while leaving time for the HTTP API to send the response.
+      timeout: Duration.seconds(27),
       ephemeralStorageSize: Size.mebibytes(512),
       environment: { ...commonEnvironment, ...optionalApiEnvironment },
       bundling: {
