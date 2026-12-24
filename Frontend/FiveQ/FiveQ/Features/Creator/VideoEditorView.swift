@@ -9,7 +9,7 @@ import SwiftUI
 struct VideoEditorView: View {
     let model: CreatorModel
     let close: () -> Void
-    let preview: () -> Void
+    let preview: (EditorPlayback) -> Void
     let continueRecording: () -> Void
 
     @State private var confirmPublish = false
@@ -21,7 +21,6 @@ struct VideoEditorView: View {
     @State private var sampleTime: Int?
     @State private var request: Int?
     @State private var demo: Demo?
-    @State private var muted = false
     @State private var showMusic = false
     @State private var showMix = false
     @State private var photoItem: PhotosPickerItem?
@@ -282,7 +281,7 @@ struct VideoEditorView: View {
             Button {
                 stopDemo()
                 playback.pause()
-                preview()
+                preview(playback)
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.body.weight(.medium))
@@ -418,14 +417,11 @@ struct VideoEditorView: View {
                 .monospacedDigit().font(.caption)
                 .foregroundStyle(FiveQColor.secondary)
                 .layoutPriority(1)
-            Button {
-                muted.toggle()
-                playback.player.isMuted = muted
-            } label: {
-                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            Button(action: playback.toggleMute) {
+                Image(systemName: playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.subheadline).frame(width: 38, height: 44).contentShape(.rect)
             }
-            .accessibilityLabel(muted ? "Unmute preview" : "Mute preview")
+            .accessibilityLabel(playback.isMuted ? "Unmute preview" : "Mute preview")
         }
         .padding(.leading, 14).padding(.trailing, 6)
         .frame(maxWidth: .infinity)

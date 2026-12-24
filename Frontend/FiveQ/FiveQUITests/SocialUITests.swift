@@ -108,7 +108,7 @@ final class SocialUITests: XCTestCase {
         try checkRotation()
         let draft = "Why"
         let keyboard = app.keyboards.firstMatch
-        if keyboard.exists && keyboard.keys["W"].exists {
+        if keyboard.exists, keyboard.keys["W"].exists, keyboard.keys["W"].isHittable {
             for key in draft { keyboard.keys[String(key)].tap() }
         } else {
             question.typeText(draft)
@@ -118,7 +118,7 @@ final class SocialUITests: XCTestCase {
         XCTAssertLessThan(try changedPixels(since: typing), 10)
         XCTAssertEqual(question.value as? String, draft)
         XCTAssertTrue(send.isEnabled)
-        if keyboard.exists && keyboard.keys["delete"].exists {
+        if keyboard.exists, keyboard.keys["delete"].exists, keyboard.keys["delete"].isHittable {
             for _ in draft { keyboard.keys["delete"].tap() }
         } else {
             question.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.count))
@@ -217,13 +217,14 @@ final class SocialUITests: XCTestCase {
             add(XCTAttachment(screenshot: app.screenshot()))
         }
         let close = app.buttons.matching(
-            NSPredicate(format: "label == 'Close' OR label == 'Cancel'")
+            NSPredicate(format: "label IN %@", ["Close", "Cancel", "Dismiss"])
         ).firstMatch
-        if close.exists {
-            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        if close.wait(for: \.isHittable, toEqual: true, timeout: 2) {
             close.tap()
         } else {
-            app.sheets.firstMatch.swipeDown()
+            // iOS 26 can expose the activity view without an XCUIElementTypeSheet.
+            // Start the dismissal gesture inside the visible share actions.
+            copy.swipeDown()
         }
         XCTAssertTrue(copy.waitForNonExistence(timeout: 6))
         XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 6))

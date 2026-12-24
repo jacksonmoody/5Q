@@ -314,7 +314,7 @@ struct CreatorView: View {
     let highlightedQuestionID: UUID?
     let dependencies: AppDependencies
     @State private var model: CreatorModel
-    @State private var showingPreview = false
+    @State private var previewPlayback: EditorPlayback?
     @State private var recordingPresentation: AnswerRecordingPresentation?
     @Environment(\.dismiss) private var dismiss
 
@@ -343,7 +343,7 @@ struct CreatorView: View {
                 VideoEditorView(
                     model: model,
                     close: closeVideo,
-                    preview: { showingPreview = true },
+                    preview: { previewPlayback = $0 },
                     continueRecording: startRecordingMissingAnswers
                 )
             }
@@ -351,10 +351,11 @@ struct CreatorView: View {
         .background(FiveQColor.canvas)
         .navigationTitle(model.recipe.chapters.isEmpty ? "Answer" : "Edit Video")
         .task { await model.load() }
-        .fullScreenCover(isPresented: $showingPreview) {
+        .fullScreenCover(item: $previewPlayback) { playback in
             CreatorPreviewView(
                 recipe: model.recipe,
-                builder: dependencies.compositionBuilder
+                builder: dependencies.compositionBuilder,
+                playback: playback
             )
         }
         .fullScreenCover(item: $recordingPresentation) { presentation in
@@ -378,6 +379,25 @@ struct CreatorView: View {
                         .disabled(model.isLoading)
                 }
                 .listRowBackground(Color.clear)
+            }
+            if !model.savedDrafts.isEmpty {
+                Section {
+                    ForEach(model.savedDrafts) { draft in
+                        NavigationLink(value: FiveQRoute.creator(draft.id)) {
+                            SavedDraftRow(draft: draft)
+                        }
+                        .accessibilityIdentifier("answer.draft.\(draft.id.uuidString)")
+                        .fiveQListRow()
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button("Delete", role: .destructive) {
+                                model.deleteDraft(draft)
+                            }
+                            .accessibilityLabel("Delete draft")
+                        }
+                    }
+                } header: {
+                    FiveQSectionHeader("Saved Drafts")
+                }
             }
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: FiveQSpacing.medium) {
@@ -446,25 +466,6 @@ struct CreatorView: View {
                     .listRowBackground(Color.clear)
                 }
             }
-            if !model.savedDrafts.isEmpty {
-                Section {
-                    ForEach(model.savedDrafts) { draft in
-                        NavigationLink(value: FiveQRoute.creator(draft.id)) {
-                            SavedDraftRow(draft: draft)
-                        }
-                        .accessibilityIdentifier("answer.draft.\(draft.id.uuidString)")
-                        .fiveQListRow()
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button("Delete", role: .destructive) {
-                                model.deleteDraft(draft)
-                            }
-                            .accessibilityLabel("Delete draft")
-                        }
-                    }
-                } header: {
-                    FiveQSectionHeader("Saved Drafts")
-                }
-            }
         }
         .fiveQScreenBackground()
         .refreshable { await model.refresh() }
@@ -493,6 +494,7 @@ struct CreatorView: View {
             .padding(.horizontal, FiveQSpacing.medium)
             .padding(.top, FiveQSpacing.small)
             .padding(.bottom, FiveQSpacing.medium)
+            .background(FiveQColor.canvas.ignoresSafeArea(edges: .bottom))
         }
     }
 
@@ -639,6 +641,7 @@ private struct SavedDraftRow: View {
 private struct CreatorPreviewView: View {
     let recipe: EditRecipe
     let builder: MediaCompositionBuilder
+    let playback: EditorPlayback
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var player: AVPlayer?
@@ -674,7 +677,7 @@ private struct CreatorPreviewView: View {
                     let item = AVPlayerItem(asset: built.composition)
                     item.videoComposition = built.videoComposition
                     item.audioMix = built.audioMix
-                    player = AVPlayer(playerItem: item)
+                    player = playback.fullScreenPlayer(for: item)
                 } catch {
                     message = (error as? LocalizedError)?.errorDescription ?? "The composition could not be built."
                 }
@@ -708,7 +711,7 @@ private struct CreatorPreviewView: View {
     private func playPreview() {
         guard shouldResume, scenePhase == .active, let player else { return }
         do {
-            try PlaybackAudioSession.prepare(muted: false)
+            try PlaybackAudioSession.prepare(muted: player.isMuted)
             player.play()
         } catch {
             self.player = nil

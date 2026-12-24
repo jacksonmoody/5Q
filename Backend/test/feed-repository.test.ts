@@ -473,6 +473,9 @@ test("reel projection derives viewerHasLiked from the authenticated viewer", asy
     if (sql.includes("AS \"reel\"")) {
       assert.equal(parameters["viewerId"], viewerId);
       assert.match(sql, /FROM app\.reel_likes viewer_like/u);
+      assert.match(sql, /LEFT JOIN app\.profiles asker ON asker\.id = chapter\.asker_id/u);
+      assert.match(sql, /'avatarUrl', asker\.avatar_url/u);
+      assert.doesNotMatch(sql, /chapter\.asker_avatar_url/u);
       assert.match(sql, /chapter\.transition_accent_red/u);
       assert.match(sql, /chapter\.transition_accent_green/u);
       assert.match(sql, /chapter\.transition_accent_blue/u);

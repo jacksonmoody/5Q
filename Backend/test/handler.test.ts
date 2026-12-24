@@ -112,6 +112,24 @@ test("unknown routes return the shared error envelope", async () => {
   assert.equal(body.error.requestId, "request-123");
 });
 
+function savedProfile(request: UpsertProfileRequest, retiredAvatarUrl: string | null = null) {
+  return {
+    retiredAvatarUrl,
+    profile: {
+      id: "11111111-1111-4111-8111-111111111111",
+      handle: request.handle,
+      displayName: request.displayName,
+      avatarUrl: request.avatarUrl ?? null,
+      bio: null,
+      contactNameDiscoverable: true,
+      isFollowedByViewer: false,
+      followerCount: 0,
+      followingCount: 0,
+      createdAt: "2026-07-14T00:00:00.000Z",
+    },
+  };
+}
+
 test("profile upserts always derive a contact token despite a false legacy flag", async () => {
   let captured: {
     subject: string;
@@ -127,18 +145,7 @@ test("profile upserts always derive a contact token despite a false legacy flag"
         lookupToken: string,
       ) => {
         captured = { subject, request, lookupToken };
-        return {
-          id: "11111111-1111-4111-8111-111111111111",
-          handle: request.handle,
-          displayName: request.displayName,
-          avatarUrl: null,
-          bio: null,
-          contactNameDiscoverable: true,
-          isFollowedByViewer: false,
-          followerCount: 0,
-          followingCount: 0,
-          createdAt: "2026-07-14T00:00:00.000Z",
-        };
+        return savedProfile(request);
       },
     },
   } as unknown as HandlerDependencies;
@@ -187,18 +194,7 @@ test("profile upserts accept an omitted legacy discoverability flag", async () =
         _lookupToken: string,
       ) => {
         capturedRequest = request;
-        return {
-          id: "11111111-1111-4111-8111-111111111111",
-          handle: request.handle,
-          displayName: request.displayName,
-          avatarUrl: null,
-          bio: null,
-          contactNameDiscoverable: true,
-          isFollowedByViewer: false,
-          followerCount: 0,
-          followingCount: 0,
-          createdAt: "2026-07-14T00:00:00.000Z",
-        };
+        return savedProfile(request);
       },
     },
   } as unknown as HandlerDependencies;
@@ -216,8 +212,15 @@ test("profile-picture upload creation is authenticated and account-scoped", asyn
   let capturedSubject: string | undefined;
   const checksumSha256 = "c".repeat(64);
   const dependencies = {
+    repository: {
+      avatarState: async (subject: string) => {
+        assert.equal(subject, "cognito-subject");
+        return { avatarUrl: null, revision: "new" };
+      },
+    },
     avatarStore: {
-      sign: async (subject: string) => {
+      sign: async (subject: string, _request: unknown, revision: string) => {
+        assert.equal(revision, "new");
         capturedSubject = subject;
         return {
           avatarUrl: `https://media.example.com/avatars/account/profile.jpg?v=${checksumSha256}`,
@@ -267,29 +270,21 @@ test("profile updates reject profile-picture URLs not issued for the account", a
 });
 
 test("explicit profile-picture removal clears storage after saving the profile", async () => {
-  let removedSubject: string | undefined;
+  const previous = "https://media.example.com/avatars/account/profile.jpg?v=" + "b".repeat(64);
+  const removals: string[][] = [];
   const dependencies = {
     contactPepper: async () => "test-contact-pepper",
     avatarStore: {
-      owns: () => true,
-      remove: async (subject: string) => { removedSubject = subject; },
+      remove: async (subject: string, url: string) => {
+        removals.push([subject, url]);
+        throw new Error("Storage unavailable after commit");
+      },
     },
     repository: {
       upsertProfile: async (
         _subject: string,
         request: UpsertProfileRequest,
-      ) => ({
-        id: "11111111-1111-4111-8111-111111111111",
-        handle: request.handle,
-        displayName: request.displayName,
-        avatarUrl: null,
-        bio: null,
-        contactNameDiscoverable: true,
-        isFollowedByViewer: false,
-        followerCount: 0,
-        followingCount: 0,
-        createdAt: "2026-07-14T00:00:00.000Z",
-      }),
+      ) => savedProfile(request, previous),
     },
   } as unknown as HandlerDependencies;
 
@@ -300,7 +295,7 @@ test("explicit profile-picture removal clears storage after saving the profile",
   }), dependencies);
 
   assert.equal(response.statusCode, 200);
-  assert.equal(removedSubject, "cognito-subject");
+  assert.deepEqual(removals, [["cognito-subject", previous]]);
 });
 
 test("new questions retain their targeted push while idempotent replays do not", async () => {

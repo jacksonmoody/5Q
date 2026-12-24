@@ -77,7 +77,7 @@ function reelProjection(mediaBaseUrl: string): string {
             'id', chapter.asker_id::text,
             'handle', chapter.asker_handle,
             'displayName', chapter.asker_display_name,
-            'avatarUrl', chapter.asker_avatar_url
+            'avatarUrl', asker.avatar_url
           ),
           'timelineStartMs', chapter.timeline_start_ms,
           'titleDurationMs', chapter.title_duration_ms,
@@ -95,7 +95,9 @@ function reelProjection(mediaBaseUrl: string): string {
           'coverFrameMs', chapter.cover_frame_ms
         ) ORDER BY chapter.position
       )
-      FROM app.reel_chapters chapter WHERE chapter.reel_id = reel.id
+      FROM app.reel_chapters chapter
+      LEFT JOIN app.profiles asker ON asker.id = chapter.asker_id AND asker.account_state = 'active'
+      WHERE chapter.reel_id = reel.id
     ), '[]'::jsonb),
     'media', jsonb_build_object(
       'url', '${escapedMediaBaseUrl}/' || media.published_key,

@@ -352,28 +352,31 @@ public actor MediaCompositionBuilder {
         }
         // Held titles and transitions also run at the output cadence.
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(MediaOutputContract.framesPerSecond))
-        if #available(iOS 26, macOS 26, *) {
-            return AVVideoComposition(configuration: .init(
-                colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
-                colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2,
-                colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
-                customVideoCompositorClass: AnswerVideoCompositor.self,
-                frameDuration: frameDuration,
-                instructions: instructions,
-                renderSize: renderSize,
-                sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid
-            ))
+        #if os(macOS)
+        // Only the Mac package supports an OS older than version 26.
+        guard #available(macOS 26, *) else {
+            let result = AVMutableVideoComposition()
+            result.customVideoCompositorClass = AnswerVideoCompositor.self
+            result.instructions = instructions
+            result.renderSize = renderSize
+            result.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+            result.frameDuration = frameDuration
+            result.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            result.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            result.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+            return result.copy() as! AVVideoComposition
         }
-        let result = AVMutableVideoComposition()
-        result.customVideoCompositorClass = AnswerVideoCompositor.self
-        result.instructions = instructions
-        result.renderSize = renderSize
-        result.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
-        result.frameDuration = frameDuration
-        result.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        result.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        result.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        return result.copy() as! AVVideoComposition
+        #endif
+        return AVVideoComposition(configuration: .init(
+            colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
+            colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2,
+            colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
+            customVideoCompositorClass: AnswerVideoCompositor.self,
+            frameDuration: frameDuration,
+            instructions: instructions,
+            renderSize: renderSize,
+            sourceTrackIDForFrameTiming: kCMPersistentTrackID_Invalid
+        ))
     }
 
     private static func makeOverlays(

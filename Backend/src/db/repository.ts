@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { avatarUploadTarget } from "../avatar.js";
 import {
   chapterManifestSchema,
   profilePageSchema,
@@ -178,14 +179,17 @@ export class FiveQRepository {
     return requiredString(row, "id");
   }
 
-  public async getMe(subject: string): Promise<Profile> {
-    const rows = await this.database.query<Row>(`
+  public async getMe(subject: string, transaction?: DatabaseTransaction): Promise<Profile> {
+    const sql = `
       SELECT ${profileProjection("p", "p.id")} AS "profile"
       FROM app.profiles p
       WHERE p.cognito_sub = :subject AND p.account_state = 'active'
         AND p.handle IS NOT NULL AND p.display_name IS NOT NULL
       LIMIT 1
-    `, { subject }, { retryTransient: true });
+    `;
+    const rows = transaction
+      ? await transaction.query<Row>(sql, { subject })
+      : await this.database.query<Row>(sql, { subject }, { retryTransient: true });
     const row = rows[0];
     if (row === undefined) {
       throw new DomainError(404, "profile_not_found", "No completed profile exists.");
@@ -193,14 +197,56 @@ export class FiveQRepository {
     return profileSchema.parse(jsonColumn(row, "profile"));
   }
 
+  public async avatarState(
+    subject: string,
+    transaction?: DatabaseTransaction,
+  ): Promise<{ avatarUrl: string | null; revision: string }> {
+    // Include the writing transaction as well as the timestamp to distinguish
+    // rapid edits, even when both changes leave the profile without a picture.
+    const sql = `
+      SELECT p.avatar_url AS "avatarUrl",
+             concat_ws('-', CAST(p.id AS text), EXTRACT(epoch FROM p.updated_at),
+                       CAST(p.xmin AS text)) AS "revision"
+      FROM app.profiles p
+      WHERE p.cognito_sub = :subject
+      ${transaction ? "FOR UPDATE" : ""}
+    `;
+    const rows = transaction
+      ? await transaction.query<Row>(sql, { subject })
+      : await this.database.query<Row>(sql, { subject }, { retryTransient: true });
+    const row = rows[0];
+    if (!row) return { avatarUrl: null, revision: "new" };
+    return { avatarUrl: nullableString(row, "avatarUrl"), revision: requiredString(row, "revision") };
+  }
+
   public async upsertProfile(
     subject: string,
     request: UpsertProfileRequest,
     lookupTokenHex: string,
     tokenVersion = 1,
-  ): Promise<Profile> {
+  ): Promise<{ profile: Profile; retiredAvatarUrl: string | null }> {
     try {
-      await this.database.transaction(async (transaction) => {
+      return await this.database.transaction(async (transaction) => {
+        // Serialize initial profile creation too, when there is no row to lock.
+        await transaction.query(`
+          SELECT 1 AS "locked" FROM pg_advisory_xact_lock(hashtext(:lockKey))
+        `, { lockKey: `profile:${subject}` });
+        const current = await this.avatarState(subject, transaction);
+        const avatarUrl = request.removeAvatar ? null : request.avatarUrl ?? current.avatarUrl;
+        if (avatarUrl !== null && avatarUrl !== current.avatarUrl) {
+          // An unchanged URL (including a legacy profile.jpg) is a safe retry.
+          // A changed URL must have been staged against this exact revision.
+          const checksum = new URL(avatarUrl).searchParams.get("v") ?? "";
+          const target = avatarUploadTarget(
+            this.config.mediaBaseUrl, subject, current.revision, checksum,
+          );
+          if (avatarUrl !== target.avatarUrl) {
+            throw new DomainError(
+              409, "stale_avatar_upload", "Your profile changed. Upload the picture again.",
+              false, { avatarUrl: ["Upload the picture again before saving."] },
+            );
+          }
+        }
         const id = randomUUID();
         const rows = await transaction.query<Row>(`
           INSERT INTO app.profiles (
@@ -223,7 +269,7 @@ export class FiveQRepository {
           subject,
           handle: request.handle,
           displayName: request.displayName,
-          avatarUrl: request.avatarUrl ?? null,
+          avatarUrl,
           bio: request.bio ?? null,
           discoverable: true,
         });
@@ -239,6 +285,11 @@ export class FiveQRepository {
             CAST(:profileId AS uuid), :tokenVersion, decode(:lookupToken, 'hex')
           )
         `, { profileId, tokenVersion, lookupToken: lookupTokenHex });
+        const profile = await this.getMe(subject, transaction);
+        return {
+          profile,
+          retiredAvatarUrl: current.avatarUrl === profile.avatarUrl ? null : current.avatarUrl,
+        };
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -252,7 +303,6 @@ export class FiveQRepository {
       }
       throw error;
     }
-    return this.getMe(subject);
   }
 
   public async getProfile(subject: string, profileId: string): Promise<Profile> {

@@ -49,7 +49,7 @@ final class FeedModel {
         playback.setMuted(soundPreference.isMuted)
     }
 
-    func load() async {
+    func load(restoring reelID: UUID? = nil) async {
         guard !isLoading else { return }
         feedGeneration += 1
         let request = feedGeneration
@@ -60,13 +60,27 @@ final class FeedModel {
         isLoading = true
         defer { if feedGeneration == request { isLoading = false } }
         do {
-            let page = try await repository.feed(cursor: nil, limit: 20)
+            // Returning from a profile or video detail should preserve the
+            // selected video, but a changed follow list must still take effect.
+            let previousIndex = reels.firstIndex { $0.id == reelID }
+            let limit = (previousIndex ?? 0) < 20 ? 20 : 50
+            var page = try await repository.feed(cursor: nil, limit: limit)
             guard !Task.isCancelled, presentationGeneration == generation else { return }
-            reels = page.items
+            var refreshed = page.items
+            while let previousIndex, refreshed.count <= previousIndex,
+                  !refreshed.contains(where: { $0.id == reelID }),
+                  let cursor = page.nextCursor {
+                let next = try await repository.feed(cursor: cursor, limit: limit)
+                guard !Task.isCancelled, presentationGeneration == generation else { return }
+                guard !next.items.isEmpty, next.nextCursor != cursor else { break }
+                refreshed.append(contentsOf: next.items)
+                page = next
+            }
+            reels = refreshed
             nextCursor = page.nextCursor
             message = nil
-            if let first = reels.first {
-                await present(first)
+            if let target = reels.first(where: { $0.id == reelID }) ?? reels.first {
+                await present(target)
             } else {
                 stop()
             }
@@ -93,9 +107,9 @@ final class FeedModel {
         do {
             let page = try await repository.feed(cursor: cursor, limit: 20)
             guard !Task.isCancelled, feedGeneration == generation else { return }
-            let knownIDs = Set(reels.map(\.id))
-            reels.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
-            nextCursor = page.nextCursor
+            var knownIDs = Set(reels.map(\.id))
+            reels.append(contentsOf: page.items.filter { knownIDs.insert($0.id).inserted })
+            nextCursor = page.nextCursor == cursor ? nil : page.nextCursor
         } catch {
             guard !Task.isCancelled, feedGeneration == generation else { return }
             pageFailed = true
@@ -121,6 +135,7 @@ final class FeedModel {
                 session = cached
             } else {
                 session = try await repository.playbackSession(reelID: reel.id)
+                guard presentationGeneration == generation, activeReelID == reel.id else { return }
                 sessions[reel.id] = session
             }
             try await playback.present(
@@ -229,9 +244,9 @@ final class FeedModel {
         }
     }
 
-    func commentAdded(reelID: UUID) {
+    func updateCommentCount(_ count: Int, reelID: UUID) {
         updateReel(reelID) {
-            $0.updatingEngagement(commentCount: $0.commentCount + 1)
+            $0.updatingEngagement(commentCount: max($0.commentCount, count))
         }
     }
 
@@ -244,7 +259,7 @@ final class FeedModel {
                 )
             }
             guard result.reelID == reelID else { throw EngagementResponseError.mismatchedReel }
-            updateReel(reelID) { $0.updatingEngagement(shareCount: result.shareCount) }
+            updateReel(reelID) { $0.updatingEngagement(shareCount: max($0.shareCount, result.shareCount)) }
             message = nil
         } catch is CancellationError {
             return
@@ -418,6 +433,7 @@ struct FeedView: View {
     let openAsk: () -> Void
     @State private var model: FeedModel
     @State private var visibleReelID: UUID?
+    @State private var returningReelID: UUID?
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -486,7 +502,7 @@ struct FeedView: View {
                                         toggleLike: {
                                             Task { await model.toggleLike(reelID: reel.id) }
                                         },
-                                        commentAdded: { model.commentAdded(reelID: reel.id) },
+                                        commentCountChanged: { model.updateCommentCount($0, reelID: reel.id) },
                                         completedShare: { request in
                                             Task {
                                                 await model.recordCompletedShare(
@@ -499,8 +515,14 @@ struct FeedView: View {
                                         engagementPresentationChanged: {
                                             model.setEngagementOverlayPresented($0)
                                         },
-                                        openProfile: { router.navigate(to: .profile(reel.author.id)) },
-                                        openReel: { router.navigate(to: .reel(reel.id)) },
+                                        openProfile: {
+                                            returningReelID = reel.id
+                                            router.navigate(to: .profile(reel.author.id))
+                                        },
+                                        openReel: {
+                                            returningReelID = reel.id
+                                            router.navigate(to: .reel(reel.id))
+                                        },
                                         controlsInsets: viewport.safeAreaInsets,
                                         compactActions: pageHeight < 760 && pageWidth < pageHeight
                                     )
@@ -565,7 +587,9 @@ struct FeedView: View {
         .statusBarHidden(!model.reels.isEmpty)
         .task {
             model.setForeground(scenePhase == .active)
-            await model.load()
+            await model.load(restoring: returningReelID)
+            guard !Task.isCancelled else { return }
+            returningReelID = nil
             visibleReelID = model.activeReelID
         }
         .onChange(of: visibleReelID) { _, id in
@@ -646,7 +670,7 @@ private struct ReelPage: View {
     let isLikePending: Bool
     let isMuted: Bool
     let toggleLike: () -> Void
-    let commentAdded: @MainActor () -> Void
+    let commentCountChanged: @MainActor (Int) -> Void
     let completedShare: @MainActor (ReelShareRequest) -> Void
     let toggleSound: () -> Void
     let engagementPresentationChanged: (Bool) -> Void
@@ -754,7 +778,8 @@ private struct ReelPage: View {
                 CommentsSheet(
                     reelID: reelID,
                     repository: engagement,
-                    onCommentAdded: commentAdded
+                    commentCount: reel.commentCount,
+                    onCommentCountChange: commentCountChanged
                 )
             case let .share(request):
                 ReelShareSheet(request: request, onCompleted: completedShare)
@@ -801,7 +826,7 @@ struct ProfileReelPlayerView: View {
                     isLikePending: model.isLikePending,
                     isMuted: model.isMuted,
                     toggleLike: { Task { await model.toggleLike() } },
-                    commentAdded: { model.commentAdded() },
+                    commentCountChanged: { model.updateCommentCount($0, reelID: reel.id) },
                     completedShare: { request in
                         Task { await model.recordCompletedShare(request) }
                     },
@@ -864,6 +889,8 @@ final class ReelDetailModel {
     var player: AVPlayer?
     private(set) var playbackError: String?
     private(set) var isLikePending = false
+    private(set) var checkingFollowUpID: UUID?
+    var followUpToConfirm: UUID?
     var isMuted: Bool { soundPreference.isMuted }
     var message: String?
     private let repository: any ReelRepository
@@ -895,10 +922,11 @@ final class ReelDetailModel {
     }
 
     func load(id: UUID) async {
-        presentationGeneration += 1
+        stop()
         let generation = presentationGeneration
         playbackError = nil
-        if reel?.id != id { reel = nil }
+        message = nil
+        reel = nil
         reelID = id
         didRecordView = false
         isRecordingView = false
@@ -907,6 +935,7 @@ final class ReelDetailModel {
             async let loadedSession = repository.playbackSession(reelID: id)
             let (reel, session) = try await (loadedReel, loadedSession)
             guard presentationGeneration == generation, reelID == id else { return }
+            guard reel.id == id, session.reelID == id else { throw EngagementResponseError.mismatchedReel }
             self.reel = reel
             failureRecoveryAttempted = false
             try await install(
@@ -922,10 +951,6 @@ final class ReelDetailModel {
 
     func retryPlayback() async {
         guard playbackError != nil, let reelID else { return }
-        refreshTask?.cancel()
-        playback.pause()
-        player = nil
-        session = nil
         await load(id: reelID)
     }
 
@@ -945,13 +970,14 @@ final class ReelDetailModel {
 
     func toggleLike() async {
         guard !isLikePending, let original = reel else { return }
+        let generation = presentationGeneration
         let liked = !original.viewerHasLiked
         reel = original.updatingEngagement(
             likeCount: max(0, original.likeCount + (liked ? 1 : -1)),
             viewerHasLiked: liked
         )
         isLikePending = true
-        defer { isLikePending = false }
+        defer { if generation == presentationGeneration { isLikePending = false } }
         let idempotencyKey = UUID()
         do {
             let result = try await EngagementRetry.once {
@@ -961,6 +987,7 @@ final class ReelDetailModel {
                     idempotencyKey: idempotencyKey
                 )
             }
+            guard generation == presentationGeneration, reel?.id == original.id else { return }
             guard result.reelID == original.id else {
                 throw EngagementResponseError.mismatchedReel
             }
@@ -970,19 +997,64 @@ final class ReelDetailModel {
             )
             message = nil
         } catch is CancellationError {
-            rollbackLike(to: original)
+            if generation == presentationGeneration { rollbackLike(to: original) }
         } catch {
+            guard generation == presentationGeneration else { return }
             rollbackLike(to: original)
             message = "Your like could not be saved. Please try again."
         }
     }
 
-    func commentAdded() {
-        reel = reel?.updatingEngagement(commentCount: (reel?.commentCount ?? 0) + 1)
+    func updateCommentCount(_ count: Int, reelID: UUID) {
+        guard let reel, reel.id == reelID, count > reel.commentCount else { return }
+        self.reel = reel.updatingEngagement(commentCount: count)
+    }
+
+    func prepareFollowUp(
+        chapterID: UUID,
+        profiles: any ProfileRepository,
+        confirmedFollow: Bool = false
+    ) async -> AppSheet? {
+        guard let reel, reel.id == reelID, checkingFollowUpID == nil,
+              reel.chapters.contains(where: { $0.id == chapterID }) else { return nil }
+        let generation = presentationGeneration
+        checkingFollowUpID = chapterID
+        followUpToConfirm = nil
+        message = nil
+        defer { if generation == presentationGeneration { checkingFollowUpID = nil } }
+        do {
+            // Shared video links are readable even if you don't follow the
+            // author. Check before accepting a draft the server would reject.
+            let author: ProfileSummary
+            if confirmedFollow {
+                let result = try await profiles.setFollowing(profileID: reel.author.id, following: true)
+                guard generation == presentationGeneration, !Task.isCancelled else { return nil }
+                guard result.profileID == reel.author.id, result.following else {
+                    message = "Couldn’t follow this person. Please try again."
+                    return nil
+                }
+                author = reel.author
+            } else {
+                let profile = try await profiles.profile(id: reel.author.id)
+                guard generation == presentationGeneration, !Task.isCancelled else { return nil }
+                guard profile.id == reel.author.id else { return nil }
+                guard profile.isFollowedByViewer else {
+                    followUpToConfirm = chapterID
+                    return nil
+                }
+                author = profile.summary
+            }
+            return .ask(recipient: author, sourceChapterID: chapterID)
+        } catch {
+            guard generation == presentationGeneration, !Task.isCancelled else { return nil }
+            message = "Couldn’t start a follow-up. Please try again."
+            return nil
+        }
     }
 
     func recordCompletedShare(_ request: ReelShareRequest) async {
         guard request.reelID == reel?.id else { return }
+        let generation = presentationGeneration
         do {
             let result = try await EngagementRetry.once {
                 try await self.engagement.recordShare(
@@ -990,14 +1062,18 @@ final class ReelDetailModel {
                     idempotencyKey: request.idempotencyKey
                 )
             }
+            guard generation == presentationGeneration, reel?.id == request.reelID else { return }
             guard result.reelID == request.reelID else {
                 throw EngagementResponseError.mismatchedReel
             }
-            reel = reel?.updatingEngagement(shareCount: result.shareCount)
+            if let reel {
+                self.reel = reel.updatingEngagement(shareCount: max(reel.shareCount, result.shareCount))
+            }
             message = nil
         } catch is CancellationError {
             return
         } catch {
+            guard generation == presentationGeneration else { return }
             message = "The video was shared, but the share count could not be updated."
         }
     }
@@ -1024,6 +1100,10 @@ final class ReelDetailModel {
         player = nil
         session = nil
         reelID = nil
+        isRefreshing = false
+        isLikePending = false
+        checkingFollowUpID = nil
+        followUpToConfirm = nil
     }
 
     private func install(
@@ -1043,6 +1123,7 @@ final class ReelDetailModel {
                 )
             },
             onFailure: { [weak self] _ in
+                guard self?.presentationGeneration == generation else { return }
                 await self?.recoverPlaybackFailure()
             },
             shouldPresent: { [weak self] in
@@ -1071,12 +1152,13 @@ final class ReelDetailModel {
               !isRecordingView
         else { return }
         isRecordingView = true
-        defer { isRecordingView = false }
+        let generation = presentationGeneration
+        defer { if generation == presentationGeneration { isRecordingView = false } }
         do {
             let result = try await EngagementRetry.once {
                 try await self.engagement.recordView(reelID: reelID)
             }
-            guard result.reelID == reelID else { return }
+            guard generation == presentationGeneration, result.reelID == reelID else { return }
             didRecordView = true
             reel = reel?.updatingEngagement(uniqueViewCount: result.uniqueViewCount)
         } catch {
@@ -1085,6 +1167,7 @@ final class ReelDetailModel {
     }
 
     private func rollbackLike(to original: Reel) {
+        guard reel?.id == original.id else { return }
         reel = reel?.updatingEngagement(
             likeCount: original.likeCount,
             viewerHasLiked: original.viewerHasLiked
@@ -1105,7 +1188,7 @@ final class ReelDetailModel {
         guard !isRefreshing, let reelID else { return }
         let generation = presentationGeneration
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer { if generation == presentationGeneration { isRefreshing = false } }
         do {
             let refreshed = try await repository.playbackSession(reelID: reelID)
             guard presentationGeneration == generation, self.reelID == reelID else { return }
@@ -1178,6 +1261,17 @@ struct ReelDetailView: View {
         .fiveQScreenBackground()
         .navigationTitle("Video")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Follow to ask a question?", isPresented: Binding(
+            get: { model.followUpToConfirm != nil },
+            set: { if !$0 { model.followUpToConfirm = nil } }
+        ), presenting: model.followUpToConfirm) { chapterID in
+            Button("Follow and Ask") { startFollowUp(chapterID, confirmedFollow: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            if let author = model.reel?.author {
+                Text("You need to follow @\(author.handle) to ask a follow-up.")
+            }
+        }
         .task(id: reelID) {
             model.setForeground(scenePhase == .active)
             await model.load(id: reelID)
@@ -1188,7 +1282,8 @@ struct ReelDetailView: View {
                 CommentsSheet(
                     reelID: reelID,
                     repository: dependencies.repository,
-                    onCommentAdded: { model.commentAdded() }
+                    commentCount: model.reel?.commentCount ?? 0,
+                    onCommentCountChange: { model.updateCommentCount($0, reelID: reelID) }
                 )
             case let .share(request):
                 ReelShareSheet(request: request) { request in
@@ -1196,13 +1291,27 @@ struct ReelDetailView: View {
                 }
             }
         }
-        .onChange(of: presentedSheet != nil || router.sheet != nil) { _, presented in
+        .onChange(of: presentedSheet != nil || router.sheet != nil
+            || model.followUpToConfirm != nil || model.checkingFollowUpID != nil
+        ) { _, presented in
             model.setEngagementOverlayPresented(presented)
         }
         .onChange(of: scenePhase) { _, phase in
             model.setForeground(phase == .active)
         }
         .onDisappear { model.stop() }
+    }
+
+    private func startFollowUp(_ chapterID: UUID, confirmedFollow: Bool = false) {
+        Task {
+            if let sheet = await model.prepareFollowUp(
+                chapterID: chapterID,
+                profiles: dependencies.repository,
+                confirmedFollow: confirmedFollow
+            ), router.sheet == nil, presentedSheet == nil {
+                router.sheet = sheet
+            }
+        }
     }
 
     @ViewBuilder
@@ -1277,12 +1386,17 @@ struct ReelDetailView: View {
                                     .font(.caption)
                                     .foregroundStyle(FiveQColor.secondary)
                                 if let viewerProfileID, viewerProfileID != reel.author.id {
-                                    Button("Ask a Follow-Up") {
-                                        router.sheet = .ask(
-                                            recipient: reel.author,
-                                            sourceChapterID: chapter.id
-                                        )
+                                    Button {
+                                        startFollowUp(chapter.id)
+                                    } label: {
+                                        HStack {
+                                            Text("Ask a Follow-Up")
+                                            if model.checkingFollowUpID == chapter.id {
+                                                ProgressView().controlSize(.small)
+                                            }
+                                        }
                                     }
+                                    .disabled(model.checkingFollowUpID != nil)
                                     .buttonStyle(.borderless)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(FiveQColor.action)

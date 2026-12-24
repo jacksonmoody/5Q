@@ -46,11 +46,20 @@ final class CommentsModel {
 
     private let reelID: UUID
     private let repository: any EngagementRepository
+    private var commentCount: Int
+    private let onCommentCountChange: @MainActor (Int) -> Void
     private var pendingSubmission: PendingCommentSubmission?
 
-    init(reelID: UUID, repository: any EngagementRepository) {
+    init(
+        reelID: UUID,
+        repository: any EngagementRepository,
+        commentCount: Int = 0,
+        onCommentCountChange: @escaping @MainActor (Int) -> Void = { _ in }
+    ) {
         self.reelID = reelID
         self.repository = repository
+        self.commentCount = commentCount
+        self.onCommentCountChange = onCommentCountChange
     }
 
     func load() async {
@@ -64,6 +73,7 @@ final class CommentsModel {
             comments = Self.chronological(page.items)
             nextCursor = page.nextCursor
             hasLoaded = true
+            reconcileCount()
         } catch is CancellationError {
             return
         } catch {
@@ -87,6 +97,7 @@ final class CommentsModel {
             comments.append(contentsOf: page.items.filter { knownIDs.insert($0.id).inserted })
             comments = Self.chronological(comments)
             self.nextCursor = page.nextCursor == nextCursor ? nil : page.nextCursor
+            reconcileCount()
         } catch is CancellationError {
             return
         } catch {
@@ -130,6 +141,7 @@ final class CommentsModel {
             if !comments.contains(where: { $0.id == comment.id }) {
                 comments.append(comment)
                 comments = Self.chronological(comments)
+                reconcileCount(posted: true)
             }
             pendingSubmission = nil
             message = nil
@@ -140,6 +152,15 @@ final class CommentsModel {
             message = "We couldn’t confirm your comment was posted. Please try again."
             return nil
         }
+    }
+
+    private func reconcileCount(posted: Bool = false) {
+        // A partial page is a lower bound. A concurrent page can also contain
+        // our own post before the send response reaches the device.
+        let count = max(comments.count, commentCount + (posted ? 1 : 0))
+        guard count > commentCount else { return }
+        commentCount = count
+        onCommentCountChange(count)
     }
 
     private static func chronological(_ comments: [ReelComment]) -> [ReelComment] {
@@ -158,9 +179,6 @@ private struct PendingCommentSubmission {
 }
 
 struct CommentsSheet: View {
-    let reelID: UUID
-    let onCommentAdded: @MainActor () -> Void
-
     @State private var model: CommentsModel
     @State private var draft = ""
     @State private var postedCommentID: UUID?
@@ -172,11 +190,15 @@ struct CommentsSheet: View {
     init(
         reelID: UUID,
         repository: any EngagementRepository,
-        onCommentAdded: @escaping @MainActor () -> Void
+        commentCount: Int = 0,
+        onCommentCountChange: @escaping @MainActor (Int) -> Void
     ) {
-        self.reelID = reelID
-        self.onCommentAdded = onCommentAdded
-        _model = State(initialValue: CommentsModel(reelID: reelID, repository: repository))
+        _model = State(initialValue: CommentsModel(
+            reelID: reelID,
+            repository: repository,
+            commentCount: commentCount,
+            onCommentCountChange: onCommentCountChange
+        ))
     }
 
     var body: some View {
@@ -373,7 +395,6 @@ struct CommentsSheet: View {
             guard let comment = await model.send(text) else { return }
             if draft == text { draft = "" }
             postedCommentID = comment.id
-            onCommentAdded()
         }
     }
 }

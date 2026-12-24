@@ -13,12 +13,13 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { avatarUploadTarget, ownedAvatarKey } from "./avatar.js";
 import type {
   CreateAvatarUploadRequest,
   CreateUploadRequest,
 } from "./contracts.js";
 import type { RuntimeConfig } from "./runtime-config.js";
-import { sha256Hex, type SecureParameterProvider } from "./security.js";
+import type { SecureParameterProvider } from "./security.js";
 
 export interface UploadDescriptor {
   readonly url: string;
@@ -93,8 +94,11 @@ export class AvatarObjectStore {
   public async sign(
     subject: string,
     request: CreateAvatarUploadRequest,
+    revision: string,
   ): Promise<AvatarUploadDescriptor> {
-    const key = this.keyFor(subject);
+    const { key, avatarUrl } = avatarUploadTarget(
+      this.config.mediaBaseUrl, subject, revision, request.checksumSha256,
+    );
     const checksumBase64 = Buffer.from(request.checksumSha256, "hex").toString("base64");
     const requiredHeaders: Record<string, string> = {
       "content-length": String(request.byteLength),
@@ -121,10 +125,8 @@ export class AvatarObjectStore {
     const expiresAt = new Date(
       Date.now() + this.config.uploadUrlTtlSeconds * 1_000,
     ).toISOString();
-    const avatarUrl = new URL(key, `${this.config.mediaBaseUrl}/`);
-    avatarUrl.searchParams.set("v", request.checksumSha256);
     return {
-      avatarUrl: avatarUrl.toString(),
+      avatarUrl,
       upload: {
         url,
         method: "PUT",
@@ -135,30 +137,16 @@ export class AvatarObjectStore {
   }
 
   public owns(subject: string, avatarUrl: string): boolean {
-    try {
-      const actual = new URL(avatarUrl);
-      const expected = new URL(this.keyFor(subject), `${this.config.mediaBaseUrl}/`);
-      const versions = actual.searchParams.getAll("v");
-      return actual.origin === expected.origin
-        && actual.pathname === expected.pathname
-        && actual.hash.length === 0
-        && [...actual.searchParams.keys()].every((key) => key === "v")
-        && versions.length === 1
-        && /^[0-9a-f]{64}$/u.test(versions[0] ?? "");
-    } catch {
-      return false;
-    }
+    return ownedAvatarKey(this.config.mediaBaseUrl, subject, avatarUrl) !== undefined;
   }
 
-  public async remove(subject: string): Promise<void> {
+  public async remove(subject: string, avatarUrl: string): Promise<void> {
+    const key = ownedAvatarKey(this.config.mediaBaseUrl, subject, avatarUrl);
+    if (key === undefined) return;
     await this.client.send(new DeleteObjectCommand({
       Bucket: this.config.mediaBucketName,
-      Key: this.keyFor(subject),
+      Key: key,
     }));
-  }
-
-  private keyFor(subject: string): string {
-    return `avatars/${sha256Hex(subject)}/profile.jpg`;
   }
 }
 

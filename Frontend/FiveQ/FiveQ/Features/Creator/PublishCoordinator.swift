@@ -24,9 +24,13 @@ final class PublishCoordinator {
     private(set) var message: String?
 
     private let dependencies: AppDependencies
+    private let repository: any PublishRepository
     private var activeTask: Task<Void, Never>?
 
-    init(dependencies: AppDependencies) { self.dependencies = dependencies }
+    init(dependencies: AppDependencies, repository: (any PublishRepository)? = nil) {
+        self.dependencies = dependencies
+        self.repository = repository ?? dependencies.repository
+    }
 
     func displayJob(for recipeID: UUID) {
         guard activeTask == nil else { return }
@@ -37,12 +41,13 @@ final class PublishCoordinator {
 
     func publish(recipe: EditRecipe) {
         guard !isLocked else { return }
+        message = nil
         activeTask = Task {
             defer { activeTask = nil }
             do {
                 _ = try MediaTimelineBuilder.build(for: recipe)
-                if let prior = currentJob, prior.recipeID == recipe.id,
-                   let id = prior.attemptID, prior.stage != .canceled {
+                // Local cancellation can finish before the server releases its lease.
+                if let prior = currentJob, prior.recipeID == recipe.id, let id = prior.attemptID {
                     guard try await releasePriorAttempt(id, job: prior) else { return }
                 }
                 try dependencies.persistence.save(recipe: recipe)
@@ -59,7 +64,7 @@ final class PublishCoordinator {
     // A fresh publish must release that reservation, or resume displaying
     // the existing publication if the upload already made it through.
     private func releasePriorAttempt(_ id: UUID, job: PublishJobRecord) async throws -> Bool {
-        let prior = try await dependencies.repository.attempt(id: id)
+        let prior = try await repository.attempt(id: id)
         switch prior.state {
         case .succeeded:
             update(job: job, stage: .succeeded, fraction: 1)
@@ -68,7 +73,7 @@ final class PublishCoordinator {
             update(job: job, stage: .validating, fraction: 1)
             return false
         case .waitingForUpload:
-            let result = try await dependencies.repository.cancelAttempt(id: id)
+            let result = try await repository.cancelAttempt(id: id)
             guard result.state == .canceled else {
                 message = "The previous upload is still finishing. Please try again."
                 return false
@@ -109,18 +114,20 @@ final class PublishCoordinator {
             await dependencies.uploads.cancel(publishJobID: job.id)
             if let attemptID = job.attemptID {
                 do {
-                    let attempt = try await dependencies.repository.cancelAttempt(id: attemptID)
+                    let attempt = try await repository.cancelAttempt(id: attemptID)
                     if attempt.state == .succeeded {
                         update(job: job, stage: .succeeded, fraction: 1)
                     } else {
                         update(job: job, stage: .canceled, fraction: job.progressFraction)
                     }
                 } catch {
-                    if let attempt = try? await dependencies.repository.attempt(id: attemptID),
-                       attempt.state == .succeeded
-                    {
+                    let attempt = try? await repository.attempt(id: attemptID)
+                    switch attempt?.state {
+                    case .succeeded:
                         update(job: job, stage: .succeeded, fraction: 1)
-                    } else {
+                    case .canceled:
+                        update(job: job, stage: .canceled, fraction: job.progressFraction)
+                    default:
                         message = "Cancellation could not be confirmed. The job remains recoverable."
                     }
                 }
@@ -158,12 +165,12 @@ final class PublishCoordinator {
             }
             let attempt: PublishAttempt
             if let existingAttemptID {
-                let existing = try await dependencies.repository.attempt(id: existingAttemptID)
+                let existing = try await repository.attempt(id: existingAttemptID)
                 switch existing.state {
                 case .failed, .expired:
-                    attempt = try await dependencies.repository.retryAttempt(id: existingAttemptID)
+                    attempt = try await repository.retryAttempt(id: existingAttemptID)
                 case .canceled:
-                    attempt = try await dependencies.repository.createAttempt(
+                    attempt = try await repository.createAttempt(
                         chapters: manifests,
                         idempotencyKey: UUID()
                     )
@@ -174,22 +181,23 @@ final class PublishCoordinator {
                         // Some servers materialize expiry lazily. A fresh
                         // attempt can safely reacquire leases that are already
                         // expired without depending on that transition.
-                        attempt = try await dependencies.repository.createAttempt(
+                        attempt = try await repository.createAttempt(
                             chapters: manifests,
                             idempotencyKey: UUID()
                         )
                         job.attemptID = attempt.id
                         try dependencies.persistence.saveChanges()
                     } else {
-                        attempt = try await dependencies.repository.renewAttempt(id: existingAttemptID)
+                        attempt = try await repository.renewAttempt(id: existingAttemptID)
                     }
                 case .validating, .succeeded:
-                    await reconcileValidation(job)
+                    // Persist the authoritative response before another request can fail.
+                    update(job: job, stage: existing.state == .succeeded ? .succeeded : .validating, fraction: 1)
                     ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: true)
                     return
                 }
             } else {
-                attempt = try await dependencies.repository.createAttempt(
+                attempt = try await repository.createAttempt(
                     chapters: manifests,
                     idempotencyKey: job.id
                 )
@@ -200,7 +208,7 @@ final class PublishCoordinator {
             try Task.checkCancellation()
             update(job: job, stage: .exporting, fraction: 0.1)
             progress.completedUnitCount = 10
-            exportLeaseRenewalTask = Task { [publishing = dependencies.repository] in
+            exportLeaseRenewalTask = Task { [publishing = repository] in
                 while !Task.isCancelled {
                     do {
                         try await Task.sleep(for: .seconds(5 * 60))
@@ -223,8 +231,8 @@ final class PublishCoordinator {
             exportLeaseRenewalTask?.cancel()
             exportLeaseRenewalTask = nil
 
-            _ = try await dependencies.repository.renewAttempt(id: attempt.id)
-            let upload = try await dependencies.repository.createUpload(
+            _ = try await repository.renewAttempt(id: attempt.id)
+            let upload = try await repository.createUpload(
                 attemptID: attempt.id,
                 byteLength: prepared.byteLength,
                 checksumSHA256: prepared.checksum
@@ -246,7 +254,7 @@ final class PublishCoordinator {
             if Task.isCancelled || error is CancellationError {
                 update(job: job, stage: .canceled, fraction: job.progressFraction)
                 if let attemptID = job.attemptID {
-                    Task { _ = try? await dependencies.repository.cancelAttempt(id: attemptID) }
+                    Task { _ = try? await repository.cancelAttempt(id: attemptID) }
                 }
                 ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: false)
                 return
@@ -318,26 +326,9 @@ final class PublishCoordinator {
         return (destination, export.container.byteCount, export.container.sha256)
     }
 
-    private func reconcileValidation(_ job: PublishJobRecord) async {
-        guard let attemptID = job.attemptID,
-              let attempt = try? await dependencies.repository.attempt(id: attemptID)
-        else { return }
-        switch attempt.state {
-        case .succeeded:
-            update(job: job, stage: .succeeded, fraction: 1)
-        case .failed, .expired, .canceled:
-            update(job: job, stage: .failed, fraction: job.progressFraction)
-            job.lastErrorCode = attempt.errorCode ?? attempt.state.rawValue
-            try? dependencies.persistence.saveChanges()
-        case .validating:
-            update(job: job, stage: .validating, fraction: 1)
-        case .waitingForUpload:
-            break
-        }
-    }
-
     private func update(job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
         job.stage = stage
+        if stage != .failed { job.lastErrorCode = nil }
         job.progressFraction = fraction
         job.updatedAt = .now
         try? dependencies.persistence.saveChanges()

@@ -59,7 +59,9 @@ final class SessionController {
     private let credentials: CredentialVault
     private var refreshTask: Task<Void, Never>?
     private var restoreRetryTask: Task<Void, Never>?
-    private var isRefreshingToken = false
+    // Foreground refreshes can outlive sign-out, even if the timer was canceled.
+    private var sessionID = UUID()
+    private var refreshingSessionID: UUID?
 
     convenience init(dependencies: AppDependencies) {
         self.init(
@@ -82,6 +84,7 @@ final class SessionController {
 
     func restore() async {
         guard case .restoring = phase, !isWorking else { return }
+        let id = sessionID
         isWorking = true
         defer { isWorking = false }
         restoreRetryTask?.cancel()
@@ -91,15 +94,17 @@ final class SessionController {
             // A profile request may have failed after a successful sign-in.
             // Retry that request without rotating valid credentials again.
             if await credentials.accessToken() != nil {
-                try await loadProfileAfterAuthentication()
+                try await loadProfileAfterAuthentication(for: id)
             } else if let refreshToken = try await credentials.storedRefreshToken() {
                 let tokens = try await auth.refresh(refreshToken: refreshToken)
+                guard sessionID == id else { return }
                 try await credentials.install(tokens)
-                try await loadProfileAfterAuthentication()
+                try await loadProfileAfterAuthentication(for: id)
             } else {
                 phase = .signedOut(.welcome)
             }
         } catch {
+            guard sessionID == id else { return }
             await handleRestoreFailure(error)
         }
     }
@@ -146,6 +151,8 @@ final class SessionController {
 
     func signIn(email: String, password: String) async {
         await perform {
+            let id = UUID()
+            sessionID = id
             let normalizedEmail = Self.normalizedEmail(email)
             let tokens: AuthTokens
             do {
@@ -162,15 +169,18 @@ final class SessionController {
                 }
                 throw error
             }
+            guard sessionID == id else { throw CancellationError() }
             try await credentials.install(tokens)
+            guard sessionID == id else { throw CancellationError() }
             suggestedEmail = normalizedEmail
             pendingConfirmationEmail = nil
             recoveryEmail = nil
             recoveryAvailableAt = nil
             resendAvailableAt = nil
             do {
-                try await loadProfileAfterAuthentication()
+                try await loadProfileAfterAuthentication(for: id)
             } catch {
+                guard sessionID == id else { return }
                 await handleRestoreFailure(error)
             }
         }
@@ -211,9 +221,7 @@ final class SessionController {
     func updateProfile(_ input: ProfileInput, avatarJPEGData: Data? = nil) async -> Bool {
         guard let id = authenticatedProfile?.id else { return false }
         return await perform {
-            let profile = try await profiles.saveCurrentProfile(
-                try await preparedProfileInput(input, avatarJPEGData: avatarJPEGData)
-            )
+            let profile = try await saveProfile(input, avatarJPEGData: avatarJPEGData)
             guard authenticatedProfile?.id == id else { throw CancellationError() }
             phase = .authenticated(profile)
         }
@@ -223,9 +231,7 @@ final class SessionController {
     func saveOnboardingProfile(_ input: ProfileInput, avatarJPEGData: Data? = nil) async -> Bool {
         guard case .onboarding = phase else { return false }
         return await perform {
-            let profile = try await profiles.saveCurrentProfile(
-                try await preparedProfileInput(input, avatarJPEGData: avatarJPEGData)
-            )
+            let profile = try await saveProfile(input, avatarJPEGData: avatarJPEGData)
             guard case .onboarding = phase else { throw CancellationError() }
             onboardingProfile = profile
         }
@@ -254,12 +260,14 @@ final class SessionController {
         case .authenticated, .onboarding: break
         default: return
         }
+        let id = sessionID
         do {
             if await credentials.accessToken() != nil { return }
-            try await rotateRefreshTokenWithBackoff()
+            try await rotateRefreshTokenWithBackoff(for: id)
         } catch is CancellationError {
             return
         } catch {
+            guard sessionID == id, !Task.isCancelled else { return }
             if Self.isRetryableRefreshError(error) {
                 scheduleRefreshAttempt(after: 60)
             } else {
@@ -269,6 +277,7 @@ final class SessionController {
     }
 
     func signOut() async {
+        sessionID = UUID()
         restoreRetryTask?.cancel()
         restoreRetryTask = nil
         refreshTask?.cancel()
@@ -320,9 +329,11 @@ final class SessionController {
         }
     }
 
-    private func loadProfileAfterAuthentication() async throws {
+    private func loadProfileAfterAuthentication(for id: UUID) async throws {
+        guard sessionID == id else { return }
         let profile = try await profiles.currentProfile()
-        if let tokens = await credentials.tokens() { scheduleRefresh(for: tokens) }
+        guard let tokens = await credentials.tokens(), sessionID == id else { return }
+        scheduleRefresh(for: tokens)
         if let profile {
             onboardingProfile = nil
             phase = .authenticated(profile)
@@ -330,6 +341,29 @@ final class SessionController {
             onboardingProfile = nil
             phase = .onboarding
         }
+    }
+
+    private func saveProfile(_ input: ProfileInput, avatarJPEGData: Data?) async throws -> Profile {
+        let id = sessionID
+        let cachedAvatar = (authenticatedProfile ?? onboardingProfile)?.avatarURL
+        let prepared = try await preparedProfileInput(input, avatarJPEGData: avatarJPEGData)
+        guard id == sessionID, !Task.isCancelled else { throw CancellationError() }
+        let profile: Profile
+        do {
+            profile = try await profiles.saveCurrentProfile(prepared)
+        } catch APITransportError.api(409, let detail)
+            where detail.code == "stale_avatar_upload" && avatarJPEGData == nil
+                && !input.removeAvatar && input.avatarURL != nil && input.avatarURL == cachedAvatar {
+            guard id == sessionID, !Task.isCancelled else { throw CancellationError() }
+            // Older servers clear omitted pictures. Only the explicit conflict
+            // tells us this server can preserve a newer photo on a text edit.
+            profile = try await profiles.saveCurrentProfile(ProfileInput(
+                handle: input.handle, displayName: input.displayName, bio: input.bio,
+                contactNameDiscoverable: input.contactNameDiscoverable
+            ))
+        }
+        guard id == sessionID else { throw CancellationError() }
+        return profile
     }
 
     private func preparedProfileInput(
@@ -366,15 +400,16 @@ final class SessionController {
 
     private func scheduleRefreshAttempt(after delay: TimeInterval) {
         refreshTask?.cancel()
+        let id = sessionID
         refreshTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled else { return }
-                try await self?.rotateRefreshTokenWithBackoff()
+                try await self?.rotateRefreshTokenWithBackoff(for: id)
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.sessionID == id else { return }
                 if Self.isRetryableRefreshError(error) {
                     self.scheduleRefreshAttempt(after: 60)
                 } else {
@@ -384,16 +419,18 @@ final class SessionController {
         }
     }
 
-    private func rotateRefreshTokenWithBackoff() async throws {
+    private func rotateRefreshTokenWithBackoff(for id: UUID) async throws {
         let delays: [TimeInterval] = [0, 2, 10, 30]
         for (index, delay) in delays.enumerated() {
             if delay > 0 {
                 try await Task.sleep(for: .seconds(delay))
             }
             do {
-                try await rotateRefreshToken()
+                guard sessionID == id else { return }
+                try await rotateRefreshToken(for: id)
                 return
             } catch {
+                guard sessionID == id else { return }
                 guard index < delays.count - 1,
                       Self.isRetryableRefreshError(error)
                 else {
@@ -403,20 +440,24 @@ final class SessionController {
         }
     }
 
-    private func rotateRefreshToken() async throws {
-        while isRefreshingToken {
+    private func rotateRefreshToken(for id: UUID) async throws {
+        while refreshingSessionID == id {
             try await Task.sleep(for: .milliseconds(100))
+            guard sessionID == id else { return }
         }
-        isRefreshingToken = true
-        defer { isRefreshingToken = false }
-        guard let refreshToken = try await credentials.storedRefreshToken() else {
+        refreshingSessionID = id
+        defer { if refreshingSessionID == id { refreshingSessionID = nil } }
+        let stored = try await credentials.storedRefreshToken()
+        guard sessionID == id else { return }
+        guard let refreshToken = stored else {
             phase = .signedOut(.welcome)
             return
         }
         let tokens = try await auth.refresh(refreshToken: refreshToken)
         try Task.checkCancellation()
-        guard try await credentials.storedRefreshToken() == refreshToken else { return }
+        guard try await credentials.storedRefreshToken() == refreshToken, sessionID == id else { return }
         try await credentials.install(tokens)
+        guard sessionID == id else { return }
         scheduleRefresh(for: tokens)
     }
 

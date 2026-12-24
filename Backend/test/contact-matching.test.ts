@@ -76,7 +76,7 @@ test("profile upsert persists discoverability and its name token unconditionally
     contactNameDiscoverable: false,
   };
 
-  const profile = await repository.upsertProfile(
+  const { profile } = await repository.upsertProfile(
     "cognito-subject",
     request,
     "a".repeat(64),

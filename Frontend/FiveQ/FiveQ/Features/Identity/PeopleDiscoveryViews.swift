@@ -405,29 +405,25 @@ private struct ContactInvitation: View {
                     .padding(.top, FiveQSpacing.small)
                 Spacer(minLength: FiveQSpacing.xLarge)
 
-                Button(action: findContacts) {
-                    Text("Find Contacts")
-                        .font(.system(.body, design: .rounded, weight: .bold))
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(FiveQColor.onAction)
-                        .background(FiveQColor.action, in: .capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("contacts.find")
+                findContactsButton
             }
             .multilineTextAlignment(.center)
         } else {
-            Button(action: findContacts) {
-                Label("Find Contacts", systemImage: "person.2")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(FiveQColor.action)
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Find people you know on 5Q")
-            .accessibilityIdentifier("contacts.find")
+            findContactsButton
+                .accessibilityHint("Find people you know on 5Q")
         }
+    }
+
+    private var findContactsButton: some View {
+        Button(action: findContacts) {
+            Text("Find Contacts")
+                .font(.system(.body, design: .rounded, weight: .bold))
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .foregroundStyle(FiveQColor.onAction)
+                .background(FiveQColor.action, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("contacts.find")
     }
 }
 

@@ -8,6 +8,8 @@ import {
   SNSClient,
 } from "@aws-sdk/client-sns";
 import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { avatarUploadTarget } from "../src/avatar.js";
+import { sha256Hex } from "../src/security.js";
 import {
   AvatarObjectStore,
   ChecksumBoundUploadSigner,
@@ -46,16 +48,27 @@ test("profile-picture uploads are account-bound, replaceable, and cache-versione
     credentials: { accessKeyId: "test-access-key", secretAccessKey: "test-secret" },
   }));
   const checksumSha256 = "b".repeat(64);
-  const descriptor = await store.sign("account-a", {
-    byteLength: 512,
-    checksumSha256,
-  });
+  const request = { byteLength: 512, checksumSha256 };
+  const descriptor = await store.sign("account-a", request, "revision-1");
+  const retry = await store.sign("account-a", request, "revision-1");
+  const replacement = await store.sign("account-a", {
+    ...request, checksumSha256: "c".repeat(64),
+  }, "revision-1");
+  const reusedPhoto = await store.sign("account-a", request, "revision-2");
+  const path = new URL(descriptor.upload.url).pathname;
+  assert.match(path, /^\/avatars\/[0-9a-f]{64}\/[0-9a-f]{64}\.jpg$/u);
+  assert.equal(path, new URL(descriptor.avatarUrl).pathname);
+  assert.equal(path, new URL(retry.upload.url).pathname);
+  assert.notEqual(path, new URL(replacement.upload.url).pathname);
+  assert.notEqual(path, new URL(reusedPhoto.upload.url).pathname);
 
   assert.equal(descriptor.upload.requiredHeaders["content-type"], "image/jpeg");
   assert.equal(descriptor.upload.requiredHeaders["if-none-match"], undefined);
   assert.equal(new URL(descriptor.avatarUrl).searchParams.get("v"), checksumSha256);
   assert.equal(store.owns("account-a", descriptor.avatarUrl), true);
   assert.equal(store.owns("account-b", descriptor.avatarUrl), false);
+  assert.equal(store.owns("account-a", descriptor.avatarUrl + "&v=" + checksumSha256), false);
+  assert.equal(store.owns("account-a", descriptor.avatarUrl + "#extra"), false);
   assert.equal(store.owns(
     "account-a",
     descriptor.avatarUrl.replace(checksumSha256, "short"),
@@ -76,13 +89,22 @@ test("profile-picture removal targets only the account's hashed avatar key", asy
     uploadUrlTtlSeconds: 600,
   }, client);
 
-  await store.remove("account-a");
+  const base = "https://media.example.com";
+  const legacy = `${base}/avatars/${sha256Hex("account-a")}/profile.jpg?v=${"a".repeat(64)}`;
+  const uploaded = avatarUploadTarget(base, "account-a", "revision-2", "b".repeat(64));
+  assert.equal(store.owns("account-a", legacy), true);
+  await store.remove("account-b", legacy);
+  await store.remove("account-b", uploaded.avatarUrl);
+  await store.remove("account-a", uploaded.avatarUrl.replace(base, "https://untrusted.example"));
+  await store.remove("account-a", legacy);
+  await store.remove("account-a", uploaded.avatarUrl);
 
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.ok(calls[0] instanceof DeleteObjectCommand);
   const input = (calls[0] as DeleteObjectCommand).input;
   assert.equal(input.Bucket, "fiveq-test-media");
   assert.match(input.Key ?? "", /^avatars\/[0-9a-f]{64}\/profile\.jpg$/u);
+  assert.equal((calls[1] as DeleteObjectCommand).input.Key, uploaded.key);
 });
 
 test("device registration re-enables and refreshes a stored SNS endpoint", async () => {

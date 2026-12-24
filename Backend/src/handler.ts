@@ -138,9 +138,10 @@ async function publishPushBestEffort(
 async function removeAvatarBestEffort(
   avatarStore: AvatarObjectStore,
   authenticatedSubject: string,
+  retiredAvatarUrl: string,
 ): Promise<void> {
   try {
-    await avatarStore.remove(authenticatedSubject);
+    await avatarStore.remove(authenticatedSubject, retiredAvatarUrl);
   } catch {
     // The profile reference is authoritative. A failed object cleanup must not
     // turn a committed profile update into a client-visible failure.
@@ -270,13 +271,13 @@ async function dispatch(
       contactNameHash(request.displayName),
       await dependencies.contactPepper(),
     );
-    const profile = await dependencies.repository.upsertProfile(
+    const { profile, retiredAvatarUrl } = await dependencies.repository.upsertProfile(
       authenticatedSubject,
       request,
       token,
     );
-    if (request.removeAvatar) {
-      await removeAvatarBestEffort(dependencies.avatarStore, authenticatedSubject);
+    if (retiredAvatarUrl !== null) {
+      await removeAvatarBestEffort(dependencies.avatarStore, authenticatedSubject, retiredAvatarUrl);
     }
     return {
       statusCode: 200,
@@ -284,11 +285,14 @@ async function dispatch(
     };
   }
   if (route === "POST /v1/me/avatar-upload") {
+    const request = createAvatarUploadRequestSchema.parse(body(event));
+    const { revision } = await dependencies.repository.avatarState(authenticatedSubject);
     return {
       statusCode: 200,
       value: await dependencies.avatarStore.sign(
         authenticatedSubject,
-        createAvatarUploadRequestSchema.parse(body(event)),
+        request,
+        revision,
       ),
     };
   }

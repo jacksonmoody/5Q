@@ -182,6 +182,28 @@ func retryOnboardingEdit() async {
 }
 
 @MainActor
+@Test("Returning to onboarding can remove a saved photo and then pick a replacement")
+func replaceOnboardingPhoto() async throws {
+    let session = newMemberSession()
+    await session.signIn(email: "profile@example.com", password: UUID().uuidString)
+    let input = ProfileInput(handle: "mira", displayName: "Mira")
+    let selected = await session.saveOnboardingProfile(input, avatarJPEGData: Data([1]))
+    #expect(selected)
+    let profile = try #require(session.onboardingProfile)
+    #expect(profile.avatarURL != nil)
+    let removal = ProfileInput(handle: profile.handle, displayName: profile.displayName, removeAvatar: true)
+    let removed = await session.saveOnboardingProfile(removal)
+    #expect(removed)
+    #expect(session.onboardingProfile?.avatarURL == nil)
+    let replaced = await session.saveOnboardingProfile(input, avatarJPEGData: Data([2]))
+    #expect(replaced)
+    session.finishOnboarding()
+    #expect(session.authenticatedProfile?.id == profile.id)
+    #expect(session.authenticatedProfile?.avatarURL != nil)
+    await session.signOut()
+}
+
+@MainActor
 @Test("Profile limits match the server for Unicode names and ASCII handles")
 func profileUnicodeLimits() {
     #expect(!ProfileEditorValidation.isHandleValid("Zoë"))

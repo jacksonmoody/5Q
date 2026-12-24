@@ -352,7 +352,6 @@ private struct QuestionRecipient: View {
     var body: some View {
         HStack(spacing: 14) {
             FiveQAvatar(imageURL: profile.avatarURL, name: profile.displayName, size: 54)
-                .profilePortraitRing()
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(profile.displayName)

@@ -242,7 +242,7 @@ private struct AuthenticatedEditProfilePreview: View {
         CommentsSheet(
             reelID: previewReelID,
             repository: dependencies.repository,
-            onCommentAdded: {}
+            onCommentCountChange: { _ in }
         )
     }
 }

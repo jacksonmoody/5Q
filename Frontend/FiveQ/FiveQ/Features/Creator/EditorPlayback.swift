@@ -8,11 +8,12 @@ import UIKit
 
 @MainActor
 @Observable
-final class EditorPlayback {
+final class EditorPlayback: Identifiable {
     let player = AVPlayer()
     private(set) var time = 0
     private(set) var isPlaying = false
     private(set) var isPreparing = false
+    private(set) var isMuted = false
     private(set) var message: String?
 
     @ObservationIgnored private var duration = 0
@@ -67,6 +68,26 @@ final class EditorPlayback {
         seekToPlayhead()
     }
 
+    func toggleMute() {
+        let muted = !isMuted
+        if muted { player.isMuted = true }
+        do {
+            if isPlaying { try PlaybackAudioSession.prepare(muted: muted) }
+            player.isMuted = muted
+            isMuted = muted
+        } catch {
+            // A failed route change must never make a muted preview audible.
+            player.isMuted = true
+            isMuted = true
+        }
+    }
+
+    func fullScreenPlayer(for item: AVPlayerItem) -> AVPlayer {
+        let preview = AVPlayer(playerItem: item)
+        preview.isMuted = isMuted
+        return preview
+    }
+
     func toggle() {
         if isPlaying {
             pause()
@@ -74,7 +95,7 @@ final class EditorPlayback {
         }
         guard ready, !isPreparing else { return }
         do {
-            try PlaybackAudioSession.prepare(muted: false)
+            try PlaybackAudioSession.prepare(muted: isMuted)
             message = nil
             isPlaying = true
             if time >= duration {

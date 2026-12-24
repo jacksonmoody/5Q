@@ -111,8 +111,13 @@ final class FiveQUITests: XCTestCase {
     private func signInWithSuggestedAddress(password: String, in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["auth.forgotPassword"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["auth.email"].value as? String, accountEmail)
-        XCTAssertTrue(app.secureTextFields["auth.password"].wait(for: \.isHittable, toEqual: true, timeout: 5))
-        enter(password, into: app.secureTextFields["auth.password"])
+        let field = app.secureTextFields["auth.password"]
+        if !field.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            // The Passwords dialog can arrive as the recovery sheet finishes closing.
+            dismissPasswordPrompt(in: app)
+            XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+        enter(password, into: field)
         submit("auth.submit", in: app)
         XCTAssertTrue(app.textFields["profile.handle"].waitForExistence(timeout: 5))
     }
@@ -132,13 +137,17 @@ final class FiveQUITests: XCTestCase {
         }
         button.tap()
         if ["auth.submit", "recovery.submit"].contains(identifier) {
-            let later = app.buttons["Not Now"].firstMatch
-            if later.waitForExistence(timeout: 2) {
-                later.tap()
-            } else {
-                let systemLater = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"].firstMatch
-                if systemLater.exists { systemLater.tap() }
-            }
+            dismissPasswordPrompt(in: app)
+        }
+    }
+
+    private func dismissPasswordPrompt(in app: XCUIApplication) {
+        let later = app.buttons["Not Now"].firstMatch
+        let systemLater = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"].firstMatch
+        if later.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            later.tap()
+        } else if systemLater.exists && systemLater.isHittable {
+            systemLater.tap()
         }
     }
 }

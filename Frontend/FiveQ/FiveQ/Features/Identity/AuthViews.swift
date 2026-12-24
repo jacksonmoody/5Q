@@ -555,6 +555,7 @@ struct OnboardingView: View {
     @State private var bio = ""
     @State private var avatarJPEGData: Data?
     @State private var isLoadingPhoto = false
+    @State private var removePhoto = false
     @State private var step: Step
 
     init(
@@ -704,7 +705,8 @@ struct OnboardingView: View {
                 bio: $bio,
                 avatarJPEGData: $avatarJPEGData,
                 isLoadingPhoto: $isLoadingPhoto,
-                avatarURL: session.onboardingProfile?.avatarURL
+                avatarURL: removePhoto ? nil : session.onboardingProfile?.avatarURL,
+                onRemovePhoto: { removePhoto = true }
             )
             .disabled(session.isWorking)
 
@@ -723,6 +725,7 @@ struct OnboardingView: View {
                         avatarJPEGData: avatarJPEGData
                     ) {
                         avatarJPEGData = nil
+                        removePhoto = false
                         withAnimation(.snappy) { step = .people }
                     }
                 }
@@ -855,7 +858,8 @@ struct OnboardingView: View {
         return ProfileInput(
             handle: ProfileEditorValidation.normalized(handle),
             displayName: ProfileEditorValidation.normalized(displayName),
-            avatarURL: session.onboardingProfile?.avatarURL,
+            avatarURL: removePhoto ? nil : session.onboardingProfile?.avatarURL,
+            removeAvatar: removePhoto && session.onboardingProfile?.avatarURL != nil && avatarJPEGData == nil,
             bio: normalizedBio.isEmpty ? nil : normalizedBio
         )
     }
