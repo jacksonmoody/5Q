@@ -520,6 +520,7 @@ private struct ContactSuggestionRow: View {
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .tint(FiveQColor.action)
+                .foregroundStyle(FiveQColor.onAction)
                 .frame(minHeight: 44)
                 .accessibilityLabel("Follow @\(profile.handle)")
                 .accessibilityIdentifier("contacts.follow.\(profile.handle)")

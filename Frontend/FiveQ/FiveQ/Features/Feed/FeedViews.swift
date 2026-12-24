@@ -605,6 +605,8 @@ private struct PlaybackRetryView: View {
                 .multilineTextAlignment(.center)
             Button("Try Again", systemImage: "arrow.clockwise", action: retry)
                 .buttonStyle(.borderedProminent)
+                .tint(FiveQColor.action)
+                .foregroundStyle(FiveQColor.onAction)
                 .accessibilityIdentifier("video.retry")
         }
         .padding(FiveQSpacing.large)

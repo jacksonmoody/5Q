@@ -98,17 +98,17 @@ struct ProfileEditorCard: View {
                         .overlay(alignment: .bottomTrailing) {
                             Image(systemName: "camera.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(FiveQColor.onAction)
                                 .frame(width: 24, height: 24)
                                 .background(FiveQColor.action, in: Circle())
-                                .overlay(Circle().stroke(.background, lineWidth: 2))
+                                .overlay(Circle().stroke(FiveQColor.surface, lineWidth: 2))
                                 .accessibilityHidden(true)
                                 .allowsHitTesting(false)
                         }
 
                     if isLoadingPhoto {
                         Circle()
-                            .fill(Color.black.opacity(0.32))
+                            .fill(Color.black.opacity(0.5))
                             .frame(width: 68, height: 68)
 
                         ProgressView()

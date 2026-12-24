@@ -170,7 +170,7 @@ public struct FiveQChoiceDeck<Value: Hashable>: View {
     private func choiceIcon(_ systemImage: String, isSelected: Bool) -> some View {
         Image(systemName: systemImage)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isSelected ? Color.white : FiveQColor.action)
+            .foregroundStyle(isSelected ? FiveQColor.onAction : FiveQColor.action)
             .frame(width: 34, height: 34)
             .background(isSelected ? FiveQColor.action : FiveQColor.wash, in: .circle)
             .overlay {

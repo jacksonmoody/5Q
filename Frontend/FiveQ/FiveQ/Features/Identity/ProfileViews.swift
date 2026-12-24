@@ -976,11 +976,11 @@ private struct ProfileVideoGridCell: View {
                     .font(.title)
                     .foregroundStyle(.white.opacity(0.75))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(FiveQColor.ink)
                     .accessibilityHidden(true)
             } else {
                 ProgressView()
                     .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             LinearGradient(

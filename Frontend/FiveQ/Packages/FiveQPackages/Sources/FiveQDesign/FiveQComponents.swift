@@ -19,13 +19,19 @@ public enum FiveQColor {
     )
 
     public static let action = adaptiveColor(
-        light: RGB(0x2B, 0x78, 0xB7),
+        light: RGB(0x28, 0x6F, 0xA9),
         dark: RGB(0x65, 0xAD, 0xE0)
+    )
+
+    // The filled action color gets lighter in Dark Mode.
+    public static let onAction = adaptiveColor(
+        light: RGB(0xFF, 0xFF, 0xFF),
+        dark: RGB(0x0C, 0x17, 0x1F)
     )
 
     public static let actionPressed = adaptiveColor(
         light: RGB(0x1F, 0x62, 0x8F),
-        dark: RGB(0x4B, 0x9A, 0xD2)
+        dark: RGB(0x52, 0xA2, 0xDA)
     )
 
     public static let pressed = actionPressed
@@ -46,12 +52,12 @@ public enum FiveQColor {
     )
 
     public static let secondary = adaptiveColor(
-        light: RGB(0x60, 0x73, 0x83),
+        light: RGB(0x5B, 0x6E, 0x7E),
         dark: RGB(0xA8, 0xBB, 0xC7)
     )
 
     public static let success = adaptiveColor(
-        light: RGB(0x2F, 0x7D, 0x5A),
+        light: RGB(0x2C, 0x78, 0x56),
         dark: RGB(0x69, 0xC5, 0x96)
     )
 
@@ -78,6 +84,7 @@ public enum FiveQRadius {
 
 public struct FiveQBrandMark: View {
     private let size: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(size: CGFloat = 44) {
         self.size = size
@@ -85,8 +92,10 @@ public struct FiveQBrandMark: View {
 
     public var body: some View {
         Image("logo")
+            .renderingMode(colorScheme == .dark ? .template : .original)
             .resizable()
             .scaledToFit()
+            .foregroundStyle(FiveQColor.action)
             .frame(width: size * 792 / 490, height: size)
     }
 }

@@ -253,6 +253,8 @@ struct CommentsSheet: View {
                 if model.loadError != nil {
                     Button("Try Again") { Task { await model.load() } }
                         .buttonStyle(.borderedProminent)
+                        .tint(FiveQColor.action)
+                        .foregroundStyle(FiveQColor.onAction)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -300,6 +302,7 @@ struct CommentsSheet: View {
                     .focused($composing)
                     .lineLimit(1 ... 4)
                     .textFieldStyle(.plain)
+                    .foregroundStyle(FiveQColor.ink)
                     .padding(.horizontal, FiveQSpacing.medium)
                     .padding(.vertical, 11)
                     .background(FiveQColor.surface, in: .rect(cornerRadius: FiveQRadius.large))
@@ -326,6 +329,8 @@ struct CommentsSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.circle)
+                .tint(FiveQColor.action)
+                .foregroundStyle(canSend ? FiveQColor.onAction : FiveQColor.secondary)
                 .controlSize(.large)
                 .disabled(!canSend)
                 .accessibilityLabel(model.isSending ? "Posting Comment" : "Post Comment")
