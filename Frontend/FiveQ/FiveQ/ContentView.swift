@@ -125,6 +125,7 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, configurationError == nil else { return }
+            peopleSuggestions.refreshAuthorization()
             Task { await session.ensureFreshSession() }
         }
         .onChange(of: session.authenticatedProfile?.id, initial: true) { oldID, newID in

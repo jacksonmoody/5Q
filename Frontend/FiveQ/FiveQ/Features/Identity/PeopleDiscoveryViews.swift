@@ -60,10 +60,26 @@ final class PeopleSuggestionsModel {
         }
     }
 
-    func loadIfAuthorized() async {
+    static func shouldShowInAsk(
+        attemptedBeforeVisit: Bool,
+        authorizationStatus: CNAuthorizationStatus
+    ) -> Bool {
+        guard !attemptedBeforeVisit else { return false }
+        switch authorizationStatus {
+        case .notDetermined, .limited, .authorized: return true
+        case .denied, .restricted: return false
+        @unknown default: return false
+        }
+    }
+
+    func refreshAuthorization() {
         if authorizationStatus != CNContactStore.authorizationStatus(for: .contacts) {
             reset()
         }
+    }
+
+    func loadIfAuthorized() async {
+        refreshAuthorization()
         guard phase == .idle,
               authorizationStatus == .authorized || authorizationStatus == .limited
         else { return }
@@ -189,7 +205,6 @@ struct PeopleSuggestionsCard: View {
     var onSelect: ((ProfileSummary) -> Void)?
 
     @State private var showingContactAccessPicker = false
-    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -290,14 +305,14 @@ struct PeopleSuggestionsCard: View {
             EmptyView()
         }
 
-        if model.authorizationStatus == .denied {
+        if style == .onboarding, model.authorizationStatus == .denied {
             compactNotice(
-                deniedMessage,
+                "Contact access is off. You can find people later.",
                 systemImage: "hand.raised.slash"
             )
-        } else if model.authorizationStatus == .restricted {
+        } else if style == .onboarding, model.authorizationStatus == .restricted {
             compactNotice(
-                restrictedMessage,
+                "Contact access is restricted on this device. You can find people later.",
                 systemImage: "hand.raised.slash"
             )
         }
@@ -309,24 +324,6 @@ struct PeopleSuggestionsCard: View {
             "No contact matches yet. You can still search by handle."
         case .onboarding:
             "We didn’t find anyone from your contacts on 5Q yet."
-        }
-    }
-
-    private var deniedMessage: String {
-        switch style {
-        case .card:
-            "Contact access is off. Turn it on in Settings, or search by handle instead."
-        case .onboarding:
-            "Contact access is off. You can find people later."
-        }
-    }
-
-    private var restrictedMessage: String {
-        switch style {
-        case .card:
-            "Contact access is restricted on this device. You can still search by handle."
-        case .onboarding:
-            "Contact access is restricted on this device. You can find people later."
         }
     }
 
@@ -346,18 +343,6 @@ struct PeopleSuggestionsCard: View {
         if model.authorizationStatus == .notDetermined && isFailure {
             Button("Try Again") { Task { await model.findMatches() } }
                 .fiveQSecondaryAction()
-        } else if model.authorizationStatus == .denied {
-            if shouldShowOpenSettings {
-                Button {
-                    model.recordDiscoveryAttempt()
-                    guard let settingsURL = URL(string: UIApplication.openSettingsURLString) else { return }
-                    openURL(settingsURL)
-                } label: {
-                    Label("Open Settings", systemImage: "gear")
-                        .frame(maxWidth: .infinity)
-                }
-                .fiveQSecondaryAction()
-            }
         } else if model.authorizationStatus == .authorized || model.authorizationStatus == .limited {
             if shouldShowCheckAgain {
                 Button {
@@ -383,15 +368,6 @@ struct PeopleSuggestionsCard: View {
             model.phase == .emptyContacts
                 || model.phase == .emptyMatches
                 || isFailure
-        case .onboarding:
-            false
-        }
-    }
-
-    private var shouldShowOpenSettings: Bool {
-        switch style {
-        case .card:
-            true
         case .onboarding:
             false
         }

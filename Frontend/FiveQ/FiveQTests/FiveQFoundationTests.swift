@@ -404,6 +404,20 @@ func peopleDiscoveryGatesOnboardingContinuation() {
 }
 
 @MainActor
+@Test("Ask offers skipped discovery only while Contacts permission allows it")
+func askContactVisibility() {
+    for status: CNAuthorizationStatus in [.notDetermined, .authorized, .limited, .restricted, .denied] {
+        #expect(!PeopleSuggestionsModel.shouldShowInAsk(
+            attemptedBeforeVisit: true, authorizationStatus: status
+        ))
+        let eligible = status == .notDetermined || status == .authorized || status == .limited
+        #expect(PeopleSuggestionsModel.shouldShowInAsk(
+            attemptedBeforeVisit: false, authorizationStatus: status
+        ) == eligible)
+    }
+}
+
+@MainActor
 @Test("Trying people discovery persists that the Ask card should stay hidden")
 func peopleDiscoveryAttemptPersists() throws {
     let suiteName = "FiveQTests.PeopleDiscovery.\(UUID().uuidString)"

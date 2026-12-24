@@ -4,10 +4,10 @@ import UIKit
 #if DEBUG && targetEnvironment(simulator)
 @MainActor
 final class SocialUITests: XCTestCase {
-    private func launch() -> XCUIApplication {
+    private func launch(discoveryAttempted: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-fiveq-social-tests"]
+        app.launchArguments = ["-people.discovery.hasAttempted", discoveryAttempted ? "YES" : "NO", "-fiveq-social-tests"]
         app.launchEnvironment["FIVEQ_TEST_VIDEO"] = Bundle(for: Self.self)
             .url(forResource: "FiveQSample", withExtension: "mp4")?.path
         app.launch()
@@ -34,6 +34,19 @@ final class SocialUITests: XCTestCase {
         let record = app.buttons["answer.record"]
         XCTAssertTrue(record.waitForExistence(timeout: 8))
         XCTAssertTrue(record.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    }
+
+    func testCompletedDiscoveryStaysHiddenInAsk() {
+        let app = launch(discoveryAttempted: true)
+        tap(app.buttons["Ask"].firstMatch)
+        XCTAssertTrue(app.buttons["ask.following.camera_friend"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["contacts.find"].exists)
+        XCTAssertFalse(app.staticTexts["People You May Know"].exists)
+        let screen = app.screenshot()
+        let attachment = XCTAttachment(screenshot: screen)
+        attachment.name = "AfterDiscovery"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testSearchAndAsk() {

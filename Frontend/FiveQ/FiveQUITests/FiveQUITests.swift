@@ -40,15 +40,26 @@ final class FiveQUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["People You May Know"].firstMatch.waitForExistence(timeout: 6))
         // A simulator that already has a contacts decision offers Continue.
         let skip = app.buttons["onboarding.skipContacts"]
-        if skip.waitForExistence(timeout: 2) {
+        let skipped = skip.waitForExistence(timeout: 2)
+        if skipped {
             XCTAssertTrue(app.staticTexts["Find people you know on 5Q!"].firstMatch.exists)
             XCTAssertTrue(app.buttons["contacts.find"].isHittable)
+            capturePeople("Signup", app)
             skip.tap()
         } else {
             submit("onboarding.continue", in: app)
         }
         submit("onboarding.finish", in: app)
         XCTAssertTrue(app.buttons["Home"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Ask"].firstMatch.tap()
+        let invitation = app.buttons["contacts.find"]
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 6))
+        if skipped {
+            XCTAssertTrue(invitation.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            capturePeople("AfterSignup", app)
+        } else {
+            XCTAssertFalse(app.staticTexts["People You May Know"].exists)
+        }
         app.buttons["Me"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["@kai_morgan"].waitForExistence(timeout: 5))
 
@@ -78,10 +89,18 @@ final class FiveQUITests: XCTestCase {
         signInWithSuggestedAddress(password: password, in: app)
     }
 
+    private func capturePeople(_ stage: String, _ app: XCUIApplication) {
+        let screen = app.screenshot()
+        let attachment = XCTAttachment(screenshot: screen)
+        attachment.name = stage
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func launchAtAuthentication() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-fiveq-ui-tests"]
+        app.launchArguments = ["-people.discovery.hasAttempted", "NO", "-fiveq-ui-tests"]
         app.launch()
         XCTAssertTrue(app.buttons["welcome.enter"].waitForExistence(timeout: 10))
         app.buttons["welcome.enter"].tap()

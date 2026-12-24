@@ -73,7 +73,7 @@ struct AskView: View {
     @State private var search: ProfileSearchModel
     @State private var following: FollowingProfilesModel
     @State private var query = ""
-    @State private var showSuggestions: Bool
+    @State private var attemptedBeforeVisit: Bool
     @State private var selectingProfileID: UUID?
     @State private var selectionErrorMessage: String?
     @Environment(TabRouter.self) private var router
@@ -82,7 +82,7 @@ struct AskView: View {
         self.dependencies = dependencies
         self.suggestions = suggestions
         // Keep this attempt's results visible until the user leaves Ask.
-        _showSuggestions = State(initialValue: !suggestions.hasAttemptedDiscovery)
+        _attemptedBeforeVisit = State(initialValue: suggestions.hasAttemptedDiscovery)
         _search = State(initialValue: ProfileSearchModel(repository: dependencies.repository))
         _following = State(initialValue: FollowingProfilesModel(repository: dependencies.repository))
     }
@@ -108,7 +108,10 @@ struct AskView: View {
                     if following.hasLoaded && following.profiles.isEmpty && following.errorMessage == nil {
                         searchHint
                     }
-                    if showSuggestions {
+                    if PeopleSuggestionsModel.shouldShowInAsk(
+                        attemptedBeforeVisit: attemptedBeforeVisit,
+                        authorizationStatus: suggestions.authorizationStatus
+                    ) {
                         PeopleSuggestionsCard(model: suggestions) { profile in
                             if selectingProfileID == nil { selectingProfileID = profile.id }
                         }
@@ -152,7 +155,7 @@ struct AskView: View {
         }
         .onDisappear {
             selectingProfileID = nil
-            showSuggestions = !suggestions.hasAttemptedDiscovery
+            attemptedBeforeVisit = suggestions.hasAttemptedDiscovery
         }
         .onChange(of: suggestions.followedProfileIDs) { _, _ in
             Task { await following.reload() }
