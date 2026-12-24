@@ -564,9 +564,10 @@ struct FeedView: View {
                         .foregroundStyle(.white)
                         .padding(.top, FiveQSpacing.small)
                     } else {
-                        // Overlay the mark without reserving a header or intercepting swipes.
+                        // Keep the blue mark consistent over video in either appearance.
                         FiveQBrandMark(size: 22)
-                            .shadow(color: FiveQColor.canvas.opacity(0.7), radius: 3)
+                            .environment(\.colorScheme, .dark)
+                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
                             .padding(.top, horizontalSizeClass == .regular ? 18 : 6)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
