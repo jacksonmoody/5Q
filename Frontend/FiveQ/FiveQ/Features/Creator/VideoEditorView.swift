@@ -130,9 +130,6 @@ struct VideoEditorView: View {
             .sheet(isPresented: $confirmPublish) {
                 EditorConfirmation(
                     title: "Publish to 5Q?",
-                    message: recipe.chapters.count == 1
-                        ? "Your answer will appear on your profile."
-                        : "Your \(recipe.chapters.count) answers will appear together in one video on your profile.",
                     action: "Publish Video"
                 ) {
                     model.publish()
@@ -557,7 +554,7 @@ struct VideoEditorView: View {
                     ClipLooks(clip: clip, mediaRoot: mediaRoot,
                               sourceTime: localTime + clip.wrappedValue.trimStartMilliseconds)
                 case .crop:
-                    CropChoices(crop: clip.crop)
+                    CropChoices(clip: clip)
                 case .trim:
                     ClipTrimControl(clip: clip.wrappedValue, maximum: chapter.recordingLimitMilliseconds,
                                     mediaRoot: mediaRoot, sample: { frame in
@@ -867,7 +864,7 @@ private struct TrimFrame: View {
 
 struct EditorConfirmation: View {
     let title: String
-    let message: String
+    var message: String? = nil
     let action: String
     let confirm: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -890,11 +887,14 @@ struct EditorConfirmation: View {
                 .font(.title2.bold())
                 .foregroundStyle(FiveQColor.ink)
                 .accessibilityAddTraits(.isHeader)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(FiveQColor.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, FiveQSpacing.medium)
+                .padding(.bottom, message == nil ? FiveQSpacing.medium : 0)
+            if let message {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(FiveQColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, FiveQSpacing.medium)
+            }
             Button {
                 dismiss()
                 confirm()

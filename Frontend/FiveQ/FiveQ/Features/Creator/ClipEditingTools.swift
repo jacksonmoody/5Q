@@ -62,6 +62,7 @@ nonisolated enum EditorFrames {
             guard let (image, _) = try? await generator.image(at: position), !Task.isCancelled,
                   let rendered = MediaCompositionBuilder.editorFrame(
                     image, filter: clip.filter, crop: clip.crop,
+                    fitToFrame: clip.fitToFrame, backgroundColor: clip.backgroundColor,
                     size: CGSize(width: 540, height: 960), context: context
                   ) else { continue }
             await display(rendered)
@@ -85,6 +86,7 @@ nonisolated enum EditorFrames {
         for filter in filters where !Task.isCancelled {
             images[filter] = MediaCompositionBuilder.editorFrame(
                 frame, filter: filter, crop: clip.crop,
+                fitToFrame: clip.fitToFrame, backgroundColor: clip.backgroundColor,
                 size: CGSize(width: width, height: width * 16 / 9), context: context
             )
         }
@@ -102,6 +104,8 @@ struct ClipLooks: View {
     private struct Request: Hashable {
         let source: EditorFrameSource
         let crop: NormalizedCrop
+        let fitToFrame: Bool?
+        let backgroundColor: TransitionAccentColor?
         let time: Int
     }
 
@@ -141,7 +145,8 @@ struct ClipLooks: View {
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .defaultScrollAnchor(.center, for: .alignment)
         .scrollIndicators(.hidden)
-        .task(id: Request(source: source, crop: clip.crop, time: sourceTime)) {
+        .task(id: Request(source: source, crop: clip.crop, fitToFrame: clip.fitToFrame,
+                          backgroundColor: clip.backgroundColor, time: sourceTime)) {
             // Coalesce continuous scrubs without refreshing on filter selection.
             if displayedSource == source { try? await Task.sleep(for: .milliseconds(80)) }
             guard !Task.isCancelled else { return }
@@ -156,28 +161,60 @@ struct ClipLooks: View {
 }
 
 struct CropChoices: View {
-    @Binding var crop: NormalizedCrop
+    @Binding var clip: ClipEdit
 
-    var body: some View {
-        HStack(spacing: 22) {
-            choice(.fullFrame, "Fill", "rectangle.portrait")
-            choice(.centeredFourByFive, "4:5", "rectangle.portrait.inset.filled")
-            choice(.centeredSquare, "Square", "square")
-        }
+    private var background: Binding<Color> {
+        Binding(get: { (clip.backgroundColor ?? .black).color },
+                set: { clip.backgroundColor = TransitionAccentColor($0) })
     }
 
-    private func choice(_ value: NormalizedCrop, _ name: String, _ symbol: String) -> some View {
-        Button { crop = value } label: {
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                choice(.fullFrame, "Fill", "rectangle.portrait")
+                choice(.fullFrame, "Fit", "arrow.down.right.and.arrow.up.left", fit: true)
+                choice(.centeredFourByFive, "4:5", "rectangle.portrait.inset.filled")
+                choice(.centeredSquare, "Square", "square")
+            }
+            if clip.fitToFrame == true || clip.crop != .fullFrame {
+                HStack(spacing: 8) {
+                    Text("Background")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(FiveQColor.secondary)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            EditorColorOptions(background, selected: clip.backgroundColor ?? .black,
+                                               label: "Video background", id: "creator.crop.color", includeNeutrals: true)
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func choice(_ value: NormalizedCrop, _ name: String, _ symbol: String, fit: Bool = false) -> some View {
+        let selected = (clip.fitToFrame == true) == fit && clip.crop == value
+        return Button {
+            var updated = clip
+            updated.crop = value
+            updated.fitToFrame = fit ? true : nil
+            clip = updated
+        } label: {
             VStack(spacing: 6) {
                 Image(systemName: symbol).font(.title3)
                 Text(name).font(.caption.weight(.medium))
             }
-            .frame(minWidth: 60, minHeight: 52)
-            .foregroundStyle(crop == value ? FiveQColor.action : FiveQColor.ink)
+            .frame(minWidth: 52, maxWidth: 76, minHeight: 52)
+            .foregroundStyle(selected ? FiveQColor.action : FiveQColor.ink)
+            .background(selected ? FiveQColor.wash : .clear, in: .rect(cornerRadius: 10))
             .contentShape(.rect)
         }
         .accessibilityIdentifier("creator.crop.\(name)")
-        .accessibilityAddTraits(crop == value ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -198,7 +235,8 @@ extension ClipEdit {
         guard newEnd != trimEndMilliseconds else { return self }
         return ClipEdit(
             source: source, trimStartMilliseconds: trimStartMilliseconds, trimEndMilliseconds: newEnd,
-            sourceDurationMilliseconds: sourceEnd, filter: filter, crop: crop
+            sourceDurationMilliseconds: sourceEnd, filter: filter, crop: crop,
+            fitToFrame: fitToFrame, backgroundColor: backgroundColor
         )
     }
 }

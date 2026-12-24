@@ -252,7 +252,9 @@ final class CreatorModel {
             chapter.clip = ClipEdit(
                 source: imported.reference,
                 trimEndMilliseconds: min(imported.durationMilliseconds, allowed),
-                sourceDurationMilliseconds: imported.durationMilliseconds
+                sourceDurationMilliseconds: imported.durationMilliseconds,
+                fitToFrame: imported.isLandscape ? true : nil,
+                backgroundColor: chapter.clip?.backgroundColor
             )
             chapter.coverFrameMilliseconds = min(
                 chapter.coverFrameMilliseconds,
@@ -859,7 +861,9 @@ struct CameraRecorderView: View {
                         PhotosPicker(selection: $photoItem, matching: .videos) {
                             Label("Import Answer", systemImage: "photo.on.rectangle")
                         }
+                        .foregroundStyle(FiveQColor.onAction)
                         .buttonStyle(.borderedProminent)
+                        .tint(FiveQColor.action)
                         .accessibilityIdentifier("creator.import")
                         if needsPermission, let url = URL(string: UIApplication.openSettingsURLString) {
                             Button("Open Settings") { openURL(url) }

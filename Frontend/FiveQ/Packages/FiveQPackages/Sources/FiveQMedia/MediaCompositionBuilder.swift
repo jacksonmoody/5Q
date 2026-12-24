@@ -134,7 +134,7 @@ public actor MediaCompositionBuilder {
                 withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
             ) else { throw MediaCompositionError.cannotCreateCompositionTrack(chapter.id) }
             // Track matrices use a downward Y axis. Convert to Core Image's
-            // upward Y axis before aspectFill recenters the transformed extent.
+            // upward Y axis before centering the transformed extent.
             let transform = try await sourceVideo.load(.preferredTransform)
             let flipY = CGAffineTransform(scaleX: 1, y: -1)
             videoTracks.append(AnswerTrack(
@@ -339,7 +339,10 @@ public actor MediaCompositionBuilder {
             ) { source, milliseconds in
                 var image = source.transformed(by: transform)
                 image = Self.apply(filter: clip.filter, to: image)
-                image = Self.apply(crop: clip.crop, to: image, renderSize: renderSize)
+                image = Self.apply(
+                    crop: clip.crop, fitToFrame: clip.fitToFrame, backgroundColor: clip.backgroundColor,
+                    to: image, renderSize: renderSize
+                )
                 // An outgoing transition can reveal the next answer's title.
                 for overlay in overlays where overlay.range.contains(milliseconds) {
                     image = overlay.composite(over: image, at: milliseconds)
@@ -588,10 +591,14 @@ public actor MediaCompositionBuilder {
     /// The image generator has already applied the source track's orientation.
     public static func editorFrame(
         _ source: CGImage, filter: VideoFilter, crop: NormalizedCrop,
+        fitToFrame: Bool? = nil, backgroundColor: TransitionAccentColor? = nil,
         size: CGSize, context: CIContext
     ) -> CGImage? {
         let filtered = apply(filter: filter, to: CIImage(cgImage: source))
-        let output = apply(crop: crop, to: filtered, renderSize: size)
+        let output = apply(
+            crop: crop, fitToFrame: fitToFrame, backgroundColor: backgroundColor,
+            to: filtered, renderSize: size
+        )
         return context.createCGImage(output, from: CGRect(origin: .zero, size: size))
     }
 
@@ -628,16 +635,24 @@ public actor MediaCompositionBuilder {
         }
     }
 
-    private static func apply(crop: NormalizedCrop, to image: CIImage, renderSize: CGSize) -> CIImage {
+    private static func apply(
+        crop: NormalizedCrop, fitToFrame: Bool?, backgroundColor: TransitionAccentColor?,
+        to image: CIImage, renderSize: CGSize
+    ) -> CIImage {
         let extent = image.extent
         guard !extent.isEmpty, !extent.isInfinite else { return image }
         let canvas = CGRect(origin: .zero, size: renderSize)
-        let frame = crop.frame(in: canvas)
-        if frame != canvas {
-            let cropped = aspectFill(image, renderSize: frame.size)
-                .cropped(to: CGRect(origin: .zero, size: frame.size))
-                .transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
-            return cropped.composited(over: CIImage(color: .black).cropped(to: canvas))
+        // Fit always preserves the entire oriented source. Square and 4:5
+        // instead fill their centered frames. Filters affect only the clip.
+        let fit = fitToFrame == true
+        let frame = fit ? canvas : crop.frame(in: canvas)
+        if fit || frame != canvas {
+            let color = backgroundColor ?? .black
+            let background = CIImage(color: CIColor(cgColor: CGColor(
+                srgbRed: color.redComponent, green: color.greenComponent, blue: color.blueComponent, alpha: 1
+            ))).cropped(to: canvas)
+            let foreground = scaled(image, in: frame, fit: fit).cropped(to: frame)
+            return foreground.composited(over: background)
         }
         let cropRect = CGRect(
             x: extent.minX + extent.width * crop.x,
@@ -645,15 +660,17 @@ public actor MediaCompositionBuilder {
             width: extent.width * crop.width,
             height: extent.height * crop.height
         )
-        return aspectFill(image.cropped(to: cropRect), renderSize: renderSize)
+        return scaled(image.cropped(to: cropRect), in: canvas, fit: false)
     }
 
-    private static func aspectFill(_ image: CIImage, renderSize: CGSize) -> CIImage {
+    private static func scaled(_ image: CIImage, in frame: CGRect, fit: Bool) -> CIImage {
         let extent = image.extent
         guard !extent.isEmpty, !extent.isInfinite else { return image }
-        let scale = max(renderSize.width / extent.width, renderSize.height / extent.height)
-        let x = renderSize.width / 2 - extent.midX * scale
-        let y = renderSize.height / 2 - extent.midY * scale
+        let widthScale = frame.width / extent.width
+        let heightScale = frame.height / extent.height
+        let scale = fit ? min(widthScale, heightScale) : max(widthScale, heightScale)
+        let x = frame.midX - extent.midX * scale
+        let y = frame.midY - extent.midY * scale
         return image.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y))
     }
 }

@@ -75,7 +75,7 @@ struct CardEditingTools: View {
                swatch: chapter.resolvedTitleColor.color) {
             chapter.theme = .accent
         }
-        colors($chapter.cardColor, selected: chapter.theme == .accent ? chapter.resolvedTitleColor : nil,
+        EditorColorOptions($chapter.cardColor, selected: chapter.theme == .accent ? chapter.resolvedTitleColor : nil,
                label: "Card color", id: "creator.title.color")
     }
 
@@ -158,7 +158,7 @@ struct CardEditingTools: View {
                 Divider().frame(height: 28)
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        colors($chapter.dipColor, selected: chapter.transitionAccentColor,
+                        EditorColorOptions($chapter.dipColor, selected: chapter.transitionAccentColor,
                                label: isLast ? "Ending color" : "Transition color", id: "creator.transition.color")
                     }
                 }
@@ -273,15 +273,30 @@ struct CardEditingTools: View {
         .accessibilityIdentifier(identifier)
     }
 
-    @ViewBuilder private func colors(
-        _ binding: Binding<Color>, selected: TransitionAccentColor?, label: String, id: String
-    ) -> some View {
+}
+
+struct EditorColorOptions: View {
+    let binding: Binding<Color>
+    let selected: TransitionAccentColor?
+    let label: String
+    let id: String
+    let includeNeutrals: Bool
+
+    init(_ binding: Binding<Color>, selected: TransitionAccentColor?, label: String, id: String, includeNeutrals: Bool = false) {
+        self.binding = binding
+        self.selected = selected
+        self.label = label
+        self.id = id
+        self.includeNeutrals = includeNeutrals
+    }
+
+    var body: some View {
         ColorPicker(label, selection: binding, supportsOpacity: false)
             .labelsHidden()
             .frame(width: 44, height: 46)
             .accessibilityLabel(label)
             .accessibilityIdentifier(id)
-        ForEach(Self.swatches, id: \.name) { swatch in
+        ForEach(includeNeutrals ? Self.neutrals + Self.swatches : Self.swatches, id: \.name) { swatch in
             let active = selected == swatch.color
             Button {
                 binding.wrappedValue = swatch.color.color
@@ -289,6 +304,7 @@ struct CardEditingTools: View {
                 Circle()
                     .fill(swatch.color.color)
                     .frame(width: 32, height: 32)
+                    .overlay { Circle().strokeBorder(FiveQColor.ink.opacity(0.15)) }
                     .overlay {
                         if active {
                             Image(systemName: "checkmark")
@@ -306,6 +322,11 @@ struct CardEditingTools: View {
             .accessibilityIdentifier("\(id).\(swatch.name.lowercased())")
         }
     }
+
+    private static let neutrals: [(name: String, color: TransitionAccentColor)] = [
+        ("Black", .black),
+        ("White", .init(red: 255, green: 255, blue: 255))
+    ]
 
     private static let swatches: [(name: String, color: TransitionAccentColor)] = [
         ("Ocean", .fiveQBlue),
@@ -336,7 +357,7 @@ private extension EditChapter {
     }
 }
 
-private extension TransitionAccentColor {
+extension TransitionAccentColor {
     var color: Color {
         Color(.sRGB, red: redComponent, green: greenComponent, blue: blueComponent)
     }

@@ -7,6 +7,7 @@ public struct ImportedVideo: Equatable, Sendable {
     public let durationMilliseconds: Int
     public let orientedWidth: Int
     public let orientedHeight: Int
+    public var isLandscape: Bool { orientedWidth > orientedHeight }
 
     public init(
         reference: LocalMediaReference,

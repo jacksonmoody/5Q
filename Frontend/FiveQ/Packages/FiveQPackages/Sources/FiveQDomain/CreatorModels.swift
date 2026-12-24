@@ -121,6 +121,9 @@ public struct ClipEdit: Codable, Hashable, Sendable {
     public let sourceDurationMilliseconds: Int?
     public var filter: VideoFilter
     public var crop: NormalizedCrop
+    /// Older drafts use their saved crop with black bars when needed.
+    public var fitToFrame: Bool?
+    public var backgroundColor: TransitionAccentColor?
 
     public init(
         source: LocalMediaReference,
@@ -128,7 +131,9 @@ public struct ClipEdit: Codable, Hashable, Sendable {
         trimEndMilliseconds: Int,
         sourceDurationMilliseconds: Int? = nil,
         filter: VideoFilter = .normal,
-        crop: NormalizedCrop = .fullFrame
+        crop: NormalizedCrop = .fullFrame,
+        fitToFrame: Bool? = nil,
+        backgroundColor: TransitionAccentColor? = nil
     ) {
         self.source = source
         self.trimStartMilliseconds = trimStartMilliseconds
@@ -136,6 +141,8 @@ public struct ClipEdit: Codable, Hashable, Sendable {
         self.sourceDurationMilliseconds = sourceDurationMilliseconds
         self.filter = filter
         self.crop = crop
+        self.fitToFrame = fitToFrame
+        self.backgroundColor = backgroundColor
     }
 
     public var durationMilliseconds: Int {
