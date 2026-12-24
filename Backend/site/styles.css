@@ -226,6 +226,8 @@ button:focus-visible {
 .hero-media img {
   width: min(100%, 720px);
   height: auto;
+  max-height: inherit;
+  object-fit: contain;
   mix-blend-mode: multiply;
 }
 
