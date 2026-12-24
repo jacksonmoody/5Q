@@ -47,6 +47,21 @@ struct FiveQApp: App {
                 configurationError: configurationError
             )
             .modelContainer(dependencies.persistence.container)
+            #if DEBUG && targetEnvironment(simulator)
+            .preferredColorScheme(testAppearance)
+            #endif
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    // Scope screenshot tests to this mock session without changing device settings.
+    private var testAppearance: ColorScheme? {
+        guard dependencies.isMock else { return nil }
+        switch ProcessInfo.processInfo.environment["FIVEQ_TEST_APPEARANCE"] {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+    #endif
 }

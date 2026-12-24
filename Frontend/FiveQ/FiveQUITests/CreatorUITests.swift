@@ -49,9 +49,10 @@ final class CreatorUITests: XCTestCase {
         }
     }
 
-    private func openEditor() throws -> XCUIApplication {
+    private func openEditor(appearance: String? = nil) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchEnvironment["FIVEQ_TEST_APPEARANCE"] = appearance
         app.launchArguments = ["-fiveq-social-tests", "-fiveq-creator-draft"]
         app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(Bundle(for: Self.self)
             .url(forResource: "FiveQSample", withExtension: "mp4")).path
@@ -65,18 +66,26 @@ final class CreatorUITests: XCTestCase {
     }
 
     func testPhoneEditorPanels() throws {
+        try runEditorPanels(appearance: "light")
+    }
+
+    func testDarkEditorPanels() throws {
+        try runEditorPanels(appearance: "dark")
+    }
+
+    private func runEditorPanels(appearance: String) throws {
         if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
             let initialAngle = hinge.angle
             defer { hinge.angle = initialAngle }
             hinge.angle = 0
-            try checkPhonePanels()
+            try checkPhonePanels(appearance: appearance)
         } else {
-            try checkPhonePanels()
+            try checkPhonePanels(appearance: appearance)
         }
     }
 
-    private func checkPhonePanels() throws {
-        let app = try openEditor()
+    private func checkPhonePanels(appearance: String) throws {
+        let app = try openEditor(appearance: appearance)
         let play = app.buttons["creator.editor.play"]
         XCTAssertTrue(play.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         func capture(_ screen: String) { captureScreen(screen, in: app) }
@@ -119,7 +128,13 @@ final class CreatorUITests: XCTestCase {
         XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
         capture("ending-color")
         tap(app.buttons["creator.timeline.clip.2"])
-        panel("crop", "last-clip")
+        tap(app.buttons["creator.tool.crop"])
+        tap(app.buttons["creator.crop.Fit"])
+        XCTAssertTrue(app.buttons["creator.crop.Fit"].isSelected)
+        tap(app.buttons["creator.crop.Square"])
+        tap(app.buttons["creator.crop.color.ocean"])
+        XCTAssertTrue(app.buttons["creator.crop.color.ocean"].isSelected)
+        capture("last-clip")
         let music = app.buttons["creator.editor.music"]
         tap(music)
         tap(app.buttons["music.genre.Acoustic"])
@@ -151,6 +166,7 @@ final class CreatorUITests: XCTestCase {
         tap(close)
         tap(app.buttons["creator.publish"])
         XCTAssertTrue(app.buttons["Publish Video"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.staticTexts["Publish to 5Q?"].exists)
         capture("publish")
         tap(app.buttons["Cancel"])
         tap(app.buttons["creator.close"])
@@ -178,9 +194,8 @@ final class CreatorUITests: XCTestCase {
         capture("Live filter")
         option("crop", "crop.Square")
         capture("Square crop")
-        tap(app.buttons["creator.editor.undo"])
-        tap(app.buttons["creator.editor.redo"])
-        option("crop", "crop.Fill")
+        tap(app.buttons["creator.crop.Fill"])
+        XCTAssertTrue(app.buttons["creator.crop.Fill"].isSelected)
         tap(app.buttons["creator.tool.trim"])
         let handle = app.descendants(matching: .any).matching(identifier: "creator.trim.start").firstMatch
         XCTAssertTrue(handle.waitForExistence(timeout: 6))
@@ -272,7 +287,9 @@ final class CreatorUITests: XCTestCase {
         XCTAssertTrue(music.label.contains("Window Seat"))
         tap(app.buttons["creator.order"])
         tap(app.buttons["Move Back"])
-        tap(app.buttons["creator.editor.undo"])
+        tap(app.buttons["creator.order"])
+        tap(app.buttons["Move Forward"])
+        XCTAssertTrue(app.buttons["creator.timeline.clip.2"].wait(for: \.isSelected, toEqual: true, timeout: 5))
         tap(music)
         let remove = app.buttons["creator.music.remove"]
         reveal(remove)

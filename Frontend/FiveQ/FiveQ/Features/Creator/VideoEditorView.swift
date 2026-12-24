@@ -24,13 +24,10 @@ struct VideoEditorView: View {
     @State private var muted = false
     @State private var showMusic = false
     @State private var showMix = false
-    @State private var mixSnapshot: Snapshot?
     @State private var photoItem: PhotosPickerItem?
     @State private var cameraPrompt: CameraRecordingPrompt?
     @State private var importing = false
     @State private var importMessage: String?
-    @State private var undoStack: [Snapshot] = []
-    @State private var redoStack: [Snapshot] = []
 
     private enum Tool: Equatable {
         case card(CardTool), video(ClipTool)
@@ -39,11 +36,6 @@ struct VideoEditorView: View {
     private struct Demo {
         let end: Int
         let restore: Int
-    }
-
-    private struct Snapshot {
-        let chapters: [EditChapter]
-        let time: Int
     }
 
     // Keep an incomplete recording session editable without trying to compose absent video.
@@ -70,7 +62,6 @@ struct VideoEditorView: View {
     private var isCard: Bool { selectionTime < range.answerRange.start }
     private var isLast: Bool { recipe.chapters.last?.id == chapter.id }
     private var mediaRoot: URL { model.dependencies.persistence.mediaRoot }
-    private var snapshot: Snapshot { Snapshot(chapters: model.recipe.chapters, time: selectionTime) }
     private var localTime: Int {
         min(max(0, playhead - range.answerRange.start), max(0, range.answerRange.duration - 1))
     }
@@ -95,8 +86,6 @@ struct VideoEditorView: View {
             .task(id: previewKey) { if !showMix { await refreshPreview() } }
             .onChange(of: model.recipe.chapters.compactMap(\.clip).count) { _, _ in
                 // A resumed recording can add multiple answers in one camera session.
-                undoStack.removeAll()
-                redoStack.removeAll()
                 tool = nil
             }
             .onChange(of: playback.isPreparing) { _, preparing in
@@ -123,10 +112,7 @@ struct VideoEditorView: View {
                     chapterBinding.music.wrappedValue = track.selection(replacing: chapter.music)
                 }
             }
-            .sheet(isPresented: $showMix, onDismiss: {
-                if let mixSnapshot, mixSnapshot.chapters != model.recipe.chapters { remember(mixSnapshot) }
-                mixSnapshot = nil
-            }) { mixPanel }
+            .sheet(isPresented: $showMix) { mixPanel }
             .sheet(isPresented: $confirmPublish) {
                 EditorConfirmation(
                     title: "Publish to 5Q?",
@@ -249,7 +235,6 @@ struct VideoEditorView: View {
     private func reorder(by offset: Int) {
         stopDemo()
         playback.pause()
-        let prior = snapshot
         let within = min(selectionTime - range.chapterStartMilliseconds, chapter.totalDurationMilliseconds - 1)
         let order = index + offset
         var items = model.recipe.chapters
@@ -260,28 +245,13 @@ struct VideoEditorView: View {
         let newStart = EditRecipe(chapters: items.filter { $0.clip != nil }).timeline()[order].chapterStartMilliseconds
         request = newStart + within
         tool = nil
-        save(items, before: prior)
+        save(items)
     }
 
     private func resumeRecording() {
         stopDemo()
         playback.pause()
         continueRecording()
-    }
-
-    private func historyButton(undo: Bool) -> some View {
-        let unavailable = undo ? undoStack.isEmpty : redoStack.isEmpty
-        return Button {
-            restore(undo: undo)
-        } label: {
-            Image(systemName: undo ? "arrow.uturn.backward" : "arrow.uturn.forward")
-                .font(.body.weight(.medium))
-                .foregroundStyle(FiveQColor.ink.opacity(unavailable ? 0.28 : 1))
-                .frame(width: 44, height: 44).contentShape(.rect)
-        }
-        .accessibilityLabel(undo ? "Undo" : "Redo")
-        .accessibilityIdentifier(undo ? "creator.editor.undo" : "creator.editor.redo")
-        .disabled(unavailable || model.publisher.isLocked)
     }
 
     private var stage: some View {
@@ -308,15 +278,6 @@ struct VideoEditorView: View {
         .accessibilityLabel(isCard ? "Title card. \(chapter.questionText)" : "Answer preview")
         .accessibilityIdentifier("creator.editor.preview")
         .accessibilityAction { togglePlayback() }
-        .overlay(alignment: .topLeading) {
-            VStack(spacing: 0) {
-                historyButton(undo: true)
-                historyButton(undo: false)
-            }
-            .background(FiveQColor.surface, in: Capsule())
-            .overlay { Capsule().strokeBorder(FiveQColor.divider) }
-            .padding(7)
-        }
         .overlay(alignment: .topTrailing) {
             Button {
                 stopDemo()
@@ -438,7 +399,6 @@ struct VideoEditorView: View {
                 if chapter.music == nil {
                     showMusic = true
                 } else {
-                    mixSnapshot = snapshot
                     showMix = true
                 }
             } label: {
@@ -667,7 +627,6 @@ struct VideoEditorView: View {
 
     private func update(_ updated: EditChapter) {
         guard let position = model.recipe.chapters.firstIndex(where: { $0.id == updated.id }) else { return }
-        let before = snapshot
         let old = model.recipe.chapters[position]
         guard updated != old else { return }
         var items = model.recipe.chapters
@@ -689,7 +648,7 @@ struct VideoEditorView: View {
         } else if updated.titleCardDurationMilliseconds != old.titleCardDurationMilliseconds {
             request = min(restore, answer - 34)
         }
-        save(items, before: before)
+        save(items)
     }
 
     private func applyTrim(_ clip: ClipEdit, movingStart: Bool) {
@@ -703,43 +662,13 @@ struct VideoEditorView: View {
         model.applyMusicToAll(mix)
     }
 
-    private func remember(_ before: Snapshot) {
-        undoStack.append(before)
-        if undoStack.count > 60 { undoStack.removeFirst() }
-        redoStack.removeAll()
-    }
-
-    private func save(_ items: [EditChapter], before: Snapshot) {
+    private func save(_ items: [EditChapter]) {
         guard model.recipe.chapters != items else { return }
         playback.pause()
-        if model.saveEdits(items) {
-            if !showMix { remember(before) }
-        } else {
+        if !model.saveEdits(items) {
             request = nil
             demo = nil
         }
-    }
-
-    private func restore(undo: Bool) {
-        playback.pause()
-        stopDemo()
-        let before = snapshot
-        let priorPreview = previewKey
-        guard let value = undo ? undoStack.last : redoStack.last, model.saveEdits(value.chapters) else { return }
-        if undo {
-            undoStack.removeLast()
-            redoStack.append(before)
-        } else {
-            redoStack.removeLast()
-            undoStack.append(before)
-        }
-        if previewKey == priorPreview {
-            request = nil
-            playback.seek(to: value.time)
-        } else {
-            request = value.time
-        }
-        tool = nil
     }
 
     private func move(to time: Int, selecting: Bool) {
@@ -797,10 +726,8 @@ struct VideoEditorView: View {
     }
 
     private func replaceVideo(_ url: URL, into id: UUID) async -> Bool {
-        let before = snapshot
         do {
             try await model.importVideo(from: url, chapterID: id)
-            if before.chapters.allSatisfy({ $0.clip != nil }) { remember(before) }
             tool = nil
             request = timeline.first(where: { $0.chapterID == id })?.answerRange.start
             importMessage = nil

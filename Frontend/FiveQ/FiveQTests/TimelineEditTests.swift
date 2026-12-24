@@ -104,35 +104,33 @@ struct TimelineEditTests {
         }
     }
 
-    @Test("Applying edit history restores trim, cover and timing together in the saved draft")
-    func restoreTrimSnapshot() throws {
+    @Test("Saved trims and covers stay with their answers when the timeline is reordered")
+    func saveTrimAndReorder() throws {
         let dependencies = try AppDependencies.mock()
         let editor = CreatorModel(draftID: nil, dependencies: dependencies)
         let clip = ClipEdit(source: source, trimStartMilliseconds: 1_000, trimEndMilliseconds: 5_000)
         var first = chapter(clip, transition: .colorDip)
         first.coverFrameMilliseconds = 2_500
         let second = chapter(clip)
-        let original = [first, second]
-        editor.recipe.chapters = original
+        editor.recipe.chapters = [first, second]
         let shorter = first.applyingTrim(clip.trimmed(start: 2_500, end: 0, maximum: 6_000, movingStart: true))
-        let edited = [shorter, second]
-        for snapshot in [edited, original, edited] {
-            try #require(editor.saveEdits(snapshot))
-            let draft = try #require(try dependencies.persistence.recipe(id: editor.recipe.id))
-            #expect(draft.chapters == snapshot)
-            let next = snapshot == original ? 6_800 : 5_300
-            #expect(draft.timeline()[1].chapterStartMilliseconds == next)
-            #expect(draft.chapters[0].coverFrameMilliseconds == (snapshot == original ? 2_500 : 1_000))
-        }
-        // Moving whole answers is undoable in the same history as a trim.
+        try #require(editor.saveEdits([shorter, second]))
+        let draft = try #require(try dependencies.persistence.recipe(id: editor.recipe.id))
+        #expect(draft.chapters == [shorter, second])
+        #expect(draft.timeline()[1].chapterStartMilliseconds == 5_300)
+        #expect(draft.chapters[0].coverFrameMilliseconds == 1_000)
+
         try #require(editor.saveEdits([second, shorter]))
         let reordered = try #require(try dependencies.persistence.recipe(id: editor.recipe.id))
         #expect(reordered.chapters == [second, shorter])
+        #expect(reordered.timeline()[1].chapterStartMilliseconds == 6_500)
+        #expect(reordered.chapters[1].coverFrameMilliseconds == 1_000)
         #expect(!editor.saveEdits([second, second]))
         #expect(!editor.saveEdits([first]))
         #expect(!editor.saveEdits([first, chapter(clip)]))
         #expect(editor.recipe.chapters == [second, shorter])
-        try #require(editor.saveEdits(edited))
+        let persisted = try #require(try dependencies.persistence.recipe(id: editor.recipe.id))
+        #expect(persisted.chapters == reordered.chapters)
     }
 
     @Test("The shortest answer stays tappable and its transition belongs to the outgoing clip")
