@@ -531,7 +531,7 @@ struct MeView: View {
                     }
                 } label: {
                     if isSigningOut {
-                        ProgressView().accessibilityLabel("Signing out")
+                        ProgressView().controlSize(.small).accessibilityLabel("Signing out")
                     } else {
                         Text("Sign Out")
                             .font(.subheadline.weight(.medium))
@@ -648,7 +648,6 @@ struct EditProfileView: View {
     @State private var bio: String
     @State private var avatarJPEGData: Data?
     @State private var isLoadingPhoto = false
-    @State private var removePhoto = false
     private let avatarURL: URL?
 
     init(session: SessionController) {
@@ -670,8 +669,7 @@ struct EditProfileView: View {
                         bio: $bio,
                         avatarJPEGData: $avatarJPEGData,
                         isLoadingPhoto: $isLoadingPhoto,
-                        avatarURL: removePhoto ? nil : avatarURL,
-                        onRemovePhoto: { removePhoto = true }
+                        avatarURL: avatarURL
                     )
                     .disabled(session.isWorking)
 
@@ -694,11 +692,14 @@ struct EditProfileView: View {
                         Group {
                             if session.isWorking {
                                 ProgressView()
+                                    .controlSize(.small)
+                                    .tint(FiveQColor.onAction)
+                                    .accessibilityLabel("Saving profile")
                             } else {
                                 Label("Save Changes", systemImage: "checkmark")
                             }
                         }
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 24)
                     }
                     .fiveQPrimaryAction()
                     .disabled(!isProfileValid || session.isWorking || isLoadingPhoto)
@@ -734,8 +735,7 @@ struct EditProfileView: View {
         return ProfileInput(
             handle: ProfileEditorValidation.normalized(handle),
             displayName: ProfileEditorValidation.normalized(displayName),
-            avatarURL: removePhoto ? nil : avatarURL,
-            removeAvatar: removePhoto && avatarURL != nil && avatarJPEGData == nil,
+            avatarURL: avatarURL,
             bio: normalizedBio.isEmpty ? nil : normalizedBio
         )
     }

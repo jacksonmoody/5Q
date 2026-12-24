@@ -331,7 +331,25 @@ final class SessionController {
 
     private func loadProfileAfterAuthentication(for id: UUID) async throws {
         guard sessionID == id else { return }
-        let profile = try await profiles.currentProfile()
+        let profile: Profile?
+        do {
+            profile = try await profiles.currentProfile()
+        } catch let error as APITransportError {
+            // The first read can time out while the database resumes. Retry the
+            // read once with the installed credentials before showing Try Again.
+            switch error {
+            case .transport:
+                break
+            case .api(let status, let detail) where (500...599).contains(status) && detail.retryable:
+                break
+            default:
+                throw error
+            }
+            guard sessionID == id else { return }
+            try await Task.sleep(for: .milliseconds(500))
+            guard sessionID == id else { return }
+            profile = try await profiles.currentProfile()
+        }
         guard let tokens = await credentials.tokens(), sessionID == id else { return }
         scheduleRefresh(for: tokens)
         if let profile {

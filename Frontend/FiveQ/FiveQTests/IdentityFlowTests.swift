@@ -164,12 +164,64 @@ func recoveryAddressAndCooldown() async {
 }
 
 @MainActor
-@Test("A transient profile failure retries the profile without rotating fresh sign-in credentials")
-func retryProfileAfterSignIn() async throws {
+@Test("A single network interruption after sign-in recovers without the reconnect screen")
+func automaticProfileRetry() async {
+    let api = IntermittentProfileAPI(failures: [.transport("connection lost")])
+    let session = SessionController(
+        auth: InMemoryAuthRepository(), profiles: RESTRepository(api: api), credentials: .ephemeral()
+    )
+    await session.signIn(email: "member@example.com", password: "CorrectHorse1!")
+    #expect(await api.attempts == 2)
+    #expect(session.errorMessage == nil)
+    #expect(session.authenticatedProfile?.handle == "member")
+    await session.signOut()
+}
+
+@MainActor
+@Test("A timed-out first lookup followed by a missing profile opens setup without another sign-in")
+func firstProfileTimeoutEntersSetup() async throws {
+    let api = IntermittentProfileAPI(failures: [
+        try profileError(504, code: "http_504", retryable: true),
+        try profileError(404, code: "profile_not_found", retryable: false)
+    ])
+    let session = SessionController(
+        auth: InMemoryAuthRepository(), profiles: RESTRepository(api: api), credentials: .ephemeral()
+    )
+    await session.signIn(email: "member@example.com", password: "CorrectHorse1!")
+    #expect(await api.attempts == 2)
+    #expect(session.errorMessage == nil)
+    guard case .onboarding = session.phase else {
+        Issue.record("A new member should go straight to setup")
+        return
+    }
+    await session.signOut()
+}
+
+@MainActor
+@Test("A rejected session is cleared without retrying the profile read")
+func unauthorizedProfileRead() async throws {
+    let api = IntermittentProfileAPI(failures: [try profileError(401, code: "unauthorized", retryable: false)])
     let credentials = CredentialVault.ephemeral()
     let session = SessionController(
+        auth: InMemoryAuthRepository(), profiles: RESTRepository(api: api), credentials: credentials
+    )
+    await session.signIn(email: "member@example.com", password: "CorrectHorse1!")
+    #expect(await api.attempts == 1)
+    #expect(try await credentials.storedRefreshToken() == nil)
+    guard case .signedOut(.welcome) = session.phase else {
+        Issue.record("Expected a fresh sign-in after a rejected session")
+        return
+    }
+}
+
+@MainActor
+@Test("Persistent profile failures still allow Try Again without rotating fresh sign-in credentials")
+func retryProfileAfterSignIn() async throws {
+    let credentials = CredentialVault.ephemeral()
+    let api = IntermittentProfileAPI(failures: [.transport("offline"), .transport("offline")])
+    let session = SessionController(
         auth: InMemoryAuthRepository(),
-        profiles: RESTRepository(api: IntermittentProfileAPI()),
+        profiles: RESTRepository(api: api),
         credentials: credentials
     )
     await session.restore()
@@ -179,9 +231,11 @@ func retryProfileAfterSignIn() async throws {
         return
     }
     #expect(session.errorMessage != nil)
+    #expect(await api.attempts == 2)
     let original = try await credentials.storedRefreshToken()
     #expect(original != nil)
     await session.restore()
+    #expect(await api.attempts == 3)
     #expect(session.errorMessage == nil)
     #expect(session.authenticatedProfile?.handle == "member")
     let current = try await credentials.storedRefreshToken()
@@ -212,7 +266,7 @@ func retryOnboardingEdit() async {
 }
 
 @MainActor
-@Test("Returning to onboarding can remove a saved photo and then pick a replacement")
+@Test("Returning to setup keeps a saved photo until a replacement is selected")
 func replaceOnboardingPhoto() async throws {
     let session = newMemberSession()
     await session.signIn(email: "profile@example.com", password: UUID().uuidString)
@@ -221,11 +275,11 @@ func replaceOnboardingPhoto() async throws {
     #expect(selected)
     let profile = try #require(session.onboardingProfile)
     #expect(profile.avatarURL != nil)
-    let removal = ProfileInput(handle: profile.handle, displayName: profile.displayName, removeAvatar: true)
-    let removed = await session.saveOnboardingProfile(removal)
-    #expect(removed)
-    #expect(session.onboardingProfile?.avatarURL == nil)
-    let replaced = await session.saveOnboardingProfile(input, avatarJPEGData: Data([2]))
+    let edit = ProfileInput(handle: profile.handle, displayName: "Mira Lee", avatarURL: profile.avatarURL)
+    let saved = await session.saveOnboardingProfile(edit)
+    #expect(saved)
+    #expect(session.onboardingProfile?.avatarURL == profile.avatarURL)
+    let replaced = await session.saveOnboardingProfile(edit, avatarJPEGData: Data([2]))
     #expect(replaced)
     session.finishOnboarding()
     #expect(session.authenticatedProfile?.id == profile.id)
@@ -267,16 +321,29 @@ private nonisolated final class EmailFailureProtocol: URLProtocol, @unchecked Se
     }
 }
 
+private func profileError(_ status: Int, code: String, retryable: Bool) throws -> APITransportError {
+    let detail = try JSONDecoder().decode(APIErrorDetail.self, from: Data("""
+        {"code":"\(code)","message":"Profile error","retryable":\(retryable),"fieldErrors":{},"requestId":"test"}
+        """.utf8))
+    return .api(statusCode: status, detail: detail)
+}
+
 private actor IntermittentProfileAPI: APIClient {
-    private var isFirstRequest = true
+    private let failures: [APITransportError]
+    private(set) var attempts = 0
+
+    init(failures: [APITransportError]) {
+        self.failures = failures
+    }
 
     func send<Response>(_ request: APIRequest<Response>) async throws -> Response
         where Response: Decodable & Sendable
     {
-        guard !isFirstRequest else {
-            isFirstRequest = false
-            throw APITransportError.transport("offline")
+        guard request.key.method == .get, request.key.path == "/me" else {
+            throw MockAPIClientError.missingFixture(request.key)
         }
+        attempts += 1
+        if attempts <= failures.count { throw failures[attempts - 1] }
         let profile = Profile(id: UUID(), handle: "member", displayName: "Member")
         return try JSONDecoder().decode(Response.self, from: JSONEncoder().encode(profile))
     }

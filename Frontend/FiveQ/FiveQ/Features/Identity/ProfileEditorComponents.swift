@@ -45,17 +45,12 @@ struct ProfileEditorCard: View {
     @Binding var avatarJPEGData: Data?
     @Binding var isLoadingPhoto: Bool
     let avatarURL: URL?
-    var onRemovePhoto: (() -> Void)? = nil
-    var showsPreview = true
-    @State private var showingPhotoPicker = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var photoMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.large) {
-            if showsPreview {
-                preview
-            }
+            preview
 
             VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                 fieldLabel("Handle")
@@ -113,53 +108,35 @@ struct ProfileEditorCard: View {
 
     private var preview: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-            Button {
-                showingPhotoPicker = true
-            } label: {
-                HStack(spacing: FiveQSpacing.medium) {
+            HStack(spacing: FiveQSpacing.medium) {
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
                     avatarPreview
                         .overlay {
                             if isLoadingPhoto {
                                 Circle().fill(.black.opacity(0.45))
-                                ProgressView().tint(.white)
+                                ProgressView().controlSize(.small).tint(.white)
                             }
                         }
-                    VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                        Text(ProfileEditorValidation.normalized(displayName).isEmpty
-                            ? "Your Name"
-                            : ProfileEditorValidation.normalized(displayName))
-                            .font(.system(.title2, design: .rounded, weight: .bold))
-                            .lineLimit(2)
-                            .foregroundStyle(FiveQColor.ink)
-                        Text(previewHandle)
-                            .font(.subheadline)
-                            .lineLimit(1)
-                            .foregroundStyle(FiveQColor.secondary)
-                        Label(avatarIsSet ? "Change photo" : "Add photo", systemImage: "camera")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(FiveQColor.action)
-                            .padding(.top, FiveQSpacing.xSmall)
-                    }
+                        .contentShape(.circle)
                 }
-                .multilineTextAlignment(.leading)
-                .contentShape(.rect)
-            }
-            .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhoto, matching: .images)
-            .buttonStyle(.plain)
-            .disabled(isLoadingPhoto)
-            .accessibilityLabel(avatarIsSet ? "Change profile picture" : "Add profile picture")
-            .accessibilityHint("Opens the photo library")
-            .accessibilityIdentifier("profile.avatar.picker")
-
-            if avatarIsSet, let onRemovePhoto {
-                Button("Remove Photo", role: .destructive) {
-                    avatarJPEGData = nil
-                    photoMessage = nil
-                    onRemovePhoto()
-                }
-                .font(.subheadline.weight(.medium))
+                .buttonStyle(.plain)
                 .disabled(isLoadingPhoto)
-                .accessibilityIdentifier("profile.avatar.remove")
+                .accessibilityLabel(avatarIsSet ? "Change profile picture" : "Add profile picture")
+                .accessibilityHint("Opens the photo library")
+                .accessibilityIdentifier("profile.avatar.picker")
+
+                VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
+                    Text(ProfileEditorValidation.normalized(displayName).isEmpty
+                        ? "Your Name"
+                        : ProfileEditorValidation.normalized(displayName))
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .lineLimit(2)
+                        .foregroundStyle(FiveQColor.ink)
+                    Text(previewHandle)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .foregroundStyle(FiveQColor.secondary)
+                }
             }
 
             if let photoMessage {

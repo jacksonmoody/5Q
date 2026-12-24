@@ -171,6 +171,9 @@ struct AuthFlowView: View {
                 Group {
                     if session.isWorking {
                         ProgressView()
+                            .controlSize(.small)
+                            .tint(FiveQColor.onAction)
+                            .accessibilityLabel(mode == .signIn ? "Signing in" : "Registering")
                     } else {
                         Text(mode.rawValue).fontWeight(.semibold)
                     }
@@ -387,7 +390,7 @@ struct ConfirmationView: View {
                         .accessibilityIdentifier("confirmation.cancel")
                 }
                 if session.isWorking {
-                    ToolbarItem(placement: .topBarTrailing) { ProgressView() }
+                    ToolbarItem(placement: .topBarTrailing) { ProgressView().controlSize(.small) }
                 }
             }
         }
@@ -498,7 +501,7 @@ private struct PasswordRecoveryView: View {
                     Button("Close") { dismiss() }.disabled(session.isWorking)
                 }
                 if session.isWorking {
-                    ToolbarItem(placement: .topBarTrailing) { ProgressView() }
+                    ToolbarItem(placement: .topBarTrailing) { ProgressView().controlSize(.small) }
                 }
             }
         }
@@ -571,7 +574,6 @@ struct OnboardingView: View {
     @State private var bio = ""
     @State private var avatarJPEGData: Data?
     @State private var isLoadingPhoto = false
-    @State private var removePhoto = false
     @State private var step: Step
 
     init(
@@ -671,17 +673,6 @@ struct OnboardingView: View {
                             withAnimation(.snappy) { step = previousStep }
                         }
                     }
-                } else {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Sign Out") {
-                            Task {
-                                suggestions.reset()
-                                await session.signOut()
-                            }
-                        }
-                        .disabled(session.isWorking)
-                        .accessibilityIdentifier("onboarding.signOut")
-                    }
                 }
             }
             .animation(.snappy, value: step)
@@ -710,19 +701,13 @@ struct OnboardingView: View {
 
     private var profileStep: some View {
         VStack(spacing: FiveQSpacing.large) {
-            AuthPageIntro(
-                systemImage: "person.crop.circle.badge.plus",
-                title: "Create Your Profile"
-            )
-
             ProfileEditorCard(
                 handle: $handle,
                 displayName: $displayName,
                 bio: $bio,
                 avatarJPEGData: $avatarJPEGData,
                 isLoadingPhoto: $isLoadingPhoto,
-                avatarURL: removePhoto ? nil : session.onboardingProfile?.avatarURL,
-                onRemovePhoto: { removePhoto = true }
+                avatarURL: session.onboardingProfile?.avatarURL
             )
             .disabled(session.isWorking)
 
@@ -741,7 +726,6 @@ struct OnboardingView: View {
                         avatarJPEGData: avatarJPEGData
                     ) {
                         avatarJPEGData = nil
-                        removePhoto = false
                         withAnimation(.snappy) { step = .people }
                     }
                 }
@@ -749,6 +733,9 @@ struct OnboardingView: View {
                 Group {
                     if session.isWorking {
                         ProgressView()
+                            .controlSize(.small)
+                            .tint(FiveQColor.onAction)
+                            .accessibilityLabel("Saving profile")
                     } else {
                         Label(
                             session.onboardingProfile == nil ? "Create Profile" : "Save and Continue",
@@ -756,7 +743,7 @@ struct OnboardingView: View {
                         )
                     }
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 24)
             }
             .fiveQPrimaryAction()
             .disabled(!isProfileValid || session.isWorking || isLoadingPhoto)
@@ -765,7 +752,7 @@ struct OnboardingView: View {
     }
 
     private var peopleStep: some View {
-        VStack(spacing: FiveQSpacing.small) {
+        VStack(spacing: suggestions.canContinueOnboarding ? FiveQSpacing.large : FiveQSpacing.small) {
             if suggestions.authorizationStatus == .notDetermined { Spacer(minLength: 0) }
             PeopleSuggestionsCard(model: suggestions, style: .onboarding)
 
@@ -876,8 +863,7 @@ struct OnboardingView: View {
         return ProfileInput(
             handle: ProfileEditorValidation.normalized(handle),
             displayName: ProfileEditorValidation.normalized(displayName),
-            avatarURL: removePhoto ? nil : session.onboardingProfile?.avatarURL,
-            removeAvatar: removePhoto && session.onboardingProfile?.avatarURL != nil && avatarJPEGData == nil,
+            avatarURL: session.onboardingProfile?.avatarURL,
             bio: normalizedBio.isEmpty ? nil : normalizedBio
         )
     }

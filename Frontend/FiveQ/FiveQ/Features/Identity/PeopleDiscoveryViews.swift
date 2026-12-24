@@ -79,6 +79,14 @@ final class PeopleSuggestionsModel {
     }
 
     func loadIfAuthorized() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fiveq-ui-tests"),
+           ProcessInfo.processInfo.environment["FIVEQ_TEST_EMPTY_CONTACT_MATCHES"] == "1" {
+            authorizationStatus = .authorized
+            phase = .emptyMatches
+            return
+        }
+        #endif
         refreshAuthorization()
         guard phase == .idle,
               authorizationStatus == .authorized || authorizationStatus == .limited

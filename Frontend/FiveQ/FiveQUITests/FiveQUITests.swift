@@ -34,6 +34,11 @@ final class FiveQUITests: XCTestCase {
         submit("confirmation.submit", in: app)
         signInWithSuggestedAddress(password: password, in: app)
 
+        XCTAssertFalse(app.buttons["onboarding.signOut"].exists)
+        XCTAssertFalse(app.staticTexts["Create Your Profile"].exists)
+        XCTAssertTrue(app.staticTexts["Your Name"].exists)
+        assertAvatarPicker(in: app)
+        capturePeople("SignupProfile", app)
         enter("kai_morgan", into: app.textFields["profile.handle"])
         enter("Kai Morgan", into: app.textFields["profile.displayName"])
         submit("onboarding.createProfile", in: app)
@@ -70,6 +75,8 @@ final class FiveQUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["@kai_morgan"].waitForExistence(timeout: 5))
 
         submit("me.editProfile", in: app)
+        assertAvatarPicker(in: app)
+        capturePeople("EditProfile", app)
         let bio = app.descendants(matching: .any).matching(identifier: "profile.bio").firstMatch
         let introduction = "Weekend hiker and coffee enthusiast."
         enter(introduction, into: bio)
@@ -95,6 +102,41 @@ final class FiveQUITests: XCTestCase {
         signInWithSuggestedAddress(password: password, in: app)
     }
 
+    func testSetupWithNoContactMatches() throws {
+        let app = launchAtAuthentication(emptyContacts: true)
+        submit("Sign In", in: app)
+        enter(accountEmail, into: app.textFields["auth.email"])
+        enter(UUID().uuidString, into: app.secureTextFields["auth.password"])
+        submit("auth.submit", in: app)
+        assertAvatarPicker(in: app)
+        app.buttons["profile.avatar.picker"].tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Close"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        cancel.tap()
+        XCTAssertTrue(app.textFields["profile.handle"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        enter("sky_lee", into: app.textFields["profile.handle"])
+        enter("Sky Lee", into: app.textFields["profile.displayName"])
+        submit("onboarding.createProfile", in: app)
+        let message = app.staticTexts["We didn’t find anyone from your contacts on 5Q yet."].firstMatch
+        let next = app.buttons["onboarding.continue"]
+        XCTAssertTrue(message.waitForExistence(timeout: 6))
+        XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertGreaterThanOrEqual(next.frame.minY - message.frame.maxY, 20)
+        capturePeople("NoContactMatches", app)
+        next.tap()
+        submit("onboarding.finish", in: app)
+        XCTAssertTrue(app.buttons["Home"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    private func assertAvatarPicker(in app: XCUIApplication) {
+        let avatar = app.buttons["profile.avatar.picker"]
+        XCTAssertTrue(avatar.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertLessThan(avatar.frame.width, 100)
+        XCTAssertFalse(app.staticTexts["Add photo"].exists)
+        XCTAssertFalse(app.staticTexts["Change photo"].exists)
+        XCTAssertFalse(app.buttons["profile.avatar.remove"].exists)
+    }
+
     private func capturePeople(_ stage: String, _ app: XCUIApplication) {
         let screen = app.screenshot()
         let attachment = XCTAttachment(screenshot: screen)
@@ -103,10 +145,11 @@ final class FiveQUITests: XCTestCase {
         add(attachment)
     }
 
-    private func launchAtAuthentication() -> XCUIApplication {
+    private func launchAtAuthentication(emptyContacts: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-people.discovery.hasAttempted", "NO", "-fiveq-ui-tests"]
+        if emptyContacts { app.launchEnvironment["FIVEQ_TEST_EMPTY_CONTACT_MATCHES"] = "1" }
         app.launch()
         XCTAssertTrue(app.buttons["welcome.enter"].waitForExistence(timeout: 10))
         app.buttons["welcome.enter"].tap()
