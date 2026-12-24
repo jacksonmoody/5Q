@@ -95,10 +95,12 @@ function handler(event) {
   }
   var parts = uri.split("/");
   var resource = parts[1];
-  var supported = resource === "profile" || resource === "profiles" ||
-    resource === "reel" || resource === "reels";
+  var profile = resource === "profile" || resource === "profiles";
+  var supported = profile || resource === "reel" || resource === "reels";
   var hasIdentifier = parts[2] && parts[2].length > 0;
-  var cleanEnding = parts.length === 3 || (parts.length === 4 && parts[3] === "");
+  var connection = profile && (parts[3] === "followers" || parts[3] === "following");
+  var end = connection ? 4 : 3;
+  var cleanEnding = parts.length === end || (parts.length === end + 1 && parts[end] === "");
   if (supported && hasIdentifier && cleanEnding) {
     request.uri = "/index.html";
   }

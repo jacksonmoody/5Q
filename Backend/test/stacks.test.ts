@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { App } from "aws-cdk-lib";
 import { Capture, Match, Template } from "aws-cdk-lib/assertions";
 import { deploymentConfigFrom } from "../lib/deployment-config.js";
@@ -507,4 +509,43 @@ test("web stack privately serves the landing site and AASA through CloudFront", 
   });
   template.hasOutput("LandingPageUrl", { Value: "https://www.5q.io" });
   template.hasOutput("UniversalLinkBaseUrl", { Value: "https://share.5q.io" });
+});
+
+test("shared profile links preserve followers and following through CloudFront and the landing page", () => {
+  const template = Template.fromStack(new WebStack(new App(), "SharedLinks", {
+    env: environment, certificateArn: testContext.webCertificateArn,
+  }));
+  const rewrite = new Capture();
+  template.hasResourceProperties("AWS::CloudFront::Function", { FunctionCode: rewrite });
+  const script = readFileSync(resolve("site/app.js"), "utf8");
+  const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
+  class Anchor {
+    public href = "#how-it-works";
+    public querySelector() { return { textContent: "" }; }
+  }
+  const open = (pathname: string) => {
+    const uri = runInNewContext(rewrite.asString() + "\nhandler({request:{uri: pathname}}).uri", { pathname });
+    const anchor = new Anchor();
+    runInNewContext(script, {
+      window: { location: { hostname: FIVEQ_SHARE_HOST, pathname } },
+      HTMLAnchorElement: Anchor,
+      document: {
+        querySelectorAll: () => [],
+        querySelector: (selector: string) => selector === "#hero-action" ? anchor : null,
+      },
+    });
+    return { uri, href: anchor.href };
+  };
+  for (const resource of ["profile", "profiles", "reel", "reels"]) {
+    const suffixes = resource.startsWith("profile") ? ["", "/followers", "/following"] : [""];
+    for (const suffix of suffixes) {
+      const path = `/${resource}/${id}${suffix}`;
+      const expected = { uri: "/index.html", href: `fiveq:/${path}` };
+      assert.deepEqual(open(path), expected);
+      assert.deepEqual(open(path + "/"), expected);
+    }
+  }
+  for (const path of [`/reels/${id}/followers`, `/profiles/${id}/following/other`]) {
+    assert.deepEqual(open(path), { uri: path, href: "#how-it-works" });
+  }
 });
