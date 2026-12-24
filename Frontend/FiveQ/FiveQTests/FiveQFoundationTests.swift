@@ -417,6 +417,18 @@ func askContactVisibility() {
     }
 }
 
+@Test("Contact suggestions match normalized names and never suggest the viewer")
+func contactSuggestionMatches() async throws {
+    let repository = InMemoryFiveQRepository()
+    let unknown = try #require(ContactNameHasher.hash("Unknown contact"))
+    let ownName = try #require(ContactNameHasher.hash("FiveQ Member"))
+    let friend = try #require(ContactNameHasher.hash("  CAMERA    Friend "))
+    let noMatches = try await repository.matchContacts(nameHashes: [ownName, unknown])
+    #expect(noMatches.items.isEmpty)
+    let matches = try await repository.matchContacts(nameHashes: [ownName, friend, friend])
+    #expect(matches.items.map(\.handle) == ["camera_friend"])
+}
+
 @MainActor
 @Test("Trying people discovery persists that the Ask card should stay hidden")
 func peopleDiscoveryAttemptPersists() throws {

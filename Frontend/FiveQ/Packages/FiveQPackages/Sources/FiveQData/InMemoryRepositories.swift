@@ -211,7 +211,15 @@ public actor InMemoryFiveQRepository: FiveQRepository {
     }
 
     public func matchContacts(nameHashes: [String]) async throws -> CursorPage<ProfileSummary> {
-        CursorPage(items: profiles.values.prefix(nameHashes.count).map(\.summary), nextCursor: nil)
+        let requested = Set(nameHashes)
+        let matches = profiles.values.filter { profile in
+            guard profile.id != current?.id, let hash = ContactNameHasher.hash(profile.displayName) else {
+                return false
+            }
+            return requested.contains(hash)
+        }
+        .sorted { $0.handle.lowercased() < $1.handle.lowercased() }
+        return CursorPage(items: matches.prefix(200).map(\.summary), nextCursor: nil)
     }
 
     public func registerDevice(_ input: DeviceInstallationInput) async throws {}
