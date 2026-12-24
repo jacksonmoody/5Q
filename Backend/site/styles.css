@@ -119,7 +119,7 @@ button:focus-visible {
   min-height: min(760px, calc(100vh - 120px));
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(480px, 0.92fr) minmax(520px, 1.08fr);
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
   align-items: center;
   gap: clamp(24px, 4vw, 72px);
   padding: 28px 0 78px;
