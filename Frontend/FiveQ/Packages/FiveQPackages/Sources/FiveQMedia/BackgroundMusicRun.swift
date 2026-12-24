@@ -8,6 +8,12 @@ extension MusicSelection {
     private var divisor: Double { max(1, originalAudioVolume + musicVolume) }
     var answerGain: Float { Float(originalAudioVolume / divisor) }
     var backgroundGain: Float { Float(musicVolume / divisor) }
+
+    // The bundled recording can play at unity while no answer is audible.
+    // Respect an explicit mute and keep legacy catalog mixes as saved.
+    fileprivate var titleGain: Float {
+        source == .bundled && musicVolume > 0 ? 1 : backgroundGain
+    }
 }
 
 /// Adjacent chapters sharing a track and cue are one continuous playback.
@@ -31,26 +37,47 @@ struct BackgroundMusicRun {
                 index += 1
                 continue
             }
-            let start = timeline.chapters[index].chapterStartMilliseconds
-            var gain = selection.backgroundGain
-            var points: [(time: Int, gain: Float)] = [(start, 0), (start + fade, gain)]
-            index += 1
-            while index < chapters.count, let next = chapters[index].music,
-                  next.trackID == selection.trackID,
-                  next.cueMilliseconds == selection.cueMilliseconds {
-                if gain != next.backgroundGain {
-                    let boundary = timeline.chapters[index].chapterStartMilliseconds
-                    points += [(boundary, gain), (boundary + fade, next.backgroundGain)]
-                    gain = next.backgroundGain
-                }
-                index += 1
+            func sameCue(_ next: MusicSelection?) -> Bool {
+                next?.trackID == selection.trackID && next?.cueMilliseconds == selection.cueMilliseconds
             }
+            let start = timeline.chapters[index].chapterStartMilliseconds
+            var points: [(time: Int, gain: Float)] = [(start, 0)]
+            var riseEnd = start + fade
+            while index < chapters.count, let music = chapters[index].music, sameCue(music) {
+                let span = timeline.chapters[index]
+                let boundary = span.transitionRange.end
+                index += 1
+                let next = index < chapters.count ? chapters[index].music : nil
+                let nextAudible = (next?.musicVolume ?? 0) > 0
 
-            // Crossfade on the next title, away from the previous answer.
-            // A gap or the end of the video fades within the current chapter.
-            let crossfade = index < chapters.count && chapters[index].music != nil
-            let end = timeline.chapters[index - 1].transitionRange.end + (crossfade ? fade : 0)
-            points += [(end - fade, gain), (end, 0)]
+                points.append((riseEnd, music.titleGain))
+                if music.titleGain != music.backgroundGain {
+                    // Reach the selected balance before the first spoken sample.
+                    points.append((span.answerRange.start - fade, music.titleGain))
+                    points.append((span.answerRange.start, music.backgroundGain))
+                }
+
+                if !nextAudible {
+                    // Finish inside this chapter, including for clips shorter than the fade.
+                    let fadeStart = max(span.answerRange.start, boundary - fade)
+                    if points.last?.time != fadeStart { points.append((fadeStart, music.backgroundGain)) }
+                    points.append((boundary, 0))
+                    riseEnd = boundary + fade
+                } else if sameCue(next) {
+                    // Keep the cue running. Recover during the transition where
+                    // possible, otherwise use the beginning of the next card.
+                    let lead = music.musicVolume > 0 && next?.source == .bundled
+                        ? min(fade, span.transitionRange.duration) : 0
+                    let riseStart = boundary - lead
+                    points.append((riseStart, music.backgroundGain))
+                    riseEnd = riseStart + fade
+                } else {
+                    // Different tracks overlap only on the incoming title.
+                    points.append((boundary, music.backgroundGain))
+                    points.append((boundary + fade, 0))
+                }
+            }
+            guard let end = points.last?.time, points.contains(where: { $0.gain > 0 }) else { continue }
             result.append(Self(
                 chapterID: first.id, trackID: selection.trackID, cueMilliseconds: selection.cueMilliseconds,
                 start: start, end: end, envelope: points
@@ -61,6 +88,7 @@ struct BackgroundMusicRun {
 
     func gain(at time: Int) -> Float {
         for (left, right) in zip(envelope, envelope.dropFirst()) where (left.time ... right.time).contains(time) {
+            if time == right.time { return right.gain }
             let progress = Float(time - left.time) / Float(right.time - left.time)
             return left.gain + progress * (right.gain - left.gain)
         }
