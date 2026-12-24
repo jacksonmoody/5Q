@@ -750,6 +750,7 @@ struct OnboardingView: View {
 
     private var peopleStep: some View {
         VStack(spacing: FiveQSpacing.small) {
+            if suggestions.authorizationStatus == .notDetermined { Spacer(minLength: 0) }
             PeopleSuggestionsCard(model: suggestions, style: .onboarding)
 
             if suggestions.canContinueOnboarding {
@@ -770,6 +771,7 @@ struct OnboardingView: View {
                 .foregroundStyle(FiveQColor.secondary)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("onboarding.skipContacts")
+                Spacer(minLength: 0)
             }
         }
         .animation(.snappy, value: suggestions.canContinueOnboarding)

@@ -24,27 +24,6 @@ enum ProfileEditorValidation {
     }
 }
 
-extension View {
-    /// One arc for each question in a 5Q.
-    nonisolated func profilePortraitRing() -> some View {
-        padding(6)
-            .overlay {
-                ForEach(0 ..< 5, id: \.self) { index in
-                    Circle()
-                        .inset(by: 1.5)
-                        .trim(from: 0, to: 0.177)
-                        .stroke(
-                            FiveQColor.action.opacity(0.48 + Double(index) * 0.13),
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(Double(index) * 72 - 86))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-    }
-}
-
 private extension View {
     func profileField() -> some View {
         padding(.horizontal, 14)
@@ -68,6 +47,7 @@ struct ProfileEditorCard: View {
     let avatarURL: URL?
     var onRemovePhoto: (() -> Void)? = nil
     var showsPreview = true
+    @State private var showingPhotoPicker = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var photoMessage: String?
 
@@ -133,7 +113,9 @@ struct ProfileEditorCard: View {
 
     private var preview: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-            PhotosPicker(selection: $selectedPhoto, matching: .images) {
+            Button {
+                showingPhotoPicker = true
+            } label: {
                 HStack(spacing: FiveQSpacing.medium) {
                     avatarPreview
                         .overlay {
@@ -142,8 +124,6 @@ struct ProfileEditorCard: View {
                                 ProgressView().tint(.white)
                             }
                         }
-                        .profilePortraitRing()
-
                     VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
                         Text(ProfileEditorValidation.normalized(displayName).isEmpty
                             ? "Your Name"
@@ -164,6 +144,7 @@ struct ProfileEditorCard: View {
                 .multilineTextAlignment(.leading)
                 .contentShape(.rect)
             }
+            .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhoto, matching: .images)
             .buttonStyle(.plain)
             .disabled(isLoadingPhoto)
             .accessibilityLabel(avatarIsSet ? "Change profile picture" : "Add profile picture")

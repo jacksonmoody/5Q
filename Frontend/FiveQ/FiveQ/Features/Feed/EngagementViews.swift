@@ -518,6 +518,7 @@ private struct FeedEngagementButton: View {
                         .font(.caption2.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 1.5, y: 1)
                 }
             }
             .frame(minWidth: 52, minHeight: compact ? 44 : 52)
@@ -527,74 +528,6 @@ private struct FeedEngagementButton: View {
         .disabled(isPending)
         .accessibilityLabel(label)
         .accessibilityValue(value.map { String($0) } ?? "")
-    }
-}
-
-struct DetailEngagementBar: View {
-    let reel: Reel
-    let isLikePending: Bool
-    let isMuted: Bool
-    let toggleLike: () -> Void
-    let openComments: () -> Void
-    let share: () -> Void
-    let toggleSound: () -> Void
-
-    var body: some View {
-        HStack(spacing: FiveQSpacing.small) {
-            detailButton(
-                title: reel.likeCount.formatted(.number.notation(.compactName)),
-                systemImage: reel.viewerHasLiked ? "heart.fill" : "heart",
-                accessibilityLabel: reel.viewerHasLiked ? "Unlike Video" : "Like Video",
-                isPending: isLikePending,
-                action: toggleLike
-            )
-            detailButton(
-                title: reel.commentCount.formatted(.number.notation(.compactName)),
-                systemImage: "bubble.left",
-                accessibilityLabel: "Comments",
-                action: openComments
-            )
-            detailButton(
-                title: reel.shareCount.formatted(.number.notation(.compactName)),
-                systemImage: "square.and.arrow.up",
-                accessibilityLabel: "Share Video",
-                action: share
-            )
-            detailButton(
-                title: isMuted ? "Muted" : "Sound On",
-                systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                accessibilityLabel: isMuted ? "Unmute Video" : "Mute Video",
-                action: toggleSound
-            )
-        }
-    }
-
-    private func detailButton(
-        title: String,
-        systemImage: String,
-        accessibilityLabel: String,
-        isPending: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: FiveQSpacing.xSmall) {
-                if isPending {
-                    ProgressView()
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.headline)
-                }
-                Text(title)
-                    .font(.caption2.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .frame(maxWidth: .infinity, minHeight: 48)
-        }
-        .buttonStyle(.glass)
-        .disabled(isPending)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(title)
     }
 }
 

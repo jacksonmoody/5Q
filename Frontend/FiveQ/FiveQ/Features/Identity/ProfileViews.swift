@@ -790,7 +790,6 @@ private struct ProfileHeader: View {
                 : AnyLayout(HStackLayout(spacing: FiveQSpacing.medium))
             identity {
                 FiveQAvatar(imageURL: profile.avatarURL, name: profile.displayName, size: 76)
-                    .profilePortraitRing()
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {

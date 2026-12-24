@@ -44,6 +44,7 @@ final class FiveQUITests: XCTestCase {
         if skipped {
             XCTAssertTrue(app.staticTexts["Find people you know on 5Q!"].firstMatch.exists)
             XCTAssertTrue(app.buttons["contacts.find"].isHittable)
+            XCTAssertEqual(app.buttons["contacts.find"].label, "Connect Contacts")
             capturePeople("Signup", app)
             skip.tap()
         } else {
@@ -51,11 +52,16 @@ final class FiveQUITests: XCTestCase {
         }
         submit("onboarding.finish", in: app)
         XCTAssertTrue(app.buttons["Home"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Ask"].firstMatch.tap()
+        let findPeople = app.buttons["home.findPeople"]
+        XCTAssertTrue(findPeople.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.staticTexts["Follow people to see their latest answers"].exists)
+        capturePeople("EmptyHome", app)
+        findPeople.tap()
         let invitation = app.buttons["contacts.find"]
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 6))
         if skipped {
             XCTAssertTrue(invitation.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(invitation.label, "Connect Contacts")
             capturePeople("AfterSignup", app)
         } else {
             XCTAssertFalse(app.staticTexts["People You May Know"].exists)

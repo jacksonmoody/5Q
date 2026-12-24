@@ -25,7 +25,12 @@ final class SocialUITests: XCTestCase {
         let app = launch()
         let video = try XCTUnwrap(URL(string: "fiveq://reels/9cb3df4b-10aa-4711-97a8-a94f064ae95a"))
         app.open(video)
-        XCTAssertTrue(app.navigationBars["Video"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Questions"].firstMatch.waitForExistence(timeout: 8))
+        for label in ["Like Video", "Comments", "Share Video", "Unmute Video"] {
+            let action = app.buttons[label].firstMatch
+            XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 6), "\(label) requires scrolling")
+        }
+        captureLayout("Video", app)
         app.swipeUp()
         XCTAssertTrue(app.staticTexts["What makes a question worth answering?"].firstMatch.waitForExistence(timeout: 6))
 
@@ -145,7 +150,21 @@ final class SocialUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS 'No Questions Waiting'")
         ).firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 6))
-        XCTAssertFalse(record.isEnabled)
+        let share = app.buttons["answer.shareProfile"]
+        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(share.isEnabled)
+        XCTAssertTrue(record.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Build Your Next Video"].exists)
+        captureLayout("EmptyAnswer", app)
+        share.tap()
+        dismissShareSheet(in: app, returningTo: share, compact: true)
+    }
+
+    private func captureLayout(_ name: String, _ app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testConnectionsAndFollow() {
@@ -209,6 +228,10 @@ final class SocialUITests: XCTestCase {
         let app = launch()
         let share = app.buttons.matching(identifier: "Share Video").firstMatch
         tap(share)
+        dismissShareSheet(in: app, returningTo: share)
+    }
+
+    private func dismissShareSheet(in app: XCUIApplication, returningTo share: XCUIElement, compact: Bool = false) {
         let copy = app.descendants(matching: .any).matching(
             NSPredicate(format: "label == 'Copy' OR label == 'Copy Link'")
         ).firstMatch
@@ -221,6 +244,9 @@ final class SocialUITests: XCTestCase {
         ).firstMatch
         if close.wait(for: \.isHittable, toEqual: true, timeout: 2) {
             close.tap()
+        } else if compact {
+            // Dismiss the compact profile share sheet by tapping the dimmed area.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         } else {
             // iOS 26 can expose the activity view without an XCUIElementTypeSheet.
             // Start the dismissal gesture inside the visible share actions.

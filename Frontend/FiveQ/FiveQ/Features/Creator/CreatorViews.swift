@@ -273,7 +273,7 @@ final class CreatorModel {
     func publish() {
         let errors = recipe.validationErrors()
         guard errors.isEmpty else {
-            message = "Every chapter needs a clip and must remain within 60 seconds."
+            message = "Each question needs an answer clip. Keep the title, clip and transition within 60 seconds."
             return
         }
         publisher.publish(recipe: recipe)
@@ -312,6 +312,7 @@ final class CreatorModel {
 struct CreatorView: View {
     let draftID: UUID?
     let highlightedQuestionID: UUID?
+    let viewer: ProfileSummary?
     let dependencies: AppDependencies
     @State private var model: CreatorModel
     @State private var previewPlayback: EditorPlayback?
@@ -321,10 +322,12 @@ struct CreatorView: View {
     init(
         draftID: UUID?,
         highlightedQuestionID: UUID? = nil,
+        viewer: ProfileSummary? = nil,
         dependencies: AppDependencies
     ) {
         self.draftID = draftID
         self.highlightedQuestionID = highlightedQuestionID
+        self.viewer = viewer
         self.dependencies = dependencies
         _model = State(initialValue: CreatorModel(
             draftID: draftID,
@@ -335,10 +338,11 @@ struct CreatorView: View {
 
     var body: some View {
         Group {
-            if model.isLoading && !model.hasLoadedQuestions && model.loadError == nil {
+            if !model.hasLoadedQuestions && model.loadError == nil && model.recipe.chapters.isEmpty {
                 FiveQLoadingView(message: "Loading questions…")
             } else if model.recipe.chapters.isEmpty {
                 questionSelection
+                    .navigationBarTitleDisplayMode(model.availableQuestions.isEmpty ? .inline : .automatic)
             } else {
                 VideoEditorView(
                     model: model,
@@ -367,6 +371,45 @@ struct CreatorView: View {
     }
 
     private var questionSelection: some View {
+        Group {
+            if model.availableQuestions.isEmpty && model.savedDrafts.isEmpty && model.loadError == nil {
+                DiscoveryEmptyView(
+                    title: "No Questions Waiting",
+                    message: "Share your profile so friends can send you questions."
+                ) {
+                    if let viewer {
+                        VStack(spacing: 12) {
+                            FiveQAvatar(imageURL: viewer.avatarURL, name: viewer.displayName, size: 104)
+                            Text("@\(viewer.handle)")
+                                .font(.headline)
+                                .foregroundStyle(FiveQColor.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                } action: {
+                    if let id = viewer?.id,
+                       let url = URL(string: "https://\(FiveQRoute.universalLinkHost)/profiles/\(id.uuidString.lowercased())") {
+                        ShareLink(item: url) {
+                            Label("Share Profile", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .accessibilityIdentifier("answer.shareProfile")
+                    }
+                }
+            } else {
+                questionList
+            }
+        }
+        .refreshable { await model.refresh() }
+        .safeAreaInset(edge: .bottom) {
+            if model.message != nil || !model.availableQuestions.isEmpty {
+                recordingActions
+            }
+        }
+    }
+
+    private var questionList: some View {
         List {
             if let error = model.loadError {
                 Section {
@@ -399,86 +442,86 @@ struct CreatorView: View {
                     FiveQSectionHeader("Saved Drafts")
                 }
             }
-            Section {
-                HStack(alignment: .firstTextBaseline, spacing: FiveQSpacing.medium) {
-                    Text("Build Your Next Video")
-                        .font(.system(.headline, design: .rounded, weight: .bold))
-                        .foregroundStyle(FiveQColor.ink)
-                    Spacer(minLength: FiveQSpacing.small)
-                    Text("\(model.selectedQuestionIDs.count) of \(FiveQLimits.maximumQuestionsPerReel)")
-                        .font(.caption.weight(.semibold))
-                        .fixedSize()
-                        .foregroundStyle(FiveQColor.action)
-                }
-                .padding(.vertical, FiveQSpacing.xSmall)
-                ForEach(model.availableQuestions) { question in
-                    let isSelected = model.selectedQuestionIDs.contains(question.id)
-                    let isDeclining = model.decliningQuestionIDs.contains(question.id)
-                    Button {
-                        model.toggle(question)
-                    } label: {
-                        HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                            FiveQAvatar(
-                                imageURL: question.asker.avatarURL,
-                                name: question.asker.displayName,
-                                size: 38
-                            )
-                            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                                Text(question.text)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(FiveQColor.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text("@\(question.asker.handle)")
-                                    .font(.caption)
-                                    .foregroundStyle(FiveQColor.secondary)
-                            }
-                            Spacer()
-                            if isDeclining {
-                                ProgressView().accessibilityLabel("Declining question")
-                            } else {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
-                            }
-                        }
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isDeclining)
-                    .fiveQListRow(emphasis: isSelected)
-                    .accessibilityValue(isSelected ? "Selected" : "Not selected")
-                    .accessibilityIdentifier("answer.question.\(question.id.uuidString)")
-                    .accessibilityHint("Double tap to \(isSelected ? "remove" : "add") this question.")
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button("Decline", role: .destructive) {
-                            Task { await model.decline(question) }
-                        }
-                        .disabled(model.isLoading || isDeclining)
-                        .accessibilityLabel("Decline question from \(question.asker.displayName)")
-                    }
-                }
-                if model.availableQuestions.isEmpty && model.loadError == nil {
-                    FiveQEmptyStateView(
-                        title: "No Questions Waiting",
-                        message: "Questions from followers appear here.",
-                        systemImage: "questionmark.bubble"
-                    )
-                    .listRowBackground(Color.clear)
-                }
+            if !model.availableQuestions.isEmpty {
+                questions
             }
         }
         .fiveQScreenBackground()
-        .refreshable { await model.refresh() }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: FiveQSpacing.small) {
-                if let message = model.message {
-                    FiveQInlineNotice(
-                        message: message,
-                        systemImage: "exclamationmark.triangle.fill",
-                        tint: .orange
-                    )
-                    .background(FiveQColor.canvas, in: .rect(cornerRadius: FiveQRadius.medium))
+    }
+
+    private var questions: some View {
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: FiveQSpacing.medium) {
+                Text("Build Your Next Video")
+                    .font(.system(.headline, design: .rounded, weight: .bold))
+                    .foregroundStyle(FiveQColor.ink)
+                Spacer(minLength: FiveQSpacing.small)
+                Text("\(model.selectedQuestionIDs.count) of \(FiveQLimits.maximumQuestionsPerReel)")
+                    .font(.caption.weight(.semibold))
+                    .fixedSize()
+                    .foregroundStyle(FiveQColor.action)
+            }
+            .padding(.vertical, FiveQSpacing.xSmall)
+            ForEach(model.availableQuestions) { question in
+                let isSelected = model.selectedQuestionIDs.contains(question.id)
+                let isDeclining = model.decliningQuestionIDs.contains(question.id)
+                Button {
+                    model.toggle(question)
+                } label: {
+                    HStack(alignment: .top, spacing: FiveQSpacing.medium) {
+                        FiveQAvatar(
+                            imageURL: question.asker.avatarURL,
+                            name: question.asker.displayName,
+                            size: 38
+                        )
+                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                            Text(question.text)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(FiveQColor.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("@\(question.asker.handle)")
+                                .font(.caption)
+                                .foregroundStyle(FiveQColor.secondary)
+                        }
+                        Spacer()
+                        if isDeclining {
+                            ProgressView().accessibilityLabel("Declining question")
+                        } else {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
+                        }
+                    }
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .disabled(isDeclining)
+                .fiveQListRow(emphasis: isSelected)
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .accessibilityIdentifier("answer.question.\(question.id.uuidString)")
+                .accessibilityHint("Double tap to \(isSelected ? "remove" : "add") this question.")
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button("Decline", role: .destructive) {
+                        Task { await model.decline(question) }
+                    }
+                    .disabled(model.isLoading || isDeclining)
+                    .accessibilityLabel("Decline question from \(question.asker.displayName)")
+                }
+            }
+        }
+    }
+
+    private var recordingActions: some View {
+        VStack(spacing: FiveQSpacing.small) {
+            if let message = model.message {
+                FiveQInlineNotice(
+                    message: message,
+                    systemImage: "exclamationmark.triangle.fill",
+                    tint: .orange
+                )
+                .background(FiveQColor.canvas, in: .rect(cornerRadius: FiveQRadius.medium))
+            }
+            if !model.availableQuestions.isEmpty {
                 Button {
                     if model.createChapters() {
                         startRecordingMissingAnswers()
@@ -491,11 +534,11 @@ struct CreatorView: View {
                 .disabled(!model.canCreateChapters)
                 .accessibilityIdentifier("answer.record")
             }
-            .padding(.horizontal, FiveQSpacing.medium)
-            .padding(.top, FiveQSpacing.small)
-            .padding(.bottom, FiveQSpacing.medium)
-            .background(FiveQColor.canvas.ignoresSafeArea(edges: .bottom))
         }
+        .padding(.horizontal, FiveQSpacing.medium)
+        .padding(.top, FiveQSpacing.small)
+        .padding(.bottom, FiveQSpacing.medium)
+        .background(FiveQColor.canvas.ignoresSafeArea(edges: .bottom))
     }
 
     private func closeVideo() {

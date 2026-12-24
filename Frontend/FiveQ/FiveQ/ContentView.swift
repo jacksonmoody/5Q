@@ -160,7 +160,10 @@ private struct MainTabView: View {
                 tabStack(tab: .home, router: homeRouter) {
                     FeedView(
                         dependencies: dependencies,
-                        openAsk: { selectedTab = .ask }
+                        openAsk: {
+                            askRouter.reset()
+                            selectedTab = .ask
+                        }
                     )
                 }
             }
@@ -174,7 +177,7 @@ private struct MainTabView: View {
             }
             Tab("Answer", systemImage: AppTab.answer.systemImage, value: AppTab.answer) {
                 tabStack(tab: .answer, router: answerRouter) {
-                    CreatorView(draftID: nil, dependencies: dependencies)
+                    CreatorView(draftID: nil, viewer: session.authenticatedProfile?.summary, dependencies: dependencies)
                 }
             }
             Tab("Me", systemImage: AppTab.me.systemImage, value: AppTab.me) {
@@ -251,10 +254,11 @@ private struct MainTabView: View {
             CreatorView(
                 draftID: nil,
                 highlightedQuestionID: id,
+                viewer: session.authenticatedProfile?.summary,
                 dependencies: dependencies
             )
         case .creator(let id):
-            CreatorView(draftID: id, dependencies: dependencies)
+            CreatorView(draftID: id, viewer: session.authenticatedProfile?.summary, dependencies: dependencies)
         case .settings:
             MeView(session: session, dependencies: dependencies)
         }

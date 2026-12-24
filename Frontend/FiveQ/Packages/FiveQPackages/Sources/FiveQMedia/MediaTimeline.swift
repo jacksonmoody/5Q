@@ -33,30 +33,30 @@ extension MediaTimelineValidationError: LocalizedError {
         switch self {
         case let .unsupportedRecipeVersion(version):
             "Edit recipe version \(version) is not supported."
-        case let .invalidChapterCount(count):
-            "A video must contain one to five chapters; this recipe contains \(count)."
-        case let .duplicateQuestion(questionID):
-            "Question \(questionID) appears more than once in the recipe."
-        case let .missingClip(chapterID):
-            "Chapter \(chapterID) does not have an answer clip."
-        case let .unsafeMediaPath(chapterID):
-            "Chapter \(chapterID) contains an unsafe local-media path."
-        case let .invalidTrim(chapterID):
-            "Chapter \(chapterID) has an invalid clip trim range."
-        case let .invalidCrop(chapterID):
-            "Chapter \(chapterID) has an invalid normalized crop rectangle."
-        case let .invalidTitleDuration(chapterID):
-            "Chapter \(chapterID) has an invalid title-card duration."
+        case .invalidChapterCount:
+            "Choose one to five questions for your video."
+        case .duplicateQuestion:
+            "Each question can appear only once in a video."
+        case .missingClip:
+            "Add an answer clip for each question."
+        case .unsafeMediaPath:
+            "An answer clip is unavailable. Replace it with a video from this device."
+        case .invalidTrim:
+            "Check the start and end points of each answer clip."
+        case .invalidCrop:
+            "Adjust the crop to fit within the video frame."
+        case .invalidTitleDuration:
+            "Choose a valid duration for each question card."
         case .invalidTransitionDuration:
             "Choose a transition duration from 0.1 to 2.0 seconds."
-        case let .invalidCoverFrame(chapterID):
-            "Chapter \(chapterID) has a cover frame outside its trimmed answer."
-        case let .invalidMusicCue(chapterID):
-            "Chapter \(chapterID) has a negative music cue."
-        case let .invalidMixLevel(chapterID):
-            "Chapter \(chapterID) has an audio level outside zero through one."
-        case let .chapterTooLong(chapterID, duration):
-            "Chapter \(chapterID) is \(duration) ms; title, answer, and transition together may not exceed 60000 ms."
+        case .invalidCoverFrame:
+            "Choose a cover frame inside the trimmed clip."
+        case .invalidMusicCue:
+            "Choose a music start time of zero or later."
+        case .invalidMixLevel:
+            "Choose an audio level between 0% and 100%."
+        case .chapterTooLong:
+            "Allow up to 60 seconds per question, including the title, answer and transition."
         case let .reelTooLong(duration):
             "The video is \(duration) ms; it may not exceed 300000 ms."
         }

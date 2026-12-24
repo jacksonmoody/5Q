@@ -428,7 +428,7 @@ final class QuestionComposerModel {
         case let APITransportError.api(_, detail) where detail.code == "recipient_not_followed":
             return "Follow this person before asking a question."
         case let APITransportError.api(_, detail) where detail.code == "invalid_source_chapter":
-            return "This chapter is no longer available for follow-up questions."
+            return "You can no longer ask a follow-up to this question."
         case APITransportError.api(429, _):
             return "Please wait a moment before sending another question."
         default:

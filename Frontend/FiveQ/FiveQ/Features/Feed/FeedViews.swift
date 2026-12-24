@@ -470,16 +470,19 @@ struct FeedView: View {
                         .fiveQSecondaryAction()
                     }
                 } else {
-                    FiveQEmptyStateView(
-                        title: "Your Feed Is Quiet",
-                        message: emptyFeedMessage,
-                        systemImage: "play.rectangle"
-                    )
-                    .environment(\.openURL, OpenURLAction { url in
-                        guard url == Self.askTabURL else { return .systemAction }
-                        openAsk()
-                        return .handled
-                    })
+                    DiscoveryEmptyView(
+                        title: "Your feed starts here",
+                        message: "Follow people to see their latest answers"
+                    ) {
+                        FiveQBrandMark(size: 84)
+                            .accessibilityLabel("5Q")
+                    } action: {
+                        Button(action: openAsk) {
+                            Label("Find People", systemImage: "person.badge.plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .accessibilityIdentifier("home.findPeople")
+                    }
                 }
             } else {
                 ZStack(alignment: .top) {
@@ -575,15 +578,7 @@ struct FeedView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(model.reels.isEmpty ? FiveQColor.canvas : .black)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text("5Q")
-                    .font(.headline.weight(.black))
-                    .foregroundStyle(FiveQColor.action)
-            }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(model.reels.isEmpty ? .automatic : .hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(!model.reels.isEmpty)
         .task {
             model.setForeground(scenePhase == .active)
@@ -601,20 +596,6 @@ struct FeedView: View {
             model.setForeground(phase == .active)
         }
         .onDisappear { model.stop() }
-    }
-
-    private static let askTabURL = URL(string: "fiveq://ask")!
-
-    private var emptyFeedMessage: AttributedString {
-        var message = AttributedString(
-            "Follow someone new and their published answers will appear here."
-        )
-        if let linkRange = message.range(of: "Follow someone new") {
-            message[linkRange].link = Self.askTabURL
-            message[linkRange].foregroundColor = FiveQColor.action
-            message[linkRange].underlineStyle = Text.LineStyle(pattern: .solid)
-        }
-        return message
     }
 }
 
@@ -726,7 +707,7 @@ private struct ReelPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: FiveQSpacing.medium) {
                         Label(
-                            "\(reel.chapters.count) chapter\(reel.chapters.count == 1 ? "" : "s")",
+                            "\(reel.chapters.count) question\(reel.chapters.count == 1 ? "" : "s")",
                             systemImage: "rectangle.stack"
                         )
                         Label(
@@ -742,7 +723,7 @@ private struct ReelPage: View {
                                 .labelStyle(.titleAndIcon)
                                 .buttonStyle(.glass)
                                 .tint(.white.opacity(0.16))
-                                .accessibilityHint("Opens chapters and follow-up questions")
+                                .accessibilityHint("Shows questions and lets you ask a follow-up")
                         }
                     }
                     .font(.caption)
@@ -1228,9 +1209,10 @@ struct ReelDetailView: View {
     let dependencies: AppDependencies
     @State private var model: ReelDetailModel
     @State private var presentedSheet: EngagementSheetDestination?
+    @State private var questionsAtTop = false
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(reelID: UUID, viewerProfileID: UUID?, dependencies: AppDependencies) {
         self.reelID = reelID
@@ -1246,21 +1228,54 @@ struct ReelDetailView: View {
 
     var body: some View {
         GeometryReader { space in
-            let wide = horizontalSizeClass == .regular && space.size.width >= 740 && model.reel != nil
-            HStack(spacing: 0) {
+            if let reel = model.reel {
+                let wide = space.size.width >= 600 && space.size.width > space.size.height
+                let height = space.size.height + space.safeAreaInsets.top
                 if wide {
-                    playerView
-                        .frame(width: min(space.size.width * 0.40, space.size.height * 9 / 16))
-                        .padding(.leading, FiveQSpacing.large)
-                        .padding(.vertical, FiveQSpacing.medium)
+                    HStack(spacing: 0) {
+                        playerView(reel, wide: true)
+                            .frame(width: min(space.size.width * 0.48, (height + space.safeAreaInsets.bottom) * 9 / 16))
+                            .ignoresSafeArea(edges: .vertical)
+                        ScrollView {
+                            details(reel, wide: true)
+                        }
+                        .onAppear { questionsAtTop = false }
+                    }
+                } else {
+                    // With side tabs, use the space behind the home indicator as well.
+                    let sideTabs = space.safeAreaInsets.trailing > 0
+                    let availableHeight = height + (sideTabs ? space.safeAreaInsets.bottom : 0)
+                    let playerHeight = min(space.size.width * 16 / 9, availableHeight)
+                    let headerTop = space.safeAreaInsets.top
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            playerView(reel, wide: false)
+                                .frame(height: playerHeight)
+                            details(reel, wide: false)
+                        }
+                    }
+                    .onScrollGeometryChange(for: Bool.self) { scroll in
+                        !sideTabs && scroll.contentOffset.y + scroll.contentInsets.top > playerHeight - headerTop
+                    } action: { _, atTop in
+                        questionsAtTop = atTop
+                    }
+                    .scrollEdgeEffectHidden(true, for: .top)
+                    .ignoresSafeArea(edges: .top)
                 }
-                details(showVideoBesideList: wide)
+            } else if let error = model.playbackError {
+                PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                FiveQLoadingView(message: "Loading video…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .fiveQScreenBackground()
-        .navigationTitle("Video")
+        .navigationTitle(questionsAtTop ? "Questions" : "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(FiveQColor.canvas, for: .navigationBar)
+        .toolbarBackground(questionsAtTop ? .visible : .hidden, for: .navigationBar)
         .alert("Follow to ask a question?", isPresented: Binding(
             get: { model.followUpToConfirm != nil },
             set: { if !$0 { model.followUpToConfirm = nil } }
@@ -1314,48 +1329,32 @@ struct ReelDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private var playerView: some View {
-        if let player = model.player {
-            VideoPlayer(player: player)
-                .onChange(of: player.isMuted, initial: true) { _, muted in
-                    if muted != model.isMuted { model.setMuted(muted) }
+    private func playerView(_ reel: Reel, wide: Bool) -> some View {
+        GeometryReader { bounds in
+            ZStack(alignment: .bottomTrailing) {
+                Color.black
+                if let player = model.player {
+                    FullScreenVideo(player: player)
+                        .onChange(of: player.isMuted, initial: true) { _, muted in
+                            if muted != model.isMuted { model.setMuted(muted) }
+                        }
+                } else if model.playbackError == nil {
+                    ProgressView().tint(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .aspectRatio(9 / 16, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: FiveQRadius.large))
-        } else if model.playbackError == nil {
-            ProgressView("Loading video…")
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func details(showVideoBesideList: Bool) -> some View {
-        List {
-            if let reel = model.reel {
-                Section {
-                    NavigationLink(value: FiveQRoute.profile(reel.author.id)) {
-                        ProfileSummaryRow(profile: reel.author)
+                if !wide {
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.13), .black.opacity(0.72)],
+                        startPoint: UnitPoint(x: 0.5, y: 0.59), endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+                }
+                HStack(alignment: .bottom, spacing: FiveQSpacing.small) {
+                    if !wide {
+                        authorOverlay(reel)
                     }
-                }
-                if !showVideoBesideList {
-                    playerView
-                        .frame(maxHeight: 600)
-                        .frame(maxWidth: .infinity)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(.init())
-                }
-                if let error = model.playbackError {
-                    PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
-                }
-                Section {
-                    if let message = model.message {
-                        FiveQInlineNotice(
-                            message: message,
-                            systemImage: "exclamationmark.circle",
-                            tint: FiveQColor.danger
-                        )
-                    }
-                    DetailEngagementBar(
+                    Spacer(minLength: 0)
+                    FeedEngagementRail(
                         reel: reel,
                         isLikePending: model.isLikePending,
                         isMuted: model.isMuted,
@@ -1364,53 +1363,115 @@ struct ReelDetailView: View {
                         share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
                         toggleSound: { model.toggleSound() }
                     )
-                    Label(
-                        "\(reel.uniqueViewCount.formatted()) unique view\(reel.uniqueViewCount == 1 ? "" : "s")",
-                        systemImage: "play.fill"
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(FiveQColor.secondary)
+                    .controlSize(bounds.size.height < 670 ? .small : .regular)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
                 }
-                Section("Chapters") {
-                    ForEach(Array(reel.chapters.enumerated()), id: \.element.id) { index, chapter in
-                        HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                            Text("\(index + 1)")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(FiveQColor.action)
-                                .frame(width: 30, height: 30)
-                                .background(FiveQColor.wash, in: .circle)
-                            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                                Text(chapter.questionText)
-                                    .font(.headline)
-                                Text("Asked by @\(chapter.asker.handle) · \(Double(chapter.timelineStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
-                                    .font(.caption)
-                                    .foregroundStyle(FiveQColor.secondary)
-                                if let viewerProfileID, viewerProfileID != reel.author.id {
-                                    Button {
-                                        startFollowUp(chapter.id)
-                                    } label: {
-                                        HStack {
-                                            Text("Ask a Follow-Up")
-                                            if model.checkingFollowUpID == chapter.id {
-                                                ProgressView().controlSize(.small)
-                                            }
-                                        }
-                                    }
-                                    .disabled(model.checkingFollowUpID != nil)
-                                    .buttonStyle(.borderless)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(FiveQColor.action)
-                                }
-                            }
-                        }
-                        .padding(.vertical, FiveQSpacing.xSmall)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 18)
+                if let error = model.playbackError {
+                    ScrollView {
+                        PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
+                            .frame(minHeight: bounds.size.height)
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-            } else if let error = model.playbackError {
-                PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
-            } else {
-                FiveQLoadingView(message: "Loading video…")
+            }
+            .clipped()
+            .overlay(alignment: .trailing) {
+                if wide { Divider().allowsHitTesting(false) }
             }
         }
+    }
+
+    private func authorOverlay(_ reel: Reel) -> some View {
+        NavigationLink(value: FiveQRoute.profile(reel.author.id)) {
+            HStack(spacing: 10) {
+                FiveQAvatar(imageURL: reel.author.avatarURL, name: reel.author.displayName, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(reel.author.displayName).font(.headline)
+                    Text("@\(reel.author.handle)").font(.subheadline)
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            }
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open \(reel.author.displayName)'s profile")
+    }
+
+    private func details(_ reel: Reel, wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
+            if wide {
+                NavigationLink(value: FiveQRoute.profile(reel.author.id)) {
+                    ProfileSummaryRow(profile: reel.author)
+                }
+                .buttonStyle(.plain)
+            }
+            if let message = model.message {
+                FiveQInlineNotice(
+                    message: message,
+                    systemImage: "exclamationmark.circle",
+                    tint: FiveQColor.danger
+                )
+            }
+            HStack {
+                Text("Questions")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .opacity(questionsAtTop ? 0 : 1)
+                Spacer()
+                Label(reel.uniqueViewCount.formatted(.number.notation(.compactName)), systemImage: "play.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(FiveQColor.secondary)
+                    .accessibilityLabel("\(reel.uniqueViewCount) unique view\(reel.uniqueViewCount == 1 ? "" : "s")")
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(reel.chapters.enumerated()), id: \.element.id) { index, chapter in
+                    if index > 0 { Divider() }
+                    HStack(alignment: .top, spacing: 12) {
+                        Text("\(index + 1)")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(FiveQColor.action)
+                            .frame(minWidth: 30, minHeight: 30)
+                            .background(FiveQColor.wash, in: .circle)
+                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                            Text(chapter.questionText)
+                                .font(.headline)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Asked by @\(chapter.asker.handle) · \(Double(chapter.timelineStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
+                                .font(.caption)
+                                .foregroundStyle(FiveQColor.secondary)
+                            if let viewerProfileID, viewerProfileID != reel.author.id {
+                                Button {
+                                    startFollowUp(chapter.id)
+                                } label: {
+                                    HStack {
+                                        Text("Ask a Follow-Up")
+                                        if model.checkingFollowUpID == chapter.id {
+                                            ProgressView().controlSize(.small)
+                                        }
+                                    }
+                                    .frame(minHeight: 44)
+                                }
+                                .accessibilityLabel("Ask a Follow-Up")
+                                .accessibilityValue(chapter.questionText)
+                                .disabled(model.checkingFollowUpID != nil)
+                                .buttonStyle(.borderless)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(FiveQColor.action)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fiveQCard()
+        }
+        .padding(wide ? FiveQSpacing.large : FiveQSpacing.medium)
+        .foregroundStyle(FiveQColor.ink)
     }
 }

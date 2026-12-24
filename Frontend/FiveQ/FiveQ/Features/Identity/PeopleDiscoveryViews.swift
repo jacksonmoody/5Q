@@ -385,15 +385,15 @@ struct PeopleSuggestionsCard: View {
 
 private struct ContactInvitation: View {
     let onboarding: Bool
-    let findContacts: () -> Void
+    let connectContacts: () -> Void
 
     var body: some View {
         if onboarding {
             VStack(spacing: 0) {
-                Spacer(minLength: FiveQSpacing.large)
-                ContactPortraits()
-                    .scaleEffect(1.35)
-                    .padding(.vertical, 16)
+                Image(systemName: "person.2")
+                    .font(.system(size: 68, weight: .regular))
+                    .foregroundStyle(FiveQColor.action)
+                    .accessibilityHidden(true)
                 Text("People You May Know")
                     .font(.system(.title, design: .rounded, weight: .bold))
                     .foregroundStyle(FiveQColor.ink)
@@ -403,20 +403,20 @@ private struct ContactInvitation: View {
                     .font(.body)
                     .foregroundStyle(FiveQColor.secondary)
                     .padding(.top, FiveQSpacing.small)
-                Spacer(minLength: FiveQSpacing.xLarge)
 
-                findContactsButton
+                connectContactsButton
+                    .padding(.top, FiveQSpacing.xLarge)
             }
             .multilineTextAlignment(.center)
         } else {
-            findContactsButton
+            connectContactsButton
                 .accessibilityHint("Find people you know on 5Q")
         }
     }
 
-    private var findContactsButton: some View {
-        Button(action: findContacts) {
-            Text("Find Contacts")
+    private var connectContactsButton: some View {
+        Button(action: connectContacts) {
+            Text("Connect Contacts")
                 .font(.system(.body, design: .rounded, weight: .bold))
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .foregroundStyle(FiveQColor.onAction)
@@ -424,38 +424,6 @@ private struct ContactInvitation: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("contacts.find")
-    }
-}
-
-private struct ContactPortraits: View {
-    var body: some View {
-        ZStack {
-            HStack(spacing: 40) {
-                portrait(.indigo, size: 46)
-                portrait(.orange, size: 46)
-            }
-            .offset(y: 5)
-            portrait(FiveQColor.action, size: 54)
-                .profilePortraitRing()
-                .background(FiveQColor.canvas, in: .circle)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func portrait(_ color: Color, size: CGFloat) -> some View {
-        Circle()
-            .fill(FiveQColor.surface)
-            .overlay {
-                Circle().fill(color.opacity(0.14))
-                Image(systemName: "person.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(color)
-                    .frame(width: size * 0.75)
-                    .offset(y: size * 0.14)
-            }
-            .clipShape(.circle)
-            .frame(width: size, height: size)
     }
 }
 
@@ -557,8 +525,8 @@ private struct ContactSuggestionRow: View {
     }
 }
 
-#Preview("Find contacts", traits: .sizeThatFitsLayout) {
-    ContactInvitation(onboarding: false, findContacts: {})
+#Preview("Connect Contacts", traits: .sizeThatFitsLayout) {
+    ContactInvitation(onboarding: false, connectContacts: {})
         .padding(20)
         .frame(width: 390)
         .background(FiveQColor.canvas)
