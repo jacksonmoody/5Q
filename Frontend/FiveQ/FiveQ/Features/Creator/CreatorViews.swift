@@ -702,7 +702,6 @@ private struct CreatorPreviewView: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.glass)
                 .controlSize(.large)
-                .foregroundStyle(.white)
                 .accessibilityIdentifier("preview.close")
                 .padding(FiveQSpacing.medium)
         }
@@ -848,7 +847,7 @@ struct CameraRecorderView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                (preview == nil ? FiveQColor.canvas : Color.black).ignoresSafeArea()
                 if let preview {
                     CapturePreview(session: preview.session).ignoresSafeArea()
                 } else if let cameraMessage {
@@ -868,9 +867,8 @@ struct CameraRecorderView: View {
                         }
                     }
                     .disabled(isProcessing)
-                    .environment(\.colorScheme, .dark)
                 } else if isPreparing {
-                    ProgressView("Preparing camera…").tint(.white)
+                    ProgressView("Preparing camera…").tint(FiveQColor.action)
                 }
             }
             .safeAreaInset(edge: .top) {
@@ -884,8 +882,9 @@ struct CameraRecorderView: View {
                         FiveQInlineNotice(
                             message: message,
                             systemImage: "exclamationmark.triangle.fill",
-                            tint: .orange
+                            tint: FiveQColor.danger
                         )
+                        .background(FiveQColor.surface, in: .rect(cornerRadius: FiveQRadius.medium))
                     }
                 }
                 .padding(.horizontal, FiveQSpacing.medium)
@@ -934,10 +933,10 @@ struct CameraRecorderView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, FiveQSpacing.medium)
                     .frame(minHeight: 48)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(.regularMaterial, in: Capsule())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
+            .foregroundStyle(FiveQColor.ink)
             .disabled(isProcessing)
             .accessibilityIdentifier("creator.cancelCapture")
 
@@ -945,11 +944,11 @@ struct CameraRecorderView: View {
 
             if isProcessing {
                 ProgressView(processingMessage)
-                    .tint(.white)
-                    .foregroundStyle(.white)
+                    .tint(FiveQColor.action)
+                    .foregroundStyle(FiveQColor.ink)
                     .padding(.horizontal, FiveQSpacing.medium)
                     .frame(minHeight: 48)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(.regularMaterial, in: Capsule())
             } else if preview != nil {
                 Button {
                     Task { await toggleRecording() }

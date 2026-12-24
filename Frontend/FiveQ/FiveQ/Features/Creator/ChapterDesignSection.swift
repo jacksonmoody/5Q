@@ -5,7 +5,7 @@ import SwiftUI
 enum CardTool: String, CaseIterable {
     case background, font, alignment, entrance, duration, transition
 
-    var label: String { rawValue.capitalized }
+    var label: String { self == .entrance ? "Animation" : rawValue.capitalized }
 
     func label(isLast: Bool) -> String {
         self == .transition && isLast ? "Ending" : label
@@ -107,12 +107,13 @@ struct CardEditingTools: View {
 
     @ViewBuilder private var entrances: some View {
         ForEach(TitleCardEntrance.allCases, id: \.self) { entrance in
-            let icon = switch entrance {
+            let icon: String? = switch entrance {
             case .still: "rectangle"
-            case .fade: "circle.lefthalf.filled"
+            case .fade: nil
             case .slide: "arrow.up"
             }
-            option(entrance.rawValue.capitalized, "creator.title.entrance.\(entrance.rawValue)",
+            option(entrance == .fade ? "Fade In & Out" : entrance.rawValue.capitalized,
+                   "creator.title.entrance.\(entrance.rawValue)",
                    selected: (chapter.titleEntrance ?? .still) == entrance, symbol: icon) {
                 chapter.titleEntrance = entrance
             }

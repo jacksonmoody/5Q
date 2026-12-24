@@ -129,6 +129,9 @@ final class CreatorUITests: XCTestCase {
         capture("mix")
         tap(app.buttons["creator.music.applyAll"])
         capture("apply")
+        tap(app.buttons["Cancel"])
+        XCTAssertTrue(app.buttons["creator.music.applyAll"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        tap(app.buttons["creator.music.applyAll"])
         tap(app.buttons["Apply to All Answers"])
         tap(app.buttons["creator.mix.done"])
         tap(app.buttons["creator.order"])
@@ -147,9 +150,9 @@ final class CreatorUITests: XCTestCase {
         capture("preview")
         tap(close)
         tap(app.buttons["creator.publish"])
-        XCTAssertTrue(app.alerts.firstMatch.buttons["Publish Video"].isHittable)
+        XCTAssertTrue(app.buttons["Publish Video"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         capture("publish")
-        tap(app.alerts.firstMatch.buttons["Cancel"])
+        tap(app.buttons["Cancel"])
         tap(app.buttons["creator.close"])
     }
 
@@ -258,10 +261,10 @@ final class CreatorUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Preview Unavailable"].exists)
         tap(close)
         tap(app.buttons["creator.publish"])
-        let confirm = app.alerts.firstMatch
+        let confirm = app.buttons["Publish Video"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        XCTAssertTrue(confirm.buttons["Publish Video"].isEnabled)
-        tap(confirm.buttons["Cancel"])
+        XCTAssertTrue(confirm.isEnabled)
+        tap(app.buttons["Cancel"])
         tap(app.buttons["creator.close"])
         tap(draft)
         tap(app.buttons["creator.timeline.title.2"])

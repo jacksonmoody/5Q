@@ -59,7 +59,7 @@ struct CreatorMusicSection: View {
             }
 
             if selectedTrack != nil {
-                level("Music", \.musicVolume, identifier: "creator.music.level")
+                level("Music during answers", \.musicVolume, identifier: "creator.music.level")
                 level("Original Audio", \.originalAudioVolume, identifier: "creator.music.original")
                 if let applyToAll {
                     Button {
@@ -68,12 +68,14 @@ struct CreatorMusicSection: View {
                         Label("Apply Mix to All Answers", systemImage: "square.stack")
                     }
                     .accessibilityIdentifier("creator.music.applyAll")
-                    .confirmationDialog(
-                        "Replace the music and volume settings for every answer?",
-                        isPresented: $isConfirmingApply,
-                        titleVisibility: .visible
-                    ) {
-                        Button("Apply to All Answers") { applyToAll(selection) }
+                    .sheet(isPresented: $isConfirmingApply) {
+                        EditorConfirmation(
+                            title: "Use this mix for every answer?",
+                            message: "This replaces the music and volume settings on your other answers.",
+                            action: "Apply to All Answers"
+                        ) {
+                            applyToAll(selection)
+                        }
                     }
                 }
             }
@@ -205,7 +207,7 @@ struct MusicLibraryView: View {
         } label: {
             Text(name ?? "All")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected ? FiveQColor.surface : FiveQColor.ink)
+                .foregroundStyle(selected ? FiveQColor.onAction : FiveQColor.ink)
                 .padding(.horizontal, FiveQSpacing.medium)
                 .padding(.vertical, FiveQSpacing.small)
                 .background(selected ? FiveQColor.action : FiveQColor.surface, in: Capsule())
@@ -225,7 +227,7 @@ struct MusicLibraryView: View {
                 audition.toggle(track)
             } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .foregroundStyle(playing ? FiveQColor.surface : FiveQColor.action)
+                    .foregroundStyle(playing ? FiveQColor.onAction : FiveQColor.action)
                     .frame(width: 44, height: 44)
                     .background(playing ? FiveQColor.action : FiveQColor.action.opacity(0.12), in: Circle())
             }

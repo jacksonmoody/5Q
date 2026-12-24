@@ -283,7 +283,7 @@ struct ClipTrimControl: View {
         return RoundedRectangle(cornerRadius: 6)
             .fill(FiveQColor.action)
             .frame(width: TrimHandleLayout.grip, height: 50)
-            .overlay { Capsule().fill(FiveQColor.surface).frame(width: 3, height: 19) }
+            .overlay { Capsule().fill(FiveQColor.onAction).frame(width: 3, height: 19) }
             .offset(x: visibleLeft - origin)
             .frame(width: TrimHandleLayout.target, height: 58, alignment: .leading)
             .contentShape(.rect)

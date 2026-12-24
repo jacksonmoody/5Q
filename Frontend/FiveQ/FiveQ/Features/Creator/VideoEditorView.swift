@@ -127,6 +127,17 @@ struct VideoEditorView: View {
                 if let mixSnapshot, mixSnapshot.chapters != model.recipe.chapters { remember(mixSnapshot) }
                 mixSnapshot = nil
             }) { mixPanel }
+            .sheet(isPresented: $confirmPublish) {
+                EditorConfirmation(
+                    title: "Publish to 5Q?",
+                    message: recipe.chapters.count == 1
+                        ? "Your answer will appear on your profile."
+                        : "Your \(recipe.chapters.count) answers will appear together in one video on your profile.",
+                    action: "Publish Video"
+                ) {
+                    model.publish()
+                }
+            }
             .onChange(of: photoItem) { _, item in
                 if let item { importMovie(item, into: chapter.id) }
             }
@@ -208,10 +219,6 @@ struct VideoEditorView: View {
                 .editorPrimary()
                 .accessibilityIdentifier("creator.publish")
                 .disabled(model.publisher.isLocked || !model.recipe.validationErrors().isEmpty)
-                .alert("Publish this video to 5Q?", isPresented: $confirmPublish) {
-                    Button("Publish Video") { model.publish() }
-                    Button("Cancel", role: .cancel) {}
-                }
             }
         }
         .padding(.leading, 4)
@@ -673,7 +680,8 @@ struct VideoEditorView: View {
         let answer = start + updated.titleCardDurationMilliseconds
         if updated.titleEntrance != old.titleEntrance {
             request = start
-            demo = Demo(end: start + 750, restore: start + updated.titleCardDurationMilliseconds / 2)
+            let end = updated.titleEntrance == .fade ? answer + 400 : start + 750
+            demo = Demo(end: end, restore: start + updated.titleCardDurationMilliseconds / 2)
         } else if updated.transition != old.transition ||
                     updated.transitionDurationMilliseconds != old.transitionDurationMilliseconds ||
                     updated.transitionAccentColor != old.transitionAccentColor {
@@ -857,10 +865,69 @@ private struct TrimFrame: View {
 }
 
 
+struct EditorConfirmation: View {
+    let title: String
+    let message: String
+    let action: String
+    let confirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var height: CGFloat = 242
+
+    var body: some View {
+        ScrollView {
+            prompt
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = ceil($0) }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.hidden)
+        .presentationBackground(FiveQColor.surface)
+    }
+
+    private var prompt: some View {
+        VStack(spacing: FiveQSpacing.small) {
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(FiveQColor.ink)
+                .accessibilityAddTraits(.isHeader)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(FiveQColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, FiveQSpacing.medium)
+            Button {
+                dismiss()
+                confirm()
+            } label: {
+                Text(action)
+                    .font(.headline)
+                    .foregroundStyle(FiveQColor.onAction)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(FiveQColor.action, in: Capsule())
+            }
+            Button(role: .cancel) {
+                dismiss()
+            } label: {
+                Text("Cancel")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(FiveQColor.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .multilineTextAlignment(.center)
+        .buttonStyle(.plain)
+        .padding(.horizontal, FiveQSpacing.large)
+        .padding(.top, FiveQSpacing.xLarge)
+        .padding(.bottom, FiveQSpacing.medium)
+    }
+}
+
 private extension View {
     func editorPrimary() -> some View {
         font(.subheadline.weight(.bold))
-            .foregroundStyle(FiveQColor.surface)
+            .foregroundStyle(FiveQColor.onAction)
             .padding(.horizontal, 15)
             .padding(.vertical, 9)
             .background(FiveQColor.action, in: Capsule())
