@@ -130,7 +130,11 @@ final class FiveQUITests: XCTestCase {
 
     private func assertAvatarPicker(in app: XCUIApplication) {
         let avatar = app.buttons["profile.avatar.picker"]
-        XCTAssertTrue(avatar.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        if !avatar.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            // On Duo the system password prompt can finish appearing after sign-in.
+            dismissPasswordPrompt(in: app)
+            XCTAssertTrue(avatar.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
         XCTAssertLessThan(avatar.frame.width, 100)
         XCTAssertFalse(app.staticTexts["Add photo"].exists)
         XCTAssertFalse(app.staticTexts["Change photo"].exists)
@@ -195,7 +199,7 @@ final class FiveQUITests: XCTestCase {
         let systemLater = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Not Now"].firstMatch
         if later.wait(for: \.isHittable, toEqual: true, timeout: 2) {
             later.tap()
-        } else if systemLater.exists && systemLater.isHittable {
+        } else if systemLater.wait(for: \.isHittable, toEqual: true, timeout: 2) {
             systemLater.tap()
         }
     }
