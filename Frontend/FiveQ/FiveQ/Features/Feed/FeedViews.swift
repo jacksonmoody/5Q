@@ -565,10 +565,8 @@ struct FeedView: View {
                         .padding(.top, FiveQSpacing.small)
                     } else {
                         // Overlay the mark without reserving a header or intercepting swipes.
-                        Text("5Q")
-                            .font(.headline.weight(.black))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                        FiveQBrandMark(size: 22)
+                            .shadow(color: FiveQColor.canvas.opacity(0.7), radius: 3)
                             .padding(.top, horizontalSizeClass == .regular ? 18 : 6)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
