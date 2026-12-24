@@ -14,16 +14,17 @@ import {
 } from "aws-cdk-lib/aws-s3";
 import type { Construct } from "constructs";
 
+// Cognito uses the same code template for sign-up and password recovery.
 const verificationEmailHtml = `
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Verify your email for 5Q</title>
+    <title>Your 5Q code</title>
   </head>
   <body style="margin:0;background:#f6fafc;color:#14212b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-    <div style="display:none;max-height:0;overflow:hidden;opacity:0;">Use this code to finish creating your 5Q account.</div>
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0;">Your verification code for 5Q is inside.</div>
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f6fafc;padding:32px 16px;">
       <tr>
         <td align="center">
@@ -35,14 +36,14 @@ const verificationEmailHtml = `
             </tr>
             <tr>
               <td style="padding:12px 32px 32px;text-align:center;">
-                <h1 style="margin:0 0 12px;font-size:26px;line-height:1.25;">Verify your email</h1>
-                <p style="margin:0;color:#607383;font-size:16px;line-height:1.6;">Enter this code in 5Q to finish creating your account.</p>
-                <div style="margin:28px 0;padding:18px 20px;background:#eef6fb;border:1px solid #c7deed;border-radius:14px;color:#14212b;font-size:32px;font-weight:800;letter-spacing:8px;line-height:1.2;">{####}</div>
-                <p style="margin:0;color:#607383;font-size:14px;line-height:1.6;">If you didn't create a 5Q account, you can safely ignore this email.</p>
+                <h1 style="margin:0 0 12px;font-size:26px;line-height:1.25;">Your 5Q code</h1>
+                <p style="margin:0;color:#607383;font-size:16px;line-height:1.6;">Enter this code in the 5Q app to continue.</p>
+                <div style="margin:28px 0;padding:18px 8px;background:#eef6fb;border:1px solid #c7deed;border-radius:14px;color:#14212b;font-size:32px;font-weight:800;letter-spacing:5px;line-height:1.2;white-space:nowrap;">{####}</div>
+                <p style="margin:0;color:#607383;font-size:14px;line-height:1.6;">Keep this code private. If you did not request it, you can ignore this email.</p>
               </td>
             </tr>
           </table>
-          <p style="margin:18px 0 0;color:#607383;font-size:12px;line-height:1.5;">5Q &middot; Ask better questions.</p>
+          <p style="margin:18px 0 0;color:#607383;font-size:12px;line-height:1.5;">5Q &middot; <a href="https://www.5q.io/support/" style="color:#44657d;">Support</a></p>
         </td>
       </tr>
     </table>
@@ -52,6 +53,7 @@ const verificationEmailHtml = `
 
 export interface StatefulStackProps extends StackProps {
   readonly mediaBucketName: string;
+  readonly emailSendingAccount?: "COGNITO_DEFAULT" | "DEVELOPER";
 }
 
 export class StatefulStack extends Stack {
@@ -59,13 +61,13 @@ export class StatefulStack extends Stack {
   public readonly userPoolClientId: string;
   public readonly mediaBucketName: string;
 
-  public constructor(
-    scope: Construct,
-    id: string,
-    props: StatefulStackProps,
-  ) {
+  public constructor(scope: Construct, id: string, props: StatefulStackProps) {
     super(scope, id, props);
 
+    // Set -c emailSendingAccount=DEVELOPER once SES has production access.
+    // The built-in sender already delivers our pool's verification template.
+    const emailSendingAccount = props.emailSendingAccount ?? "COGNITO_DEFAULT";
+    const useSes = emailSendingAccount === "DEVELOPER";
     const userPool = new CfnUserPool(this, "EmailUserPool", {
       userPoolName: "fiveq-production-email-users",
       userPoolTier: "ESSENTIALS",
@@ -87,17 +89,19 @@ export class StatefulStack extends Stack {
         ],
       },
       emailConfiguration: {
-        emailSendingAccount: "DEVELOPER",
-        from: "5Q <noreply@5q.io>",
+        emailSendingAccount,
+        ...(useSes ? { from: "5Q <noreply@5q.io>" } : {}),
+        // The verified address has an SES sending-authorization policy scoped
+        // to this account's production Cognito user pool.
         sourceArn: this.formatArn({
           service: "ses",
           resource: "identity",
-          resourceName: "5q.io",
+          resourceName: "noreply@5q.io",
         }),
       },
       verificationMessageTemplate: {
         defaultEmailOption: "CONFIRM_WITH_CODE",
-        emailSubject: "Verify your email for 5Q",
+        emailSubject: "Your 5Q verification code",
         emailMessage: verificationEmailHtml,
       },
       mfaConfiguration: "OFF",
@@ -124,8 +128,7 @@ export class StatefulStack extends Stack {
     userPool.applyRemovalPolicy(RemovalPolicy.RETAIN);
     Validations.of(userPool).acknowledge({
       id: "AwsSolutions-COG2",
-      reason:
-        "Public sign-up requires a verified email and strong password.",
+      reason: "Public sign-up requires a verified email and strong password.",
     });
     Validations.of(userPool).acknowledge({
       id: "AwsSolutions-COG8",
@@ -178,7 +181,8 @@ export class StatefulStack extends Stack {
     });
     Validations.of(mediaBucket).acknowledge({
       id: "AwsSolutions-S1",
-      reason: "Server access logging is intentionally omitted for the controlled prototype.",
+      reason:
+        "Server access logging is intentionally omitted for the controlled prototype.",
     });
     Validations.of(mediaBucket).acknowledge({
       id: "AwsSolutions-S10",

@@ -6,6 +6,7 @@ import { z } from "zod";
 const deploymentConfigSchema = z.object({
   account: z.string().regex(/^\d{12}$/),
   region: z.literal("us-east-1"),
+  emailSendingAccount: z.enum(["COGNITO_DEFAULT", "DEVELOPER"]).default("COGNITO_DEFAULT"),
   auroraClusterArn: z.string().startsWith("arn:aws:rds:"),
   databaseSecretArn: z.string().startsWith("arn:aws:secretsmanager:"),
   cloudFrontPublicKeyPath: z.string().min(1),
@@ -101,6 +102,7 @@ export function deploymentConfigFrom(app: App): LoadedDeploymentConfig {
   const config = deploymentConfigSchema.parse({
     account: app.node.tryGetContext("account"),
     region: app.node.tryGetContext("region") ?? "us-east-1",
+    emailSendingAccount: app.node.tryGetContext("emailSendingAccount"),
     auroraClusterArn: app.node.tryGetContext("auroraClusterArn"),
     databaseSecretArn: app.node.tryGetContext("databaseSecretArn"),
     cloudFrontPublicKeyPath: app.node.tryGetContext("cloudFrontPublicKeyPath"),

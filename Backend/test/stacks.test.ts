@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import test from "node:test";
 import { App } from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { Capture, Match, Template } from "aws-cdk-lib/assertions";
 import { deploymentConfigFrom } from "../lib/deployment-config.js";
 import { StatefulStack } from "../lib/stateful-stack.js";
 import { StatelessStack } from "../lib/stateless-stack.js";
@@ -21,7 +21,7 @@ const testContext = {
     "arn:aws:rds:us-east-1:111111111111:cluster:fiveq-production",
   databaseSecretArn:
     "arn:aws:secretsmanager:us-east-1:111111111111:secret:fiveq/production/data-api-app-ABCDEF",
-  cloudFrontPublicKeyPath: resolve("test/fixtures/cloudfront-public-key.pem"),
+  cloudFrontPublicKeyPath: resolve("config/cloudfront-public-key.pem"),
   apiDomainName: "api.5q.io",
   apiCertificateArn:
     "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111",
@@ -106,10 +106,11 @@ test("deployment configuration rejects swapped APNs environments", () => {
 });
 
 test("stateful stack permits public email and password sign-up", () => {
-  const app = new App();
+  const app = new App({ context: testContext });
   const stack = new StatefulStack(app, "Stateful", {
     env: environment,
     mediaBucketName: "fiveq-production-media-111111111111",
+    emailSendingAccount: deploymentConfigFrom(app).emailSendingAccount,
   });
   const template = Template.fromStack(stack);
 
@@ -135,9 +136,18 @@ test("stateful stack permits public email and password sign-up", () => {
     UsernameConfiguration: { CaseSensitive: false },
     AutoVerifiedAttributes: ["email"],
     EmailConfiguration: {
-      EmailSendingAccount: "DEVELOPER",
-      From: "5Q <noreply@5q.io>",
-      SourceArn: Match.anyValue(),
+      EmailSendingAccount: "COGNITO_DEFAULT",
+      From: Match.absent(),
+      SourceArn: {
+        "Fn::Join": [
+          "",
+          [
+            "arn:",
+            { Ref: "AWS::Partition" },
+            ":ses:us-east-1:111111111111:identity/noreply@5q.io",
+          ],
+        ],
+      },
     },
     AccountRecoverySetting: {
       RecoveryMechanisms: [{ Name: "verified_email", Priority: 1 }],
@@ -147,10 +157,8 @@ test("stateful stack permits public email and password sign-up", () => {
     },
     VerificationMessageTemplate: {
       DefaultEmailOption: "CONFIRM_WITH_CODE",
-      EmailMessage: Match.stringLikeRegexp(
-        "[\\s\\S]*Verify your email[\\s\\S]*\\{####\\}",
-      ),
-      EmailSubject: "Verify your email for 5Q",
+      EmailMessage: Match.stringLikeRegexp("Your 5Q code[\\s\\S]*\\{####\\}"),
+      EmailSubject: "Your 5Q verification code",
     },
     SmsConfiguration: Match.absent(),
     Policies: {
@@ -185,6 +193,34 @@ test("stateful stack permits public email and password sign-up", () => {
       RetryGracePeriodSeconds: 10,
     },
   });
+});
+
+test("SES uses one branded code template for confirmation and recovery", () => {
+  const app = new App({
+    context: { ...testContext, emailSendingAccount: "DEVELOPER" },
+  });
+  const stack = new StatefulStack(app, "Stateful", {
+    env: environment,
+    mediaBucketName: "fiveq-production-media-111111111111",
+    emailSendingAccount: deploymentConfigFrom(app).emailSendingAccount,
+  });
+  const template = Template.fromStack(stack);
+  const message = new Capture();
+  template.hasResourceProperties("AWS::Cognito::UserPool", {
+    EmailConfiguration: {
+      EmailSendingAccount: "DEVELOPER",
+      From: "5Q <noreply@5q.io>",
+      SourceArn: Match.anyValue(),
+    },
+    VerificationMessageTemplate: {
+      DefaultEmailOption: "CONFIRM_WITH_CODE",
+      EmailMessage: message,
+      EmailSubject: "Your 5Q verification code",
+    },
+  });
+  assert.match(message.asString(), /Your 5Q code[\s\S]*\{####\}/);
+  assert.doesNotMatch(message.asString(), /creating your account|sign[- ]?up/i);
+  assert.equal(message.asString().split("{####}").length, 2);
 });
 
 test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {

@@ -17,6 +17,7 @@ const environment = {
 
 const stateful = new StatefulStack(app, "FiveQProductionStateful", {
   env: environment,
+  emailSendingAccount: config.emailSendingAccount,
   terminationProtection: true,
   mediaBucketName: `fiveq-production-media-${config.account}`,
 });
