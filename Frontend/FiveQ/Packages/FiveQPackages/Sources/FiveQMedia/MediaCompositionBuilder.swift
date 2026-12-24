@@ -393,7 +393,7 @@ public actor MediaCompositionBuilder {
                 chapter: chapter, position: index + 1, count: recipe.chapters.count
             ))
             let entrance = chapter.titleEntrance ?? .still
-            let entranceDuration = 300
+            let animationDuration = 300
             if entrance != .still {
                 // The chapter transition reveals the card's solid color first.
                 // Animate its type during the title, keeping the answer hidden.
@@ -401,7 +401,7 @@ public actor MediaCompositionBuilder {
                     .clampedToExtent().cropped(to: canvas)
                 titles.append(FrameOverlay(
                     image: background,
-                    range: timing.beginMilliseconds ..< item.titleRange.start + entranceDuration,
+                    range: timing.beginMilliseconds ..< item.titleRange.start + animationDuration,
                     fadeIn: timing.enterDurationMilliseconds,
                     fadeOut: 0
                 ))
@@ -410,8 +410,9 @@ public actor MediaCompositionBuilder {
             titles.append(FrameOverlay(
                 image: title,
                 range: titleStart ..< item.titleRange.end,
-                fadeIn: entrance == .still ? timing.enterDurationMilliseconds : entranceDuration,
-                fadeOut: 0,
+                fadeIn: entrance == .still ? timing.enterDurationMilliseconds : animationDuration,
+                // Reveal the held first frame before the answer and its audio start.
+                fadeOut: entrance == .fade ? animationDuration : 0,
                 slideIn: entrance == .slide
             ))
 
@@ -422,16 +423,28 @@ public actor MediaCompositionBuilder {
                     green: CGFloat(color.greenComponent),
                     blue: CGFloat(color.blueComponent)
                 )).cropped(to: canvas)
-                // Only a dip between answers fades back out. A terminal fade
-                // reaches its target on the last rendered frame.
-                let duration = item.transitionRange.duration
+                let range = item.transitionRange
                 let fps = MediaOutputContract.framesPerSecond
-                let frameMilliseconds = (1_000 + fps - 1) / fps
+                let fadeIn: Int
+                let fadeOut: Int
+                if isLast {
+                    // A terminal fade reaches its target on the last rendered frame.
+                    fadeIn = range.duration - (1_000 + fps - 1) / fps
+                    fadeOut = 0
+                } else {
+                    // Hide the source switch at the exact midpoint and hold full
+                    // color through the nearest rendered frame, even in a 100 ms dip.
+                    let half = range.duration / 2
+                    let nearestFrame = ((range.start + half) * fps + 500) / 1_000
+                    let peak = nearestFrame * 1_000 / fps // Compositor truncates to ms.
+                    fadeIn = min(half, peak - range.start)
+                    fadeOut = min(half, range.end - peak)
+                }
                 transitions.append(FrameOverlay(
                     image: image,
-                    range: item.transitionRange.start ..< item.transitionRange.end,
-                    fadeIn: isLast ? duration - frameMilliseconds : duration / 2,
-                    fadeOut: isLast ? 0 : duration / 2
+                    range: range.start ..< range.end,
+                    fadeIn: fadeIn,
+                    fadeOut: fadeOut
                 ))
             }
         }

@@ -65,45 +65,89 @@ nonisolated final class TransitionDurationTests: XCTestCase {
         )
         var second = chapter(.colorDip, duration: 2_000)
         second.titleEntrance = .fade
+        var third = chapter(.colorDip, duration: 100)
+        third.clip?.trimEndMilliseconds = 545
+        var fourth = chapter(.colorDip, duration: 800)
+        fourth.clip?.trimEndMilliseconds = 555
+        fourth.titleEntrance = .still
         let recipe = EditRecipe(chapters: [
-            chapter(.crossfade, duration: 1_200), second, chapter(.colorDip, duration: 800)
+            chapter(.crossfade, duration: 1_200), second, third, fourth
         ])
         let preview = try await builder.build(recipe: recipe)
         XCTAssertEqual(preview.timeline.chapters, recipe.timeline())
-        XCTAssertEqual(preview.timeline.durationMilliseconds, 13_000)
+        XCTAssertEqual(preview.timeline.durationMilliseconds, 16_200)
         let destination = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: destination) }
         let result = try await MediaExporter().export(preview, to: destination)
-        XCTAssertEqual(Double(result.technical.durationMilliseconds), 13_000, accuracy: 35)
+        XCTAssertEqual(Double(result.technical.durationMilliseconds), 16_200, accuracy: 35)
 
         let live = AVAssetImageGenerator(asset: preview.composition)
         live.videoComposition = preview.videoComposition
         for generator in [live, AVAssetImageGenerator(asset: AVURLAsset(url: destination))] {
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
-            // The square crop leaves black bars. Sample one to isolate the transition
-            // from the moving water, independent of text and the incoming entrance.
-            func pixel(at milliseconds: Int64) async throws -> (red: Int, green: Int) {
+            // Sample the top black bar of the square crop to isolate the card
+            // from the moving water, and the center band for the question text.
+            func sampleFrame(at milliseconds: Int64) async throws -> (red: Int, green: Int, darkest: Int) {
                 let (frame, _) = try await generator.image(at: CMTime(value: milliseconds, timescale: 1_000))
                 let context = try XCTUnwrap(CGContext(
-                    data: nil, width: 54, height: 96, bitsPerComponent: 8, bytesPerRow: 54 * 4,
+                    data: nil, width: 216, height: 384, bitsPerComponent: 8, bytesPerRow: 216 * 4,
                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                 ))
-                context.draw(frame, in: CGRect(x: 0, y: 0, width: 54, height: 96))
-                let rgba = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self).advanced(by: (6 * 54 + 10) * 4)
-                return (Int(rgba[0]), Int(rgba[1]))
+                context.draw(frame, in: CGRect(x: 0, y: 0, width: 216, height: 384))
+                let rgba = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                let bar = (24 * 216 + 40) * 4
+                let darkest = stride(from: 176 * 216 * 4, to: 208 * 216 * 4, by: 4)
+                    .reduce(255) { min($0, Int(rgba[$1])) }
+                return (Int(rgba[bar]), Int(rgba[bar + 1]), darkest)
             }
-            let blend = try await pixel(at: 3_600)       // Halfway from black to the light card.
+            let slideEnd = try await sampleFrame(at: 2_400)
+            XCTAssertGreaterThan(slideEnd.red, 220)
+            let blend = try await sampleFrame(at: 3_600) // Halfway from black to the light card.
             XCTAssertTrue((50 ... 225).contains(blend.red))
-            let dip = try await pixel(at: 8_200)         // Midpoint of the full two-second dip.
+
+            // Text fades into a solid card. The full card then fades out to the
+            // answer's held first frame in the last 300 ms of the title.
+            let blank = try await sampleFrame(at: 4_200)
+            let appearing = try await sampleFrame(at: 4_367)
+            let settled = try await sampleFrame(at: 6_400)
+            XCTAssertGreaterThan(blank.darkest, 215)
+            XCTAssertGreaterThan(blank.darkest, appearing.darkest + 20)
+            XCTAssertGreaterThan(appearing.darkest, settled.darkest + 20)
+            XCTAssertGreaterThan(settled.red, 220)
+            let leaving = try await sampleFrame(at: 6_500)
+            let almostGone = try await sampleFrame(at: 6_600)
+            let answer = try await sampleFrame(at: 6_800)
+            XCTAssertGreaterThan(settled.red, leaving.red + 15)
+            XCTAssertGreaterThan(leaving.red, almostGone.red + 20)
+            XCTAssertGreaterThan(almostGone.red, answer.red + 20)
+            XCTAssertLessThan(answer.red, 30)
+
+            let enteringDip = try await sampleFrame(at: 7_700)
+            XCTAssertTrue((50 ... 225).contains(enteringDip.green))
+            XCTAssertLessThan(enteringDip.red, 40)
+            let dip = try await sampleFrame(at: 8_200)
             XCTAssertLessThan(dip.red, 40)
             XCTAssertGreaterThan(dip.green, 220)
-            let reveal = try await pixel(at: 8_700)      // Incoming light card underneath green.
+            let reveal = try await sampleFrame(at: 8_700) // Incoming light card underneath green.
             XCTAssertTrue((50 ... 225).contains(reveal.red))
             XCTAssertGreaterThan(reveal.green, 220)
-            let ending = try await pixel(at: 12_600)     // Final fade is still in progress.
+
+            // The 100 ms dip starts at 12,245 ms. Its midpoint falls between frames.
+            let shortIn = try await sampleFrame(at: 12_267)
+            let shortPeak = try await sampleFrame(at: 12_300)
+            let shortOut = try await sampleFrame(at: 12_334)
+            XCTAssertTrue((50 ... 225).contains(shortIn.green))
+            XCTAssertLessThan(shortIn.red, 40)
+            XCTAssertLessThan(shortPeak.red, 30)
+            XCTAssertGreaterThan(shortPeak.green, 230)
+            XCTAssertTrue((50 ... 235).contains(shortOut.red))
+            XCTAssertGreaterThan(shortOut.green, 220)
+            let stillEnd = try await sampleFrame(at: 14_800)
+            XCTAssertGreaterThan(stillEnd.red, 220)
+            let ending = try await sampleFrame(at: 15_800) // Final fade is still in progress.
             XCTAssertTrue((50 ... 225).contains(ending.green))
-            let final = try await pixel(at: 12_900)
+            let final = try await sampleFrame(at: 16_100)
             XCTAssertLessThan(final.red, 40)
             XCTAssertGreaterThan(final.green, 220)
         }
