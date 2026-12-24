@@ -205,7 +205,13 @@ struct PeopleSuggestionsCard: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-            header
+            if showsInvitation {
+                ContactInvitation(onboarding: style == .onboarding) {
+                    Task { await model.findMatches() }
+                }
+            } else {
+                PeopleSuggestionsHeading()
+            }
 
             if model.phase == .loading {
                 HStack(spacing: FiveQSpacing.small) {
@@ -224,7 +230,7 @@ struct PeopleSuggestionsCard: View {
                         suggestionRow(profile)
 
                         if index < model.matches.count - 1 {
-                            Divider().overlay(FiveQColor.divider)
+                            Divider().overlay(FiveQColor.divider).padding(.leading, 66)
                         }
                     }
                 }
@@ -247,22 +253,8 @@ struct PeopleSuggestionsCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private var header: some View {
-        switch style {
-        case .card:
-            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                PeopleSuggestionsHeading()
-                if model.matches.isEmpty {
-                    Text("Find people you know on 5Q!")
-                        .font(.subheadline)
-                        .foregroundStyle(FiveQColor.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        case .onboarding:
-            EmptyView()
-        }
+    private var showsInvitation: Bool {
+        model.authorizationStatus == .notDetermined && model.phase == .idle
     }
 
     private func suggestionRow(_ profile: ProfileSummary) -> some View {
@@ -351,10 +343,9 @@ struct PeopleSuggestionsCard: View {
 
     @ViewBuilder
     private var actionContent: some View {
-        if model.authorizationStatus == .notDetermined {
-            if shouldShowFindContacts {
-                findContactsButton
-            }
+        if model.authorizationStatus == .notDetermined && isFailure {
+            Button("Try Again") { Task { await model.findMatches() } }
+                .fiveQSecondaryAction()
         } else if model.authorizationStatus == .denied {
             if shouldShowOpenSettings {
                 Button {
@@ -381,30 +372,6 @@ struct PeopleSuggestionsCard: View {
         }
     }
 
-    @ViewBuilder
-    private var findContactsButton: some View {
-        switch style {
-        case .card:
-            findContactsButtonContent
-                .fiveQSecondaryAction()
-                .buttonBorderShape(.capsule)
-        case .onboarding:
-            findContactsButtonContent
-                .fiveQPrimaryAction()
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    private var findContactsButtonContent: some View {
-        Button {
-            Task { await model.findMatches() }
-        } label: {
-            Label("Find Contacts", systemImage: "person.badge.plus")
-                .frame(maxWidth: style == .onboarding ? .infinity : nil)
-        }
-        .disabled(model.phase == .loading)
-    }
-
     private var isFailure: Bool {
         if case .failed = model.phase { return true }
         return false
@@ -418,15 +385,6 @@ struct PeopleSuggestionsCard: View {
                 || isFailure
         case .onboarding:
             false
-        }
-    }
-
-    private var shouldShowFindContacts: Bool {
-        switch style {
-        case .card:
-            true
-        case .onboarding:
-            model.phase == .idle
         }
     }
 
@@ -444,6 +402,82 @@ struct PeopleSuggestionsCard: View {
             .font(.footnote)
             .foregroundStyle(FiveQColor.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct ContactInvitation: View {
+    let onboarding: Bool
+    let findContacts: () -> Void
+
+    var body: some View {
+        VStack(spacing: 20) {
+            ContactPortraits()
+                .scaleEffect(onboarding ? 1.2 : 1)
+                .padding(.vertical, onboarding ? 18 : 2)
+
+            VStack(spacing: 6) {
+                PeopleSuggestionsHeading()
+                Text("Find people you know on 5Q!")
+                    .font(.subheadline)
+                    .foregroundStyle(FiveQColor.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Button(action: findContacts) {
+                Text("Find Contacts")
+                    .font(.system(.body, design: .rounded, weight: .bold))
+                    .padding(.horizontal, FiveQSpacing.medium)
+                    .frame(maxWidth: onboarding ? .infinity : nil, minHeight: 44)
+                    .foregroundStyle(FiveQColor.onAction)
+                    .background(FiveQColor.action, in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("contacts.find")
+        }
+        .padding(.horizontal, onboarding ? 0 : 20)
+        .padding(.vertical, onboarding ? 12 : 24)
+        .frame(maxWidth: .infinity)
+        .background {
+            if !onboarding {
+                RoundedRectangle(cornerRadius: FiveQRadius.large, style: .continuous)
+                    .fill(LinearGradient(colors: [FiveQColor.wash, FiveQColor.surface],
+                                         startPoint: .top, endPoint: .bottom))
+                    .strokeBorder(FiveQColor.divider, lineWidth: 1)
+            }
+        }
+    }
+}
+
+private struct ContactPortraits: View {
+    var body: some View {
+        ZStack {
+            HStack(spacing: 40) {
+                portrait(.indigo, size: 46)
+                portrait(.orange, size: 46)
+            }
+            .offset(y: 5)
+            portrait(FiveQColor.action, size: 54)
+                .profilePortraitRing()
+                .background(FiveQColor.canvas, in: .circle)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func portrait(_ color: Color, size: CGFloat) -> some View {
+        Circle()
+            .fill(FiveQColor.surface)
+            .overlay {
+                Circle().fill(color.opacity(0.14))
+                Image(systemName: "person.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(color)
+                    .frame(width: size * 0.75)
+                    .offset(y: size * 0.14)
+            }
+            .clipShape(.circle)
+            .frame(width: size, height: size)
     }
 }
 
@@ -470,25 +504,48 @@ private struct ContactSuggestionRow: View {
                 Spacer(minLength: 0)
                 action.fixedSize(horizontal: true, vertical: false)
             }
-            VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
+            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                 identity
                 action
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.leading, 66)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.vertical, FiveQSpacing.xSmall)
+        .padding(.vertical, 12)
+    }
+
+    private var contact: some View {
+        HStack(spacing: 14) {
+            FiveQAvatar(imageURL: profile.avatarURL, name: profile.displayName, size: 52)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profile.displayName)
+                    .font(.system(.headline, design: .rounded, weight: .semibold))
+                    .foregroundStyle(FiveQColor.ink)
+                Text("@\(profile.handle)")
+                    .font(.subheadline)
+                    .foregroundStyle(FiveQColor.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.middle)
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
     private var identity: some View {
         if let onSelect {
             Button { onSelect(profile) } label: {
-                ProfileSummaryRow(profile: profile)
+                contact
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("contacts.profile.\(profile.handle)")
         } else {
-            ProfileSummaryRow(profile: profile)
+            contact
         }
     }
 
@@ -496,24 +553,37 @@ private struct ContactSuggestionRow: View {
     private var action: some View {
         if followed {
             Label("Following", systemImage: "checkmark")
-                .font(.subheadline.weight(.medium))
+                .font(.system(.subheadline, design: .rounded, weight: .semibold))
                 .foregroundStyle(FiveQColor.action)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("contacts.following.\(profile.handle)")
         } else if pending {
             ProgressView("Following…")
                 .labelsHidden()
                 .frame(minWidth: 44, minHeight: 44)
         } else {
-            Button("Follow", action: follow)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(FiveQColor.action)
-                .foregroundStyle(FiveQColor.onAction)
-                .frame(minHeight: 44)
-                .accessibilityLabel("Follow @\(profile.handle)")
-                .accessibilityIdentifier("contacts.follow.\(profile.handle)")
+            Button(action: follow) {
+                Text("Follow")
+                    .font(.system(.subheadline, design: .rounded, weight: .bold))
+                    .foregroundStyle(FiveQColor.onAction)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 40)
+                    .background(FiveQColor.action, in: .capsule)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Follow @\(profile.handle)")
+            .accessibilityIdentifier("contacts.follow.\(profile.handle)")
         }
     }
+}
+
+#Preview("Find contacts", traits: .sizeThatFitsLayout) {
+    ContactInvitation(onboarding: false, findContacts: {})
+        .padding(20)
+        .frame(width: 390)
+        .background(FiveQColor.canvas)
 }
 
 #Preview("People You May Know", traits: .sizeThatFitsLayout) {
@@ -524,7 +594,7 @@ private struct ContactSuggestionRow: View {
                 profile: ProfileSummary(id: UUID(), handle: "camera_friend", displayName: "Camera Friend"),
                 followed: true, pending: false, onSelect: { _ in }, follow: {}
             )
-            Divider()
+            Divider().overlay(FiveQColor.divider).padding(.leading, 66)
             ContactSuggestionRow(
                 profile: ProfileSummary(id: UUID(), handle: "avery", displayName: "Avery Chen"),
                 followed: false, pending: false, onSelect: { _ in }, follow: {}
@@ -534,4 +604,16 @@ private struct ContactSuggestionRow: View {
     .padding(20)
     .frame(width: 390)
     .background(FiveQColor.canvas)
+}
+
+#Preview("Long contact names", traits: .sizeThatFitsLayout) {
+    ContactSuggestionRow(
+        profile: ProfileSummary(id: UUID(), handle: "alexandra_montgomery", displayName: "Alexandra Montgomery"),
+        followed: false, pending: false, onSelect: { _ in }, follow: {}
+    )
+    .padding(20)
+    .frame(width: 320)
+    .background(FiveQColor.canvas)
+    .environment(\.dynamicTypeSize, .xxLarge)
+    .preferredColorScheme(.dark)
 }

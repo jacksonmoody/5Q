@@ -109,10 +109,10 @@ struct AskView: View {
                         searchHint
                     }
                     if showSuggestions {
-                        Divider().padding(.vertical, FiveQSpacing.small)
                         PeopleSuggestionsCard(model: suggestions) { profile in
                             if selectingProfileID == nil { selectingProfileID = profile.id }
                         }
+                        .padding(.top, FiveQSpacing.medium)
                     }
                 } else {
                     searchResults

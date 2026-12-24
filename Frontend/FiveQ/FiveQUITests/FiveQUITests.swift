@@ -37,10 +37,12 @@ final class FiveQUITests: XCTestCase {
         enter("kai_morgan", into: app.textFields["profile.handle"])
         enter("Kai Morgan", into: app.textFields["profile.displayName"])
         submit("onboarding.createProfile", in: app)
-        XCTAssertTrue(app.staticTexts["Find people you know on 5Q!"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["People You May Know"].firstMatch.waitForExistence(timeout: 6))
         // A simulator that already has a contacts decision offers Continue.
         let skip = app.buttons["onboarding.skipContacts"]
         if skip.waitForExistence(timeout: 2) {
+            XCTAssertTrue(app.staticTexts["Find people you know on 5Q!"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["contacts.find"].isHittable)
             skip.tap()
         } else {
             submit("onboarding.continue", in: app)

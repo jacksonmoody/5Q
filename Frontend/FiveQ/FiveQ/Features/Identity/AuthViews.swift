@@ -741,12 +741,6 @@ struct OnboardingView: View {
 
     private var peopleStep: some View {
         VStack(spacing: FiveQSpacing.large) {
-            AuthPageIntro(
-                systemImage: "person.2.fill",
-                title: "Start With Friendly Faces",
-                message: "Find people you know on 5Q!"
-            )
-
             PeopleSuggestionsCard(model: suggestions, style: .onboarding)
 
             if suggestions.canContinueOnboarding {
