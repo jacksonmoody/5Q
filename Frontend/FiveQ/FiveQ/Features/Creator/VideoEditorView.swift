@@ -609,6 +609,7 @@ struct VideoEditorView: View {
             }
             .onChange(of: chapter.music) { _, music in if music == nil { showMix = false } }
         }
+        .fiveQHorizontalControls()
         .presentationDetents([.height(494), .large])
         .presentationBackground(FiveQColor.canvas)
     }
@@ -799,6 +800,7 @@ struct EditorConfirmation: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = ceil($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .fiveQHorizontalControls()
         .presentationDetents([.height(height)])
         .presentationDragIndicator(.hidden)
         .presentationBackground(FiveQColor.surface)

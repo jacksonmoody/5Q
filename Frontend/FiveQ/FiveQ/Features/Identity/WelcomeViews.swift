@@ -1,4 +1,6 @@
 import FiveQDesign
+import FiveQDomain
+import Foundation
 import SwiftUI
 
 @MainActor
@@ -39,40 +41,32 @@ struct SignedOutFlowView: View {
 struct WelcomeView: View {
     let enterAuthentication: () -> Void
 
-    @State private var isFloating = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
     var body: some View {
         GeometryReader { geometry in
+            let wide = geometry.size.width > 720 && geometry.size.width > geometry.size.height
+            let spacing = geometry.size.height < 700 && !wide ? FiveQSpacing.medium : FiveQSpacing.large
+            let layout = wide
+                ? AnyLayout(HStackLayout(spacing: FiveQSpacing.xxLarge))
+                : AnyLayout(VStackLayout(spacing: spacing))
+
             ScrollView {
-                VStack(spacing: FiveQSpacing.large) {
-                    brandIdentity
-                        .padding(.horizontal, FiveQSpacing.large)
+                layout {
+                    WelcomePreview()
+                        .frame(maxWidth: wide ? 348 : min(348, geometry.size.height * 0.42))
 
-                    ConnectionReelHero(isFloating: isFloating)
-                        .frame(maxWidth: 390)
-
-                    VStack(spacing: FiveQSpacing.medium) {
+                    VStack(spacing: spacing) {
+                        FiveQBrandMark(size: 42)
                         VStack(spacing: FiveQSpacing.small) {
                             Text("5 Questions. Real Answers.")
                                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
                                 .foregroundStyle(FiveQColor.ink)
-                                .multilineTextAlignment(.center)
-
                             Text("Follow anybody, ask them anything, and receive authentic video replies.")
                                 .font(.body)
                                 .foregroundStyle(FiveQColor.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: 520)
-                    }
-                    .padding(.horizontal, FiveQSpacing.large)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    Spacer(minLength: 0)
-
-                    VStack(spacing: FiveQSpacing.small) {
                         Button(action: enterAuthentication) {
                             HStack(spacing: FiveQSpacing.small) {
                                 Text("Enter 5Q")
@@ -83,257 +77,91 @@ struct WelcomeView: View {
                         .fiveQPrimaryAction()
                         .accessibilityIdentifier("welcome.enter")
                     }
-                    .frame(maxWidth: 520)
-                    .padding(.horizontal, FiveQSpacing.large)
+                    .frame(maxWidth: 420)
                 }
-                .padding(.top, FiveQSpacing.medium)
-                .padding(.bottom, FiveQSpacing.xLarge)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: geometry.size.height)
+                .padding(FiveQSpacing.large)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
             .scrollIndicators(.hidden)
         }
-        .background(welcomeBackground)
+        .fiveQScreenBackground()
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { updateMotion() }
-        .onChange(of: reduceMotion) { _, _ in updateMotion() }
-        .onChange(of: scenePhase) { _, _ in updateMotion() }
-    }
-
-    private var brandIdentity: some View {
-        HStack(spacing: 10) {
-            FiveQBrandMark(size: 42)
-            Spacer()
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var welcomeBackground: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    FiveQColor.canvas,
-                    FiveQColor.wash.opacity(0.72),
-                    FiveQColor.canvas,
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            Circle()
-                .fill(FiveQColor.action.opacity(0.14))
-                .frame(width: 290, height: 290)
-                .blur(radius: 70)
-                .offset(x: isFloating ? 170 : 130, y: isFloating ? -250 : -215)
-
-            Circle()
-                .fill(FiveQColor.wash.opacity(0.8))
-                .frame(width: 320, height: 320)
-                .blur(radius: 72)
-                .offset(x: isFloating ? -175 : -140, y: isFloating ? 365 : 320)
-        }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
-    }
-
-    private func updateMotion() {
-        guard !reduceMotion, scenePhase == .active else {
-            withAnimation(.easeOut(duration: 0.25)) { isFloating = false }
-            return
-        }
-
-        withAnimation(.easeInOut(duration: 5.2).repeatForever(autoreverses: true)) {
-            isFloating = true
-        }
     }
 }
 
-private struct ConnectionReelHero: View {
-    let isFloating: Bool
+private struct WelcomePreview: View {
+    private static let jackson = ProfileSummary(id: UUID(), handle: "jackson", displayName: "Jackson")
+    private static let chris = ProfileSummary(id: UUID(), handle: "chris", displayName: "Chris")
+    private let question = "What made you smile today?"
 
     var body: some View {
+        // Scale the real question row and feed labels together as a single illustration.
         GeometryReader { geometry in
-            let scale = min(1, geometry.size.width / 350)
+            ZStack(alignment: .topLeading) {
+                answer(author: Self.jackson, photo: "WelcomeJackson", scale: 0.48)
+                    .rotationEffect(.degrees(-5))
+                    .offset(x: 12, y: 60)
+                answer(author: Self.chris, photo: "WelcomeChris", scale: 0.52)
+                    .rotationEffect(.degrees(3))
+                    .offset(x: 154, y: 56)
 
-            ZStack {
-                Circle()
-                    .fill(FiveQColor.action.opacity(0.09))
-                    .frame(width: 258, height: 258)
-                    .offset(x: 42, y: isFloating ? -6 : 3)
-                    .scaleEffect(isFloating ? 1.035 : 0.97)
-
-                Capsule()
-                    .fill(FiveQColor.action.opacity(0.2))
-                    .frame(width: 145, height: 2)
-                    .rotationEffect(.degrees(-12))
-                    .offset(x: -33, y: -53)
-
-                WelcomeReelPreviewCard(
-                    name: "Jules",
-                    duration: "0:31",
-                    tint: FiveQColor.success,
-                    compact: true
-                )
-                .frame(width: 146, height: 222)
-                .rotationEffect(.degrees(isFloating ? 7 : 10))
-                .offset(x: 92, y: isFloating ? 12 : 23)
-                .opacity(0.86)
-                .zIndex(0)
-
-                WelcomeReelPreviewCard(
-                    name: "Maya",
-                    duration: "0:42",
-                    tint: FiveQColor.action,
-                    compact: false
-                )
-                .frame(width: 188, height: 282)
-                .rotationEffect(.degrees(isFloating ? -0.8 : 1.2))
-                .offset(x: 34, y: isFloating ? -1 : 8)
-                .scaleEffect(isFloating ? 1.012 : 0.992)
-                .zIndex(1)
-
-                WelcomeQuestionBubble()
-                    .offset(x: -86, y: isFloating ? -66 : -56)
-                    .zIndex(2)
+                AnswerQuestionLabel(asker: Self.jackson, text: question, isSelected: true)
+                    .frame(width: 244)
+                    .fiveQCard(emphasis: true)
+                    .shadow(color: .black.opacity(0.10), radius: 14, y: 6)
+                    .scaleEffect(0.82, anchor: .topLeading)
+                    .offset(x: 34)
             }
-            .frame(width: 350, height: 310)
-            .scaleEffect(scale)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: 350, height: 372, alignment: .topLeading)
+            .scaleEffect(geometry.size.width / 350, anchor: .topLeading)
         }
-        .frame(height: 310)
-        .dynamicTypeSize(.xSmall ... .large)
+        .aspectRatio(350.0 / 372.0, contentMode: .fit)
+        .dynamicTypeSize(.large)
+        .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "Noah asks, What made you smile today? Maya answers in a 42 second video."
-        )
+        .accessibilityLabel("Jackson asks, What made you smile today? Chris replies with a video.")
     }
-}
 
-private struct WelcomeReelPreviewCard: View {
-    let name: String
-    let duration: String
-    let tint: Color
-    let compact: Bool
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            LinearGradient(
-                colors: [tint, FiveQColor.actionPressed, .black],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            Color.black.opacity(0.16)
-
-            Circle()
-                .fill(Color.white.opacity(0.12))
-                .frame(width: compact ? 122 : 174, height: compact ? 122 : 174)
-                .offset(x: compact ? 38 : 47, y: compact ? -34 : -52)
-
-            Image(systemName: "person.fill")
-                .font(.system(size: compact ? 72 : 112, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.29))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .offset(y: compact ? 18 : 22)
-
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.84)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-
-            VStack(alignment: .leading, spacing: compact ? 7 : 10) {
-                HStack(spacing: 6) {
-                    Spacer(minLength: 0)
-
-                    Circle()
-                        .fill(FiveQColor.danger)
-                        .frame(width: 7, height: 7)
+    private func answer(author: ProfileSummary, photo: String, scale: CGFloat) -> some View {
+        HStack(alignment: .bottom, spacing: FiveQSpacing.medium) {
+            VStack(alignment: .leading, spacing: 10) {
+                FeedAuthorLabel(author: author)
+                Text(question)
+                    .font(.title2.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: FiveQSpacing.medium) {
+                    Label("5 questions", systemImage: "rectangle.stack")
+                    Label("85", systemImage: "play.fill")
                 }
-                .font(.caption2.weight(.bold))
-
-                Spacer(minLength: 0)
-
-                HStack(spacing: compact ? 7 : 9) {
-                    FiveQAvatar(
-                        imageURL: nil,
-                        name: name,
-                        size: compact ? 28 : 34
-                    )
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(name)
-                            .font((compact ? Font.caption : Font.subheadline).weight(.semibold))
-                        if !compact {
-                            Text("answers Noah")
-                                .font(.caption2)
-                                .foregroundStyle(Color.white.opacity(0.74))
-                        }
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Image(systemName: "play.fill")
-                    Text(duration)
-                    Spacer(minLength: 0)
-                    Image(systemName: "waveform")
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.8))
+                .font(.caption)
             }
-            .foregroundStyle(.white)
-            .padding(compact ? 13 : FiveQSpacing.medium)
-        }
-        .clipShape(.rect(cornerRadius: compact ? FiveQRadius.large : 28))
-        .overlay {
-            RoundedRectangle(
-                cornerRadius: compact ? FiveQRadius.large : 28,
-                style: .continuous
-            )
-            .stroke(Color.white.opacity(0.23), lineWidth: 1)
-        }
-        .shadow(color: Color.black.opacity(0.2), radius: 20, y: 12)
-    }
-}
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-private struct WelcomeQuestionBubble: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: FiveQSpacing.small) {
-                FiveQAvatar(imageURL: nil, name: "Noah", size: 34)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Noah asked")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(FiveQColor.ink)
-                }
-
-                Spacer(minLength: 0)
-
-                Image(systemName: "questionmark.bubble.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(FiveQColor.action)
-                    .accessibilityHidden(true)
+            VStack(spacing: 14) {
+                FeedEngagementLabel(systemImage: "heart.fill", value: 12, tint: .pink)
+                FeedEngagementLabel(systemImage: "bubble.left", value: 3)
+                FeedEngagementLabel(systemImage: "square.and.arrow.up", value: 1)
+                FeedEngagementLabel(systemImage: "speaker.slash.fill")
             }
-            Text("“What made you smile today?”")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(FiveQColor.ink)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(14)
-        .frame(width: 166, alignment: .leading)
-        .background(
-            FiveQColor.surface.opacity(0.96),
-            in: .rect(cornerRadius: FiveQRadius.large)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: FiveQRadius.large, style: .continuous)
-                .stroke(FiveQColor.divider, lineWidth: 1)
+        .foregroundStyle(.white)
+        .padding(FiveQSpacing.large)
+        .frame(width: 360, height: 590, alignment: .bottom)
+        .background {
+            ZStack {
+                Image(photo)
+                    .resizable()
+                    .scaledToFill()
+                LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
+            }
         }
-        .shadow(color: Color.black.opacity(0.11), radius: 16, y: 8)
+        .clipShape(.rect(cornerRadius: 44))
+        .shadow(color: .black.opacity(0.16), radius: 24, y: 12)
+        .scaleEffect(scale)
+        .frame(width: 360 * scale, height: 590 * scale)
     }
 }
 
 #Preview {
-    WelcomeView{}
+    WelcomeView {}
 }

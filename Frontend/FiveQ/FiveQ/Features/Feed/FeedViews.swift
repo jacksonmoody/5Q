@@ -642,6 +642,27 @@ struct FullScreenVideo: UIViewControllerRepresentable {
     }
 }
 
+struct FeedAuthorLabel: View {
+    let author: ProfileSummary
+
+    var body: some View {
+        HStack(spacing: 10) {
+            FiveQAvatar(
+                imageURL: author.avatarURL,
+                name: author.displayName,
+                size: 40
+            )
+            VStack(alignment: .leading, spacing: 1) {
+                Text(author.displayName)
+                    .font(.subheadline.weight(.semibold))
+                Text("@\(author.handle)")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+        }
+    }
+}
+
 private struct ReelPage: View {
     let reel: Reel
     let player: AVPlayer?
@@ -683,21 +704,8 @@ private struct ReelPage: View {
             HStack(alignment: .bottom, spacing: FiveQSpacing.medium) {
                 VStack(alignment: .leading, spacing: 10) {
                     Button(action: openProfile) {
-                        HStack(spacing: 10) {
-                            FiveQAvatar(
-                                imageURL: reel.author.avatarURL,
-                                name: reel.author.displayName,
-                                size: 40
-                            )
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(reel.author.displayName)
-                                    .font(.subheadline.weight(.semibold))
-                                Text("@\(reel.author.handle)")
-                                    .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                        }
-                        .contentShape(.rect)
+                        FeedAuthorLabel(author: reel.author)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(reel.author.displayName)'s profile")
@@ -735,7 +743,14 @@ private struct ReelPage: View {
                     isLikePending: isLikePending,
                     isMuted: isMuted,
                     toggleLike: toggleLike,
-                    openComments: { presentedSheet = .comments(reelID: reel.id) },
+                    openComments: {
+                        presentedSheet = .comments(CommentsModel(
+                            reelID: reel.id,
+                            repository: engagement,
+                            commentCount: reel.commentCount,
+                            onCommentCountChange: commentCountChanged
+                        ))
+                    },
                     share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
                     toggleSound: toggleSound
                 )
@@ -755,13 +770,8 @@ private struct ReelPage: View {
         .accessibilityIdentifier("feed.reel.\(reel.id.uuidString)")
         .sheet(item: $presentedSheet) { destination in
             switch destination {
-            case let .comments(reelID):
-                CommentsSheet(
-                    reelID: reelID,
-                    repository: engagement,
-                    commentCount: reel.commentCount,
-                    onCommentCountChange: commentCountChanged
-                )
+            case let .comments(discussion):
+                CommentsSheet(model: discussion)
             case let .share(request):
                 ReelShareSheet(request: request, onCompleted: completedShare)
             }
@@ -1293,13 +1303,8 @@ struct ReelDetailView: View {
         }
         .sheet(item: $presentedSheet) { destination in
             switch destination {
-            case let .comments(reelID):
-                CommentsSheet(
-                    reelID: reelID,
-                    repository: dependencies.repository,
-                    commentCount: model.reel?.commentCount ?? 0,
-                    onCommentCountChange: { model.updateCommentCount($0, reelID: reelID) }
-                )
+            case let .comments(discussion):
+                CommentsSheet(model: discussion)
             case let .share(request):
                 ReelShareSheet(request: request) { request in
                     Task { await model.recordCompletedShare(request) }
@@ -1359,7 +1364,14 @@ struct ReelDetailView: View {
                         isLikePending: model.isLikePending,
                         isMuted: model.isMuted,
                         toggleLike: { Task { await model.toggleLike() } },
-                        openComments: { presentedSheet = .comments(reelID: reel.id) },
+                        openComments: {
+                            presentedSheet = .comments(CommentsModel(
+                                reelID: reel.id,
+                                repository: dependencies.repository,
+                                commentCount: reel.commentCount,
+                                onCommentCountChange: { [model] in model.updateCommentCount($0, reelID: reel.id) }
+                            ))
+                        },
                         share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
                         toggleSound: { model.toggleSound() }
                     )

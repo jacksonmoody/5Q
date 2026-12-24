@@ -308,6 +308,40 @@ final class CreatorModel {
     }
 }
 
+struct AnswerQuestionLabel: View {
+    let asker: ProfileSummary
+    let text: String
+    let isSelected: Bool
+    var isDeclining = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: FiveQSpacing.medium) {
+            FiveQAvatar(
+                imageURL: asker.avatarURL,
+                name: asker.displayName,
+                size: 38
+            )
+            VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                Text(text)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(FiveQColor.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("@\(asker.handle)")
+                    .font(.caption)
+                    .foregroundStyle(FiveQColor.secondary)
+            }
+            Spacer()
+            if isDeclining {
+                ProgressView().accessibilityLabel("Declining question")
+            } else {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
+            }
+        }
+    }
+}
+
 @MainActor
 struct CreatorView: View {
     let draftID: UUID?
@@ -468,30 +502,12 @@ struct CreatorView: View {
                 Button {
                     model.toggle(question)
                 } label: {
-                    HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                        FiveQAvatar(
-                            imageURL: question.asker.avatarURL,
-                            name: question.asker.displayName,
-                            size: 38
-                        )
-                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                            Text(question.text)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(FiveQColor.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("@\(question.asker.handle)")
-                                .font(.caption)
-                                .foregroundStyle(FiveQColor.secondary)
-                        }
-                        Spacer()
-                        if isDeclining {
-                            ProgressView().accessibilityLabel("Declining question")
-                        } else {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
-                        }
-                    }
+                    AnswerQuestionLabel(
+                        asker: question.asker,
+                        text: question.text,
+                        isSelected: isSelected,
+                        isDeclining: isDeclining
+                    )
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)

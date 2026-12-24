@@ -239,10 +239,9 @@ private struct AuthenticatedEditProfilePreview: View {
 
 #Preview("15 · Feed · Comments") {
     FiveQPreviewHost { dependencies in
-        CommentsSheet(
+        CommentsSheet(model: CommentsModel(
             reelID: previewReelID,
-            repository: dependencies.repository,
-            onCommentCountChange: { _ in }
-        )
+            repository: dependencies.repository
+        ))
     }
 }

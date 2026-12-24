@@ -3,6 +3,81 @@ import XCTest
 #if DEBUG && targetEnvironment(simulator)
 @MainActor
 final class DuoUITests: XCTestCase {
+    func testWelcomeAcrossDisplays() throws {
+        guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        let initialAngle = hinge.angle
+        defer { hinge.angle = initialAngle }
+        hinge.angle = 0
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-ui-tests"]
+        app.launch()
+        let enter = app.buttons["welcome.enter"]
+        XCTAssertTrue(enter.waitForExistence(timeout: 10))
+        try capture("Outer welcome", app)
+        XCTAssertTrue(enter.isHittable)
+        XCTAssertEqual(enter.frame.midX, app.frame.midX, accuracy: 4)
+        hinge.angle = .pi
+        let deadline = Date.now.addingTimeInterval(8)
+        while app.frame.width < 600 && Date.now < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertGreaterThan(app.frame.width, 600)
+        XCTAssertTrue(enter.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        try capture("Inner welcome", app)
+        enter.tap()
+        XCTAssertTrue(app.textFields["auth.email"].waitForExistence(timeout: 8))
+    }
+
+    func testCommentsAcrossDisplays() throws {
+        guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        continueAfterFailure = false
+        let initialAngle = hinge.angle
+        defer { hinge.angle = initialAngle }
+        hinge.angle = 0
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = Bundle(for: Self.self)
+            .url(forResource: "FiveQSample", withExtension: "mp4")?.path
+        app.launch()
+        let comments = app.buttons["Comments"].firstMatch
+        XCTAssertTrue(comments.waitForExistence(timeout: 15))
+        comments.tap()
+        let draft = app.descendants(matching: .any).matching(identifier: "comments.draft").firstMatch
+        let send = app.buttons["comments.send"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 6))
+        try capture("Outer comments", app)
+        let bar = app.navigationBars["Comments"]
+        // The field exposes its text bounds, excluding the 16-point inner padding.
+        func checkComposerAlignment() {
+            let midpoint = (draft.frame.minX - 16 + send.frame.maxX) / 2
+            XCTAssertEqual(midpoint, bar.frame.midX, accuracy: 6)
+            XCTAssertTrue(bar.buttons["Done"].isHittable)
+        }
+        checkComposerAlignment()
+        draft.tap()
+        let message = "Where was this filmed?"
+        draft.typeText(message)
+        try capture("Outer reply", app)
+        checkComposerAlignment()
+        hinge.angle = .pi
+        let deadline = Date.now.addingTimeInterval(8)
+        while app.frame.width < 600 && Date.now < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertGreaterThan(app.frame.width, 600)
+        XCTAssertTrue(send.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        try capture("Inner reply", app)
+        checkComposerAlignment()
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 6))
+        send.tap()
+        let posted = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label ENDSWITH %@", "commented: \(message)")
+        ).firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 6))
+        bar.buttons["Done"].tap()
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 6))
+    }
+
     func testPlaybackAndNavigationAcrossDisplays() throws {
         guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
             throw XCTSkip("Requires an iPhone Duo simulator")

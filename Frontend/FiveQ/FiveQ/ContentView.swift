@@ -57,14 +57,17 @@ struct ContentView: View {
                     }
                 case .signedOut(let context):
                     SignedOutFlowView(session: session, context: context)
+                        .fiveQHorizontalControls()
                 case .awaitingConfirmation(let email):
                     ConfirmationView(session: session, email: email)
+                        .fiveQHorizontalControls()
                 case .onboarding:
                     OnboardingView(
                         session: session,
                         suggestions: peopleSuggestions,
                         push: dependencies.push
                     )
+                    .fiveQHorizontalControls()
                 case .authenticated(let profile):
                     // Never construct a creator or recover uploads with an
                     // unscoped store, even for the first frame after sign-in.
@@ -218,6 +221,7 @@ private struct MainTabView: View {
         .environment(router)
         .sheet(item: $router.sheet) { sheet in
             sheetView(sheet)
+                .fiveQHorizontalControls()
                 .environment(router)
         }
         .accessibilityIdentifier("\(tab.rawValue).root")
@@ -302,6 +306,19 @@ private struct MainTabView: View {
         guard let url = pendingDeepLink else { return }
         pendingDeepLink = nil
         route(url: url)
+    }
+}
+
+extension View {
+    // Sheets and account setup have no side tabs. Keep their controls horizontal
+    // so the Duo reserves space above the content instead of along one edge.
+    @ViewBuilder
+    func fiveQHorizontalControls() -> some View {
+        if #available(iOS 27.1, *) {
+            self.toolbarVerticalBehavior(.disabled)
+        } else {
+            self
+        }
     }
 }
 

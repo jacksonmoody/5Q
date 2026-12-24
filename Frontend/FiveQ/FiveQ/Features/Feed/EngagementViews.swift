@@ -19,13 +19,15 @@ struct ReelShareRequest: Identifiable, Hashable {
 }
 
 enum EngagementSheetDestination: Identifiable {
-    case comments(reelID: UUID)
+    // Keep one discussion alive for the presentation, including when the
+    // system rebuilds the sheet as the phone moves to another display.
+    case comments(CommentsModel)
     case share(ReelShareRequest)
 
     var id: String {
         switch self {
-        case let .comments(reelID):
-            "comments-\(reelID.uuidString)"
+        case let .comments(model):
+            "comments-\(model.reelID.uuidString)"
         case let .share(request):
             "share-\(request.id.uuidString)"
         }
@@ -36,6 +38,8 @@ enum EngagementSheetDestination: Identifiable {
 @Observable
 final class CommentsModel {
     var comments: [ReelComment] = []
+    var draft = ""
+    var detent: PresentationDetent = .medium
     var isLoading = false
     var isLoadingMore = false
     var isSending = false
@@ -44,7 +48,7 @@ final class CommentsModel {
     private(set) var nextCursor: String?
     private(set) var hasLoaded = false
 
-    private let reelID: UUID
+    fileprivate nonisolated let reelID: UUID
     private let repository: any EngagementRepository
     private var commentCount: Int
     private let onCommentCountChange: @MainActor (Int) -> Void
@@ -179,27 +183,11 @@ private struct PendingCommentSubmission {
 }
 
 struct CommentsSheet: View {
-    @State private var model: CommentsModel
-    @State private var draft = ""
+    @Bindable var model: CommentsModel
     @State private var postedCommentID: UUID?
-    @State private var detent: PresentationDetent = .medium
     @FocusState private var composing: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(
-        reelID: UUID,
-        repository: any EngagementRepository,
-        commentCount: Int = 0,
-        onCommentCountChange: @escaping @MainActor (Int) -> Void
-    ) {
-        _model = State(initialValue: CommentsModel(
-            reelID: reelID,
-            repository: repository,
-            commentCount: commentCount,
-            onCommentCountChange: onCommentCountChange
-        ))
-    }
 
     var body: some View {
         NavigationStack {
@@ -235,7 +223,8 @@ struct CommentsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large], selection: $detent)
+        .fiveQHorizontalControls()
+        .presentationDetents([.medium, .large], selection: $model.detent)
         .presentationBackground(FiveQColor.canvas)
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(model.isSending)
@@ -243,7 +232,7 @@ struct CommentsSheet: View {
             // Commit to the expanded sheet while editing. Otherwise iOS
             // temporarily expands a medium sheet and collapses the list as
             // keyboard and sheet safe areas change independently.
-            if focused { detent = .large }
+            if focused { model.detent = .large }
         }
         .task { await model.load() }
     }
@@ -320,7 +309,7 @@ struct CommentsSheet: View {
                     .accessibilityLabel("Comment error: \(message)")
             }
             HStack(alignment: .bottom, spacing: FiveQSpacing.small) {
-                TextField("Add a comment", text: $draft, axis: .vertical)
+                TextField("Add a comment", text: $model.draft, axis: .vertical)
                     .focused($composing)
                     .lineLimit(1 ... 4)
                     .textFieldStyle(.plain)
@@ -332,7 +321,7 @@ struct CommentsSheet: View {
                         RoundedRectangle(cornerRadius: FiveQRadius.large, style: .continuous)
                             .stroke(FiveQColor.divider, lineWidth: 1)
                     }
-                    .onChange(of: draft) { model.message = nil }
+                    .onChange(of: model.draft) { model.message = nil }
                     .submitLabel(.send)
                     .onSubmit(submit)
                     .accessibilityIdentifier("comments.draft")
@@ -375,7 +364,7 @@ struct CommentsSheet: View {
     }
 
     private var canSend: Bool {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.hasLoaded && !model.isSending
             && !trimmed.isEmpty
             && FiveQEngagementLimits.commentLength(trimmed)
@@ -384,16 +373,16 @@ struct CommentsSheet: View {
 
     private var draftLength: Int {
         FiveQEngagementLimits.commentLength(
-            draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 
     private func submit() {
         guard canSend else { return }
-        let text = draft
+        let text = model.draft
         Task {
             guard let comment = await model.send(text) else { return }
-            if draft == text { draft = "" }
+            if model.draft == text { model.draft = "" }
             postedCommentID = comment.id
         }
     }
@@ -485,7 +474,6 @@ struct FeedEngagementRail: View {
 }
 
 private struct FeedEngagementButton: View {
-    @Environment(\.controlSize) private var controlSize
     let systemImage: String
     var value: Int? = nil
     let label: String
@@ -494,40 +482,52 @@ private struct FeedEngagementButton: View {
     let action: () -> Void
 
     var body: some View {
-        let compact = controlSize == .small
-        let diameter: CGFloat = compact ? 44 : 48
         Button(action: action) {
-            VStack(spacing: compact ? 1 : 3) {
-                ZStack {
-                    Circle()
-                        .fill(.black.opacity(0.34))
-                        .frame(width: diameter, height: diameter)
-                        .overlay {
-                            Circle().stroke(.white.opacity(0.2), lineWidth: 1)
-                        }
-                    if isPending {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: systemImage)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(tint)
-                    }
-                }
-                if let value {
-                    Text(value, format: .number.notation(.compactName))
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 1.5, y: 1)
-                }
-            }
-            .frame(minWidth: 52, minHeight: compact ? 44 : 52)
-            .contentShape(.rect)
+            FeedEngagementLabel(systemImage: systemImage, value: value, tint: tint, isPending: isPending)
         }
         .buttonStyle(.plain)
         .disabled(isPending)
         .accessibilityLabel(label)
         .accessibilityValue(value.map { String($0) } ?? "")
+    }
+}
+
+struct FeedEngagementLabel: View {
+    @Environment(\.controlSize) private var controlSize
+    let systemImage: String
+    var value: Int? = nil
+    var tint: Color = .white
+    var isPending = false
+
+    var body: some View {
+        let compact = controlSize == .small
+        let diameter: CGFloat = compact ? 44 : 48
+        VStack(spacing: compact ? 1 : 3) {
+            ZStack {
+                Circle()
+                    .fill(.black.opacity(0.34))
+                    .frame(width: diameter, height: diameter)
+                    .overlay {
+                        Circle().stroke(.white.opacity(0.2), lineWidth: 1)
+                    }
+                if isPending {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            if let value {
+                Text(value, format: .number.notation(.compactName))
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 1.5, y: 1)
+            }
+        }
+        .frame(minWidth: 52, minHeight: compact ? 44 : 52)
+        .contentShape(.rect)
     }
 }
 

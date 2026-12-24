@@ -487,6 +487,7 @@ private struct PasswordRecoveryView: View {
                 }
             }
         }
+        .fiveQHorizontalControls()
         .interactiveDismissDisabled(session.isWorking)
     }
 

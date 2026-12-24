@@ -180,6 +180,7 @@ struct MusicLibraryView: View {
                 Text("Try again or choose another track.")
             }
         }
+        .fiveQHorizontalControls()
         .presentationBackground(FiveQColor.canvas)
         .onDisappear { audition.stop() }
         .onChange(of: scenePhase) { _, phase in
