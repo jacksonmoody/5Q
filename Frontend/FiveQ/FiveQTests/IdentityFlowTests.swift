@@ -14,6 +14,36 @@ private func newMemberSession() -> SessionController {
 }
 
 @MainActor
+@Test("Registration and password recovery accept interior spaces but reject outer whitespace")
+func passwordWhitespaceAndLimits() {
+    let phrase = "Correct Horse1!"
+    #expect(RegistrationPasswordPolicy.isValid(phrase))
+    #expect(RegistrationPasswordPolicy.isValid("Correct  Horse1!"))
+    for invalid in [" " + phrase, phrase + " ", "\t" + phrase, phrase + "\n"] {
+        #expect(!RegistrationPasswordPolicy.isValid(invalid))
+        #expect(RegistrationPasswordPolicy.guidance(for: invalid).contains("beginning or end"))
+    }
+    let minimum = "Aa1!" + String(repeating: "a", count: 8)
+    let maximum = "Aa1!" + String(repeating: "a", count: 252)
+    #expect(!RegistrationPasswordPolicy.isValid(String(minimum.dropLast())))
+    #expect(RegistrationPasswordPolicy.isValid(minimum))
+    #expect(RegistrationPasswordPolicy.isValid(maximum))
+    #expect(!RegistrationPasswordPolicy.isValid(maximum + "a"))
+}
+
+@MainActor
+@Test("Cognito username length applies after email normalization")
+func emailUsernameLength() {
+    let address = String(repeating: "a", count: 60) + "@" + String(repeating: "B", count: 63) + ".com"
+    #expect(address.count == 128)
+    #expect(EmailAddressValidation.isValid("  \(address)\n"))
+    #expect(!EmailAddressValidation.isTooLong("  \(address)\n"))
+    #expect(EmailAddressValidation.isTooLong("a" + address))
+    #expect(!EmailAddressValidation.isValid("a" + address))
+    #expect(!EmailAddressValidation.isValid("a b@example.com"))
+}
+
+@MainActor
 @Test("Verification accepts grouped codes without dropping leading zeros")
 func pastedVerificationCode() {
     for input in ["000123", "000 123", "\n000-123\n", "000‑123", "000–123"] {

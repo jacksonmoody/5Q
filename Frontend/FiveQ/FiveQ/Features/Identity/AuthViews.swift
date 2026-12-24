@@ -138,6 +138,7 @@ struct AuthFlowView: View {
                     .onSubmit { focusedField = .password }
                     .fiveQInputField()
                     .accessibilityIdentifier("auth.email")
+                EmailLengthWarning(email: email)
             }
 
             VStack(alignment: .leading, spacing: FiveQSpacing.small) {
@@ -228,13 +229,26 @@ struct AuthFlowView: View {
     }
 }
 
+private struct EmailLengthWarning: View {
+    let email: String
+
+    var body: some View {
+        if EmailAddressValidation.isTooLong(email) {
+            Text("Use an email address with at most \(EmailAddressValidation.maximumLength) characters.")
+                .font(.caption)
+                .foregroundStyle(FiveQColor.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct PasswordGuidance: View {
     let password: String
 
     var body: some View {
         let valid = RegistrationPasswordPolicy.isValid(password)
         Label(
-            valid ? "Password meets all requirements." : RegistrationPasswordPolicy.guidance,
+            valid ? "Password meets all requirements." : RegistrationPasswordPolicy.guidance(for: password),
             systemImage: valid ? "checkmark.circle.fill" : "info.circle"
         )
         .font(.caption)
@@ -418,7 +432,7 @@ private struct PasswordRecoveryView: View {
                                 Text("New Password")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(FiveQColor.secondary)
-                                SecureField("12+ characters", text: $password)
+                                SecureField("New password", text: $password)
                                     .textContentType(registrationContentType)
                                     .fiveQInputField()
                                     .accessibilityIdentifier("recovery.password")
@@ -432,6 +446,7 @@ private struct PasswordRecoveryView: View {
                                 .autocorrectionDisabled()
                                 .fiveQInputField()
                                 .accessibilityIdentifier("recovery.email")
+                            EmailLengthWarning(email: email)
                         }
 
                         CodeRequestNotice(error: session.errorMessage, resent: resent)
@@ -817,7 +832,7 @@ struct OnboardingView: View {
 
             case .authorized, .provisional, .ephemeral:
                 FiveQInlineNotice(
-                    message: "Notifications are on. You’re ready to go.",
+                    message: "This iPhone allows notifications from 5Q.",
                     systemImage: "checkmark.circle.fill",
                     tint: FiveQColor.success
                 )
@@ -870,10 +885,23 @@ struct OnboardingView: View {
 
 enum RegistrationPasswordPolicy {
     static let minimumLength = 12
-    static let guidance = "Password requires 12+ characters with uppercase, lowercase, a number, and a symbol."
+    static let maximumLength = 256
+
+    static func guidance(for password: String) -> String {
+        if hasOuterWhitespace(password) {
+            return "Remove spaces at the beginning or end of your password."
+        }
+        return "Use \(minimumLength)–\(maximumLength) characters with uppercase and lowercase letters, a number, and a symbol."
+    }
+
+    // Cognito permits spaces inside a passphrase. Never trim a password.
+    private static func hasOuterWhitespace(_ password: String) -> Bool {
+        password.first?.isWhitespace == true || password.last?.isWhitespace == true
+    }
 
     static func isValid(_ password: String) -> Bool {
-        guard password.count >= minimumLength else { return false }
+        guard (minimumLength ... maximumLength).contains(password.unicodeScalars.count),
+              !hasOuterWhitespace(password) else { return false }
         let hasUppercase = password.contains(where: \.isUppercase)
         let hasLowercase = password.contains(where: \.isLowercase)
         let hasNumber = password.contains(where: \.isNumber)
@@ -886,9 +914,17 @@ enum RegistrationPasswordPolicy {
 }
 
 enum EmailAddressValidation {
+    static let maximumLength = 128
+
+    static func isTooLong(_ candidate: String) -> Bool {
+        SessionController.normalizedEmail(candidate).unicodeScalars.count > maximumLength
+    }
+
     static func isValid(_ candidate: String) -> Bool {
-        let email = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !email.contains(where: \.isWhitespace) else { return false }
+        let email = SessionController.normalizedEmail(candidate)
+        guard email.unicodeScalars.count <= maximumLength, !email.contains(where: \.isWhitespace) else {
+            return false
+        }
         let parts = email.split(separator: "@", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty else { return false }
         let domainParts = parts[1].split(separator: ".", omittingEmptySubsequences: false)
