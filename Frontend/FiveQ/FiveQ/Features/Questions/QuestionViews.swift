@@ -98,14 +98,21 @@ struct AskView: View {
                     )
                 }
                 if normalizedQuery.isEmpty {
+                    if !following.profiles.isEmpty {
+                        Text("Who will you \(Text("ask?").foregroundStyle(FiveQColor.action))")
+                            .font(.system(.title, design: .rounded, weight: .bold))
+                            .foregroundStyle(FiveQColor.ink)
+                            .accessibilityAddTraits(.isHeader)
+                    }
                     followedPeople
+                    if following.hasLoaded && following.profiles.isEmpty && following.errorMessage == nil {
+                        searchHint
+                    }
                     if showSuggestions {
+                        Divider().padding(.vertical, FiveQSpacing.small)
                         PeopleSuggestionsCard(model: suggestions) { profile in
                             if selectingProfileID == nil { selectingProfileID = profile.id }
                         }
-                    }
-                    if following.hasLoaded && following.profiles.isEmpty && following.errorMessage == nil {
-                        searchHint
                     }
                 } else {
                     searchResults
@@ -115,10 +122,17 @@ struct AskView: View {
             // Start a fresh stack when switching between following and search.
             .id(normalizedQuery.isEmpty)
             .frame(maxWidth: 620)
-            .padding(FiveQSpacing.medium)
+            .padding(.horizontal, 20)
+            .padding(.vertical, FiveQSpacing.large)
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Ask")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                FiveQBrandMark(size: 22).accessibilityLabel("5Q")
+            }
+        }
         .searchable(
             text: $query,
             placement: .navigationBarDrawer(displayMode: .always),
@@ -163,24 +177,28 @@ struct AskView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, FiveQSpacing.xLarge)
-            .fiveQCard()
         } else if let message = following.errorMessage, following.profiles.isEmpty {
             retryRow(message: message) { await following.reload() }
         } else {
             ForEach(following.profiles) { profile in
                 Button {
-                    router.sheet = .ask(recipientID: profile.id, sourceChapterID: nil)
+                    router.sheet = .ask(recipient: profile, sourceChapterID: nil)
                 } label: {
-                    HStack(spacing: FiveQSpacing.small) {
-                        ProfileSummaryRow(profile: profile)
-                        Image(systemName: "plus.bubble")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(FiveQColor.action)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: FiveQSpacing.small) {
+                            QuestionRecipient(profile: profile)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            askAction
+                        }
+                        HStack(spacing: FiveQSpacing.small) {
+                            QuestionRecipient(profile: profile)
+                            askAction.labelStyle(.iconOnly)
+                        }
                     }
-                    .fiveQCard()
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .contentShape(.rect)
                 .disabled(selectingProfileID != nil)
                 .accessibilityHint("Ask @\(profile.handle) a question")
                 .accessibilityIdentifier("ask.following.\(profile.handle)")
@@ -197,12 +215,23 @@ struct AskView: View {
         }
     }
 
+    private var askAction: some View {
+        Label("Ask", systemImage: "plus.bubble.fill")
+            .font(.system(.subheadline, design: .rounded, weight: .bold))
+            .foregroundStyle(FiveQColor.onAction)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 40)
+            .background(FiveQColor.action, in: .capsule)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private var searchResults: some View {
-        FiveQSectionHeader(
-            "Search Results",
-            message: "Profiles matching @\(normalizedQuery)"
-        )
+        Text("Search results")
+            .font(.system(.title3, design: .rounded, weight: .bold))
+            .foregroundStyle(FiveQColor.ink)
+            .accessibilityAddTraits(.isHeader)
 
         if search.isLoading {
             HStack(spacing: FiveQSpacing.small) {
@@ -212,7 +241,6 @@ struct AskView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, FiveQSpacing.xLarge)
-            .fiveQCard()
         } else if let message = search.errorMessage, search.results.isEmpty {
             retryRow(message: message) { await search.search(query) }
         } else if search.results.isEmpty {
@@ -222,7 +250,6 @@ struct AskView: View {
                 systemImage: "person.crop.circle.badge.questionmark"
             )
             .frame(maxWidth: .infinity)
-            .fiveQCard()
         } else {
             ForEach(search.results) { profile in
                 Button {
@@ -238,10 +265,9 @@ struct AskView: View {
                                 .foregroundStyle(FiveQColor.secondary)
                         }
                     }
-                    .fiveQCard()
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .contentShape(.rect)
                 .disabled(selectingProfileID != nil)
                 .accessibilityIdentifier("ask.result.\(profile.handle)")
                 .task { await search.loadMoreIfNeeded(after: profile) }
@@ -279,17 +305,16 @@ struct AskView: View {
                 .background(FiveQColor.wash, in: .circle)
 
             VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                Text("Looking for someone else?")
-                    .font(.subheadline.weight(.semibold))
+                Text("Who will you ask?")
+                    .font(.system(.title3, design: .rounded, weight: .bold))
                     .foregroundStyle(FiveQColor.ink)
-                Text("Search by handle, then follow them to begin asking questions.")
-                    .font(.footnote)
+                Text("Find someone by handle and follow them to ask a question.")
+                    .font(.subheadline)
                     .foregroundStyle(FiveQColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .fiveQCard()
     }
 
     private func select(_ profileID: UUID) async {
@@ -301,7 +326,7 @@ struct AskView: View {
             let detail = try await dependencies.repository.profile(id: profileID)
             guard !Task.isCancelled, selectingProfileID == profileID else { return }
             if detail.isFollowedByViewer {
-                router.sheet = .ask(recipientID: profileID, sourceChapterID: nil)
+                router.sheet = .ask(recipient: detail.summary, sourceChapterID: nil)
             } else {
                 router.navigate(to: .profile(profileID))
             }
@@ -313,6 +338,29 @@ struct AskView: View {
 
     private var normalizedQuery: String {
         ProfileSearchModel.handle(in: query)
+    }
+}
+
+private struct QuestionRecipient: View {
+    let profile: ProfileSummary
+
+    var body: some View {
+        HStack(spacing: 14) {
+            FiveQAvatar(imageURL: profile.avatarURL, name: profile.displayName, size: 54)
+                .profilePortraitRing()
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profile.displayName)
+                    .font(.system(.headline, design: .rounded, weight: .bold))
+                    .foregroundStyle(FiveQColor.ink)
+                    .lineLimit(2)
+                Text("@\(profile.handle)")
+                    .font(.subheadline)
+                    .foregroundStyle(FiveQColor.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -418,13 +466,13 @@ private struct QuestionExamples: View {
         ZStack(alignment: .topLeading) {
             Text(examples[index])
                 .id(index)
-                .transition(.push(from: .bottom))
+                .transition(.opacity)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
         .foregroundStyle(FiveQColor.secondary)
         .padding(.top, FiveQSpacing.small)
-        .padding(.horizontal, FiveQSpacing.xSmall)
+        .padding(.horizontal, FiveQSpacing.small)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: scenePhase) {
@@ -441,13 +489,16 @@ private struct QuestionExamples: View {
 
 @MainActor
 struct QuestionComposerView: View {
+    private let recipient: ProfileSummary
     @State private var model: QuestionComposerModel
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isQuestionFocused: Bool
+    @ScaledMetric(relativeTo: .title2) private var questionHeight: CGFloat = 164
 
-    init(recipientID: UUID, sourceChapterID: UUID?, repository: any QuestionRepository) {
+    init(recipient: ProfileSummary, sourceChapterID: UUID?, repository: any QuestionRepository) {
+        self.recipient = recipient
         _model = State(initialValue: QuestionComposerModel(
-            recipientID: recipientID,
+            recipientID: recipient.id,
             sourceChapterID: sourceChapterID,
             repository: repository
         ))
@@ -457,43 +508,39 @@ struct QuestionComposerView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-                    VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                        TextEditor(text: $model.text)
-                            .focused($isQuestionFocused)
-                            .disabled(model.isSending)
-                            .scrollContentBackground(.hidden)
-                            .frame(height: 150)
-                            .foregroundStyle(FiveQColor.ink)
-                            .accessibilityLabel("Question")
-                            .accessibilityIdentifier("ask.question")
-                            .background(alignment: .topLeading) {
-                                if model.text.isEmpty {
-                                    QuestionExamples(isFollowUp: model.sourceChapterID != nil)
-                                }
+                    QuestionRecipient(profile: recipient)
+
+                    TextEditor(text: $model.text)
+                        .focused($isQuestionFocused)
+                        .disabled(model.isSending)
+                        .scrollContentBackground(.hidden)
+                        .frame(height: min(questionHeight, 260))
+                        .foregroundStyle(FiveQColor.ink)
+                        .accessibilityLabel("Question")
+                        .accessibilityIdentifier("ask.question")
+                        .background(alignment: .topLeading) {
+                            if model.text.isEmpty {
+                                QuestionExamples(isFollowUp: model.sourceChapterID != nil)
                             }
-
-                        Divider()
-                            .overlay(FiveQColor.divider)
-
-                        HStack {
-                            Text("Keep it short and easy to answer in one video clip.")
-                                .font(.caption)
-                                .foregroundStyle(FiveQColor.secondary)
-                            Spacer(minLength: FiveQSpacing.small)
-                            Text("\(model.length) / \(FiveQLimits.maximumQuestionLength)")
-                                .font(.caption.monospacedDigit())
-                                .fixedSize()
-                                .foregroundStyle(
-                                    model.length > FiveQLimits.maximumQuestionLength
-                                        ? FiveQColor.danger
-                                        : FiveQColor.secondary
-                                )
-                                .accessibilityLabel(
-                                    "\(model.length) of \(FiveQLimits.maximumQuestionLength) characters"
-                                )
                         }
+                        .font(.system(.title2, design: .rounded, weight: .semibold))
+                        .padding(.horizontal, -5)
+
+                    Divider()
+                    HStack(alignment: .firstTextBaseline) {
+                        if model.length > FiveQLimits.maximumQuestionLength {
+                            Text("Shorten your question to send.")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: FiveQSpacing.small)
+                        Text("\(model.length) / \(FiveQLimits.maximumQuestionLength)")
+                            .monospacedDigit()
+                            .fixedSize()
+                            .accessibilityLabel("\(model.length) of \(FiveQLimits.maximumQuestionLength) characters")
                     }
-                    .fiveQCard()
+                    .font(.footnote)
+                    .foregroundStyle(model.length > FiveQLimits.maximumQuestionLength
+                                     ? FiveQColor.danger : FiveQColor.secondary)
 
                     if let message = model.message {
                         FiveQInlineNotice(
@@ -503,13 +550,14 @@ struct QuestionComposerView: View {
                         )
                     } else if model.sourceChapterID != nil {
                         FiveQInlineNotice(
-                            message: "This follow-up will stay connected to the original video chapter.",
+                            message: "Linked to the original answer.",
                             systemImage: "arrowshape.turn.up.left"
                         )
                     }
                 }
                 .frame(maxWidth: 600)
-                .padding(FiveQSpacing.large)
+                .padding(.horizontal, 20)
+                .padding(.vertical, FiveQSpacing.large)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)

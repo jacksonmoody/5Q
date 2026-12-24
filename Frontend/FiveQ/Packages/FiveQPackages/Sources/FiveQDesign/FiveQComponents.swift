@@ -392,18 +392,21 @@ public extension View {
     func fiveQPrimaryAction() -> some View {
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            buttonStyle(.glassProminent)
+            foregroundStyle(FiveQColor.onAction)
+                .buttonStyle(.glassProminent)
                 .tint(FiveQColor.action)
                 .controlSize(.large)
                 .fontWeight(.semibold)
         } else {
-            buttonStyle(.borderedProminent)
+            foregroundStyle(FiveQColor.onAction)
+                .buttonStyle(.borderedProminent)
                 .tint(FiveQColor.action)
                 .controlSize(.large)
                 .fontWeight(.semibold)
         }
         #else
-        buttonStyle(.borderedProminent)
+        foregroundStyle(FiveQColor.onAction)
+            .buttonStyle(.borderedProminent)
             .tint(FiveQColor.action)
             .controlSize(.large)
             .fontWeight(.semibold)

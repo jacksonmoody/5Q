@@ -30,7 +30,7 @@ enum AppTab: String, CaseIterable, Hashable, Identifiable, Sendable {
 }
 
 enum AppSheet: Hashable, Identifiable, Sendable {
-    case ask(recipientID: UUID, sourceChapterID: UUID?)
+    case ask(recipient: ProfileSummary, sourceChapterID: UUID?)
     case editProfile
 
     var id: String {

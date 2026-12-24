@@ -193,22 +193,14 @@ struct PeopleSuggestionsCard: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Group {
-            switch style {
-            case .card:
-                content
-                    .fiveQCard(emphasis: model.matches.isEmpty)
-            case .onboarding:
-                content
+        content
+            .task { await model.loadIfAuthorized() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await model.loadIfAuthorized() } }
             }
-        }
-        .task { await model.loadIfAuthorized() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.loadIfAuthorized() } }
-        }
-        .contactAccessPicker(isPresented: $showingContactAccessPicker) { _ in
-            Task { await model.findMatches(requestPermission: false) }
-        }
+            .contactAccessPicker(isPresented: $showingContactAccessPicker) { _ in
+                Task { await model.findMatches(requestPermission: false) }
+            }
     }
 
     private var content: some View {
@@ -394,7 +386,8 @@ struct PeopleSuggestionsCard: View {
         switch style {
         case .card:
             findContactsButtonContent
-                .fiveQPrimaryAction()
+                .fiveQSecondaryAction()
+                .buttonBorderShape(.capsule)
         case .onboarding:
             findContactsButtonContent
                 .fiveQPrimaryAction()
@@ -407,7 +400,7 @@ struct PeopleSuggestionsCard: View {
             Task { await model.findMatches() }
         } label: {
             Label("Find Contacts", systemImage: "person.badge.plus")
-                    .frame(maxWidth: .infinity)
+                .frame(maxWidth: style == .onboarding ? .infinity : nil)
         }
         .disabled(model.phase == .loading)
     }
@@ -456,15 +449,10 @@ struct PeopleSuggestionsCard: View {
 
 private struct PeopleSuggestionsHeading: View {
     var body: some View {
-        Label {
-            Text("People You May Know")
-                .foregroundStyle(FiveQColor.ink)
-        } icon: {
-            Image(systemName: "person.2.fill")
-                .foregroundStyle(FiveQColor.action)
-        }
-        .font(.headline)
-        .accessibilityAddTraits(.isHeader)
+        Text("People You May Know")
+            .font(.system(.title3, design: .rounded, weight: .bold))
+            .foregroundStyle(FiveQColor.ink)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -543,8 +531,7 @@ private struct ContactSuggestionRow: View {
             )
         }
     }
-    .fiveQCard()
-    .padding(FiveQSpacing.medium)
+    .padding(20)
     .frame(width: 390)
     .background(FiveQColor.canvas)
 }

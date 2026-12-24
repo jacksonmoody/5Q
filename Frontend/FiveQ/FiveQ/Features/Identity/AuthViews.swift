@@ -689,8 +689,7 @@ struct OnboardingView: View {
         VStack(spacing: FiveQSpacing.large) {
             AuthPageIntro(
                 systemImage: "person.crop.circle.badge.plus",
-                title: "Create Your Profile",
-                message: "People will see your profile when you ask or answer a question. You can edit it later."
+                title: "Create Your Profile"
             )
 
             ProfileEditorCard(
@@ -893,9 +892,9 @@ enum EmailAddressValidation {
 private struct AuthPageIntro: View {
     let systemImage: String
     let title: String?
-    let message: String
+    let message: String?
 
-    init(systemImage: String, title: String? = nil, message: String) {
+    init(systemImage: String, title: String? = nil, message: String? = nil) {
         self.systemImage = systemImage
         self.title = title
         self.message = message
@@ -915,11 +914,13 @@ private struct AuthPageIntro: View {
                         .foregroundStyle(FiveQColor.ink)
                         .multilineTextAlignment(.center)
                 }
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(FiveQColor.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let message {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(FiveQColor.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .frame(maxWidth: .infinity)

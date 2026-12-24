@@ -327,7 +327,7 @@ struct ProfileDetailView: View {
                     if profile.id != viewerProfileID && profile.isFollowedByViewer {
                         HStack(spacing: FiveQSpacing.small) {
                             Button {
-                                router.sheet = .ask(recipientID: profile.id, sourceChapterID: nil)
+                                router.sheet = .ask(recipient: profile.summary, sourceChapterID: nil)
                             } label: {
                                 Text("Ask")
                                     .frame(maxWidth: .infinity)
@@ -357,15 +357,7 @@ struct ProfileDetailView: View {
                         .accessibilityIdentifier("profile.follow")
                     }
                 }
-                .fiveQCard()
-                .listRowInsets(.init(
-                    top: FiveQSpacing.medium,
-                    leading: FiveQSpacing.medium,
-                    bottom: FiveQSpacing.medium,
-                    trailing: FiveQSpacing.medium
-                ))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                .profileSection()
 
                 if model.isLoading && model.reels.isEmpty {
                     ProgressView("Loading videos…")
@@ -391,9 +383,7 @@ struct ProfileDetailView: View {
                         select: { selectedReel = $0 },
                         loadMore: { await model.loadMoreIfNeeded(after: $0) }
                     )
-                    .listRowInsets(.init())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .profileSection()
                 }
                 if model.isLoadingMore {
                     ProgressView()
@@ -430,6 +420,7 @@ struct ProfileDetailView: View {
         .scrollContentBackground(.hidden)
         .fiveQScreenBackground()
         .navigationTitle(model.profile.map { "@\($0.handle)" } ?? "Profile")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: profileID) { await model.load(id: profileID) }
         .refreshable { await model.load(id: profileID) }
         .fullScreenCover(item: $selectedReel) { reel in
@@ -466,46 +457,17 @@ struct MeView: View {
                         showFollowing: { router.navigate(to: .following(profile.id)) }
                     )
 
-                    HStack(spacing: FiveQSpacing.small) {
-                        Button {
-                            session.clearError()
-                            router.sheet = .editProfile
-                        } label: {
-                            Text("Edit Profile")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .fiveQPrimaryAction()
-                        .accessibilityIdentifier("me.editProfile")
-
-                        Button(role: .destructive) {
-                            isSigningOut = true
-                            Task {
-                                await dependencies.push.setAuthenticated(false)
-                                await session.signOut()
-                            }
-                        } label: {
-                            Group {
-                                if isSigningOut {
-                                    ProgressView().accessibilityLabel("Signing out")
-                                } else {
-                                    Text("Sign Out")
-                                }
-                            }
+                    Button {
+                        session.clearError()
+                        router.sheet = .editProfile
+                    } label: {
+                        Label("Edit Profile", systemImage: "pencil")
                             .frame(maxWidth: .infinity)
-                        }
-                        .fiveQDestructiveAction()
-                        .accessibilityIdentifier("me.signOut")
                     }
+                    .fiveQSecondaryAction()
+                    .accessibilityIdentifier("me.editProfile")
                 }
-                .fiveQCard()
-                .listRowInsets(.init(
-                    top: FiveQSpacing.medium,
-                    leading: FiveQSpacing.medium,
-                    bottom: FiveQSpacing.medium,
-                    trailing: FiveQSpacing.medium
-                ))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                .profileSection()
 
                 if model.isLoading && model.reels.isEmpty {
                     ProgressView("Loading videos…")
@@ -531,9 +493,7 @@ struct MeView: View {
                         select: { selectedReel = $0 },
                         loadMore: { await model.loadMoreIfNeeded(after: $0) }
                     )
-                    .listRowInsets(.init())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .profileSection()
                 }
                 if model.isLoadingMore {
                     ProgressView()
@@ -556,6 +516,31 @@ struct MeView: View {
         .scrollContentBackground(.hidden)
         .fiveQScreenBackground()
         .navigationTitle("My Profile")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                FiveQBrandMark(size: 22)
+                    .accessibilityLabel("My Profile")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) {
+                    isSigningOut = true
+                    Task {
+                        await dependencies.push.setAuthenticated(false)
+                        await session.signOut()
+                    }
+                } label: {
+                    if isSigningOut {
+                        ProgressView().accessibilityLabel("Signing out")
+                    } else {
+                        Text("Sign Out")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+                .accessibilityIdentifier("me.signOut")
+                .disabled(isSigningOut)
+            }
+        }
         .disabled(isSigningOut)
         .task(id: session.authenticatedProfile?.id) { await refresh() }
         .refreshable { await refresh() }
@@ -720,7 +705,9 @@ struct EditProfileView: View {
                     .accessibilityIdentifier("profile.save")
                 }
                 .frame(maxWidth: 560)
-                .padding(FiveQSpacing.large)
+                .padding(.horizontal, 20)
+                .padding(.top, FiveQSpacing.medium)
+                .padding(.bottom, FiveQSpacing.large)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -779,28 +766,43 @@ struct ProfileSummaryRow: View {
     }
 }
 
+private extension View {
+    func profileSection() -> some View {
+        frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+            .listRowInsets(.init(top: 14, leading: 20, bottom: 12, trailing: 20))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+}
+
 private struct ProfileHeader: View {
     let profile: Profile
     let showFollowers: () -> Void
     let showFollowing: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-            HStack(alignment: .center, spacing: FiveQSpacing.medium) {
-                FiveQAvatar(
-                    imageURL: profile.avatarURL,
-                    name: profile.displayName,
-                    size: 82
-                )
+        VStack(alignment: .leading, spacing: 12) {
+            let identity = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                : AnyLayout(HStackLayout(spacing: FiveQSpacing.medium))
+            identity {
+                FiveQAvatar(imageURL: profile.avatarURL, name: profile.displayName, size: 76)
+                    .profilePortraitRing()
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
                     Text(profile.displayName)
-                        .font(.title3.weight(.bold))
+                        .font(.system(.title2, design: .rounded, weight: .bold))
                         .foregroundStyle(FiveQColor.ink)
+                        .accessibilityAddTraits(.isHeader)
                     Text("@\(profile.handle)")
-                        .font(.subheadline)
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(FiveQColor.secondary)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if let bio = profile.bio, !bio.isEmpty {
@@ -808,27 +810,18 @@ private struct ProfileHeader: View {
                     .font(.body)
                     .foregroundStyle(FiveQColor.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, FiveQSpacing.xSmall)
             }
 
-            HStack(spacing: 0) {
-                ProfileMetric(
-                    value: profile.followerCount,
-                    label: "Followers",
-                    action: showFollowers
-                )
-
+            HStack(spacing: FiveQSpacing.small) {
+                ProfileMetric(value: profile.followerCount, label: "Followers", action: showFollowers)
                 Rectangle()
                     .fill(FiveQColor.divider)
-                    .frame(width: 1, height: 34)
-
-                ProfileMetric(
-                    value: profile.followingCount,
-                    label: "Following",
-                    action: showFollowing
-                )
+                    .frame(width: 1, height: 24)
+                ProfileMetric(value: profile.followingCount, label: "Following", action: showFollowing)
             }
-            .padding(.top, FiveQSpacing.xSmall)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -839,21 +832,27 @@ private struct ProfileMetric: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: FiveQSpacing.xSmall) {
-                Text(value, format: .number)
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(FiveQColor.ink)
-                Text(metricLabel)
-                    .font(.caption)
-                    .foregroundStyle(FiveQColor.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { metric }
+                VStack(spacing: 2) { metric }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .contentShape(.rect)
         .accessibilityIdentifier("profile.metric.\(label.lowercased())")
         .accessibilityLabel("\(value) \(metricLabel.lowercased())")
         .accessibilityHint("Shows \(label.lowercased())")
+    }
+
+    @ViewBuilder private var metric: some View {
+        Text(value, format: .number)
+            .font(.system(.headline, design: .rounded, weight: .bold).monospacedDigit())
+            .foregroundStyle(FiveQColor.ink)
+        Text(metricLabel)
+            .font(.subheadline)
+            .foregroundStyle(FiveQColor.secondary)
     }
 
     private var metricLabel: String {
@@ -873,58 +872,44 @@ private struct ProfileVideoGrid: View {
     @State private var loadingReelIDs: Set<UUID> = []
     @State private var failedReelIDs: Set<UUID> = []
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(minimum: 0), spacing: 1),
-        count: 3
-    )
-
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 1) {
-            ForEach(Array(reels.enumerated()), id: \.element.id) { index, reel in
-                Button {
-                    select(reel)
-                } label: {
-                    ProfileVideoGridCell(
-                        reel: reel,
-                        thumbnail: thumbnails[reel.id],
-                        failedToLoad: failedReelIDs.contains(reel.id),
-                        cornerRadii: cornerRadii(for: index)
+        // Give a single video the full width. Larger libraries keep a
+        // consistent portrait grid, including a partially filled last row.
+        let single = reels.count == 1
+        let columns = [GridItem(single ? .flexible() : .adaptive(minimum: 145), spacing: 10)]
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Videos")
+                .font(.system(.title3, design: .rounded, weight: .bold))
+                .foregroundStyle(FiveQColor.ink)
+                .accessibilityAddTraits(.isHeader)
+
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(reels) { reel in
+                    Button {
+                        select(reel)
+                    } label: {
+                        ProfileVideoGridCell(
+                            reel: reel,
+                            thumbnail: thumbnails[reel.id],
+                            failedToLoad: failedReelIDs.contains(reel.id),
+                            isSingle: single
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(reel.chapters.first?.questionText ?? "Q&A Video")
+                    .accessibilityValue(
+                        "\(reel.uniqueViewCount) view\(reel.uniqueViewCount == 1 ? "" : "s")"
                     )
-                }
-                .buttonStyle(.plain)
-                .contentShape(.rect)
-                .accessibilityLabel(reel.chapters.first?.questionText ?? "Q&A Video")
-                .accessibilityValue(
-                    "\(reel.uniqueViewCount) view\(reel.uniqueViewCount == 1 ? "" : "s")"
-                )
-                .accessibilityHint("Plays the video full screen")
-                .task(id: reel.id) {
-                    await loadThumbnail(for: reel)
-                }
-                .task {
-                    await loadMore(reel)
+                    .accessibilityHint("Plays the video full screen")
+                    .task(id: reel.id) {
+                        await loadThumbnail(for: reel)
+                    }
+                    .task {
+                        await loadMore(reel)
+                    }
                 }
             }
         }
-        .padding(.horizontal, FiveQSpacing.small)
-    }
-
-    private func cornerRadii(for index: Int) -> RectangleCornerRadii {
-        let columnCount = 3
-        let column = index % columnCount
-        let lastRowStart = ((reels.count - 1) / columnCount) * columnCount
-        let lastColumn = (reels.count - 1) % columnCount
-        let firstRowLastColumn = min(reels.count, columnCount) - 1
-        let isFirstRow = index < columnCount
-        let isLastRow = index >= lastRowStart
-        let radius = FiveQRadius.medium
-
-        return RectangleCornerRadii(
-            topLeading: isFirstRow && column == 0 ? radius : 0,
-            bottomLeading: isLastRow && column == 0 ? radius : 0,
-            bottomTrailing: isLastRow && column == lastColumn ? radius : 0,
-            topTrailing: isFirstRow && column == firstRowLastColumn ? radius : 0
-        )
     }
 
     private func loadThumbnail(for reel: Reel) async {
@@ -939,7 +924,9 @@ private struct ProfileVideoGrid: View {
             let asset = try playback.asset(for: session)
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 480, height: 640)
+            generator.maximumSize = reels.count == 1
+                ? CGSize(width: 1_080, height: 1_920)
+                : CGSize(width: 540, height: 960)
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
             let coverTime = CMTime(
@@ -961,45 +948,52 @@ private struct ProfileVideoGridCell: View {
     let reel: Reel
     let thumbnail: CGImage?
     let failedToLoad: Bool
-    let cornerRadii: RectangleCornerRadii
+    let isSingle: Bool
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            Color.black
-
-            if let thumbnail {
-                Image(decorative: thumbnail, scale: 1)
-                    .resizable()
-                    .scaledToFill()
-            } else if failedToLoad {
-                Image(systemName: "film")
-                    .font(.title)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityHidden(true)
-            } else {
-                ProgressView()
-                    .tint(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Let the poster define the layout so a portrait cover cannot
+        // resize the row when the image finishes loading.
+        Color.black
+            .aspectRatio(isSingle ? 5.0 / 4.0 : 3.0 / 4.0, contentMode: .fit)
+            .overlay {
+                if let thumbnail {
+                    Image(decorative: thumbnail, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                } else if failedToLoad {
+                    Image(systemName: "film")
+                        .font(.title)
+                        .foregroundStyle(.white.opacity(0.75))
+                } else {
+                    ProgressView().tint(.white)
+                }
             }
-
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.62)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
-
-            HStack(spacing: 10) {
-                Image(systemName: "play.fill")
-                Text(reel.uniqueViewCount, format: .number.notation(.compactName))
+            .overlay {
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.1), .black.opacity(0.84)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
-            .padding(12)
-        }
-        .aspectRatio(3 / 4, contentMode: .fit)
-        .clipShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: .continuous))
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                    if let question = reel.chapters.first?.questionText {
+                        Text(question)
+                            .font(.system(isSingle ? .title2 : .subheadline, design: .rounded, weight: .bold))
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                        Text(reel.uniqueViewCount, format: .number.notation(.compactName))
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                .padding(isSingle ? 20 : 12)
+            }
+            .clipShape(.rect(cornerRadius: isSingle ? FiveQRadius.large : FiveQRadius.medium))
+            .contentShape(.rect)
     }
 }

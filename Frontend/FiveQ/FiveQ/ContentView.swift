@@ -262,9 +262,9 @@ private struct MainTabView: View {
     @ViewBuilder
     private func sheetView(_ sheet: AppSheet) -> some View {
         switch sheet {
-        case .ask(let recipientID, let sourceChapterID):
+        case .ask(let recipient, let sourceChapterID):
             QuestionComposerView(
-                recipientID: recipientID,
+                recipient: recipient,
                 sourceChapterID: sourceChapterID,
                 repository: dependencies.repository
             )

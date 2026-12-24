@@ -1279,7 +1279,7 @@ struct ReelDetailView: View {
                                 if let viewerProfileID, viewerProfileID != reel.author.id {
                                     Button("Ask a Follow-Up") {
                                         router.sheet = .ask(
-                                            recipientID: reel.author.id,
+                                            recipient: reel.author,
                                             sourceChapterID: chapter.id
                                         )
                                     }

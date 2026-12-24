@@ -380,15 +380,10 @@ struct CreatorView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                HStack(alignment: .top, spacing: FiveQSpacing.medium) {
-                    VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                        Text("Build Your Next Video")
-                            .font(.headline)
-                            .foregroundStyle(FiveQColor.ink)
-                        Text("Choose up to five questions to answer in a series of short clips.")
-                            .font(.subheadline)
-                            .foregroundStyle(FiveQColor.secondary)
-                    }
+                HStack(alignment: .firstTextBaseline, spacing: FiveQSpacing.medium) {
+                    Text("Build Your Next Video")
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .foregroundStyle(FiveQColor.ink)
                     Spacer(minLength: FiveQSpacing.small)
                     Text("\(model.selectedQuestionIDs.count) of \(FiveQLimits.maximumQuestionsPerReel)")
                         .font(.caption.weight(.semibold))
@@ -467,7 +462,7 @@ struct CreatorView: View {
                         }
                     }
                 } header: {
-                    FiveQSectionHeader("Saved Drafts", message: "Pick up where you left off.")
+                    FiveQSectionHeader("Saved Drafts")
                 }
             }
         }
