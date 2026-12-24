@@ -362,6 +362,7 @@ public final class PlaybackCoordinator {
     }
 
     public func pause() {
+        resumeWhenForeground = false
         playerStorage?.pause()
         viewThreshold.pause()
         if Self.activePlayback === self {
@@ -397,8 +398,9 @@ public final class PlaybackCoordinator {
     public func setForegroundPlayback(_ isForeground: Bool) {
         guard isForegroundPlayback != isForeground else { return }
         if !isForeground {
-            resumeWhenForeground = intendsToPlay
+            let shouldResume = intendsToPlay
             pause()
+            resumeWhenForeground = shouldResume
         }
         isForegroundPlayback = isForeground
     }
@@ -467,7 +469,8 @@ public final class PlaybackCoordinator {
     }
 
     private func recordPlaybackTick(now: Date = .now) {
-        let isPlaying = (playerStorage?.rate ?? 0) > 0
+        // A positive requested rate can also mean AVPlayer is waiting for data.
+        let isPlaying = playerStorage?.timeControlStatus == .playing
         guard viewThreshold.recordTick(
             at: now,
             isForeground: isForegroundPlayback,

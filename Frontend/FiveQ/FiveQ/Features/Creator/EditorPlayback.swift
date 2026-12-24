@@ -88,6 +88,21 @@ final class EditorPlayback: Identifiable {
         return preview
     }
 
+    // The system player has its own mute button. Keep the editor and the
+    // active audio route in sync without changing the exported mix.
+    func syncPreviewMute(from preview: AVPlayer, active: Bool) {
+        let muted = preview.isMuted
+        guard muted != isMuted else { return }
+        do {
+            if active { try PlaybackAudioSession.prepare(muted: muted) }
+            isMuted = muted
+        } catch {
+            preview.isMuted = true
+            isMuted = true
+        }
+        player.isMuted = isMuted
+    }
+
     func toggle() {
         if isPlaying {
             pause()

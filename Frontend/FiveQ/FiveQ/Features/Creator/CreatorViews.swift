@@ -715,6 +715,9 @@ private struct CreatorPreviewView: View {
                     FullScreenVideo(player: player)
                         .ignoresSafeArea()
                         .onAppear { playPreview() }
+                        .onChange(of: player.isMuted) { _, _ in
+                            playback.syncPreviewMute(from: player, active: scenePhase == .active)
+                        }
                 } else if let message {
                     FiveQEmptyStateView(
                         title: "Preview Unavailable",

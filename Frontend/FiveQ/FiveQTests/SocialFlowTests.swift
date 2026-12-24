@@ -245,6 +245,12 @@ func retrySingleVideoPlayback() async throws {
     #expect(feed.activeReelID == reel.id)
     #expect(feed.playbackError == nil)
     #expect(feed.player != nil)
+    // Foregrounding must not undo a pause requested while the app was inactive.
+    #expect(playback.intendsToPlay)
+    playback.pause()
+    playback.setForegroundPlayback(true)
+    playback.resumeIfNeeded()
+    #expect(!playback.intendsToPlay)
 
     let detail = ReelDetailModel(
         repository: PlaybackFixture(repository), engagement: repository,

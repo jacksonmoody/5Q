@@ -15,10 +15,16 @@ func creatorPreviewRetainsMute() {
     playback.stop()
     let muted = playback.fullScreenPlayer(for: AVPlayerItem(asset: AVMutableComposition()))
     #expect(muted.isMuted)
-    playback.toggleMute()
+    muted.isMuted = false
+    playback.syncPreviewMute(from: muted, active: false)
+    #expect(!playback.isMuted)
     #expect(!playback.player.isMuted)
     let audible = playback.fullScreenPlayer(for: AVPlayerItem(asset: AVMutableComposition()))
     #expect(!audible.isMuted)
+    audible.isMuted = true
+    playback.syncPreviewMute(from: audible, active: false)
+    #expect(playback.isMuted)
+    #expect(playback.player.isMuted)
 }
 
 @MainActor
