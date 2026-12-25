@@ -373,10 +373,10 @@ struct CreatorView: View {
     var body: some View {
         Group {
             if !model.hasLoadedQuestions && model.loadError == nil && model.recipe.chapters.isEmpty {
-                FiveQLoadingView(message: "Loading questions…")
+                FiveQDelayedProgress("Loading questions")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.recipe.chapters.isEmpty {
                 questionSelection
-                    .navigationBarTitleDisplayMode(model.availableQuestions.isEmpty ? .inline : .automatic)
             } else {
                 VideoEditorView(
                     model: model,
@@ -388,6 +388,14 @@ struct CreatorView: View {
         }
         .background(FiveQColor.canvas)
         .navigationTitle(model.recipe.chapters.isEmpty ? "Answer" : "Edit Video")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if model.recipe.chapters.isEmpty {
+                ToolbarItem(placement: .principal) {
+                    FiveQBrandMark(size: 22).accessibilityLabel("5Q")
+                }
+            }
+        }
         .task { await model.load() }
         .fullScreenCover(item: $previewPlayback) { playback in
             CreatorPreviewView(

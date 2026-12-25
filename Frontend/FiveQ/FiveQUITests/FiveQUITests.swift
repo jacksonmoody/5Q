@@ -79,6 +79,11 @@ final class FiveQUITests: XCTestCase {
         app.buttons["Me"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["@kai_morgan"].waitForExistence(timeout: 5))
         XCTAssertFalse(signOut.exists)
+        let emptyVideos = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS 'No Videos Yet'")
+        ).firstMatch
+        XCTAssertTrue(emptyVideos.waitForExistence(timeout: 5))
+        XCTAssertEqual(emptyVideos.frame.midX, app.buttons["me.editProfile"].frame.midX, accuracy: 6)
         capturePeople("Me", app)
 
         submit("me.editProfile", in: app)

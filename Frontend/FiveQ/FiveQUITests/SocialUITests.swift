@@ -165,6 +165,9 @@ final class SocialUITests: XCTestCase {
         tap(app.buttons["Answer"].firstMatch)
         let question = app.buttons["answer.question.6AD606D3-F175-4CE1-84DC-C3AD8F0348C1"]
         XCTAssertTrue(question.waitForExistence(timeout: 6))
+        let logo = app.navigationBars.images["5Q"].firstMatch
+        XCTAssertTrue(logo.exists)
+        captureLayout("Answer", app)
         let record = app.buttons["answer.record"]
         XCTAssertFalse(record.isEnabled)
         tap(question)
@@ -184,6 +187,7 @@ final class SocialUITests: XCTestCase {
         XCTAssertTrue(share.isEnabled)
         XCTAssertTrue(record.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Build Your Next Video"].exists)
+        XCTAssertTrue(logo.exists)
         captureLayout("EmptyAnswer", app)
         share.tap()
         dismissShareSheet(in: app, returningTo: share, compact: true)

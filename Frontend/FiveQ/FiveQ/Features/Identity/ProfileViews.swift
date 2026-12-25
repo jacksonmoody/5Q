@@ -371,8 +371,7 @@ struct ProfileDetailView: View {
                         message: "Published answers will appear here.",
                         systemImage: "play.rectangle"
                     )
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .profileSection()
                 }
 
                 if !model.reels.isEmpty {
@@ -480,8 +479,7 @@ struct MeView: View {
                         message: "Published answers will appear here.",
                         systemImage: "play.rectangle"
                     )
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .profileSection()
                 }
 
                 if !model.reels.isEmpty {
