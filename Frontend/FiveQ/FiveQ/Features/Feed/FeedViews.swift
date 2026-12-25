@@ -467,12 +467,17 @@ struct FeedView: View {
                     FiveQDelayedProgress("Loading your feed")
                 }
             } else {
-                ZStack(alignment: .top) {
-                    GeometryReader { viewport in
-                        let pageWidth = viewport.size.width
-                            + viewport.safeAreaInsets.leading + viewport.safeAreaInsets.trailing
-                        let pageHeight = viewport.size.height
-                            + viewport.safeAreaInsets.top + viewport.safeAreaInsets.bottom
+                GeometryReader { viewport in
+                    let pageWidth = viewport.size.width
+                        + viewport.safeAreaInsets.leading + viewport.safeAreaInsets.trailing
+                    let pageHeight = viewport.size.height
+                        + viewport.safeAreaInsets.top + viewport.safeAreaInsets.bottom
+                    // Both axes expand on the inner display. A rotated phone still
+                    // needs the compact feed, even when its width exceeds 600.
+                    let splitWidth = min(pageWidth, pageHeight) >= 600
+                        ? ReelDetailPlayer.columnWidth(availableWidth: viewport.size.width, height: pageHeight)
+                        : nil
+                    ZStack(alignment: .top) {
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 0) {
                                 ForEach(model.reels) { reel in
@@ -509,7 +514,9 @@ struct FeedView: View {
                                         },
                                         togglePlayback: model.togglePlayback,
                                         controlsInsets: viewport.safeAreaInsets,
-                                        compactActions: pageHeight < 760 && pageWidth < pageHeight
+                                        compactActions: pageHeight < 760 && pageWidth < pageHeight,
+                                        splitWidth: splitWidth,
+                                        viewerProfileID: dependencies.persistence.ownerProfileID
                                     )
                                     .id(reel.id)
                                     .frame(width: pageWidth, height: pageHeight)
@@ -524,37 +531,39 @@ struct FeedView: View {
                         .scrollIndicators(.hidden)
                         .contentMargins(.all, 0, for: .scrollContent)
                         .ignoresSafeArea(.container)
-                    }
-                    // The keyboard belongs to the presented composer. Keep
-                    // page height, scroll position and video framing stable.
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
 
-                    if let message = model.message {
-                        Label(message, systemImage: "exclamationmark.circle.fill")
-                            .font(.footnote.weight(.medium))
+                        if let message = model.message {
+                            Label(message, systemImage: "exclamationmark.circle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, FiveQSpacing.medium)
+                                .padding(.vertical, FiveQSpacing.small)
+                                .background(.black.opacity(0.72), in: .capsule)
+                                .padding(.top, FiveQSpacing.small)
+                                .padding(.horizontal, FiveQSpacing.medium)
+                        } else if model.pageFailed, let last = model.reels.last, last.id == visibleReelID {
+                            Button("Retry Loading More Videos", systemImage: "arrow.clockwise") {
+                                Task { await model.loadMoreIfNeeded(after: last) }
+                            }
+                            .buttonStyle(.glass)
                             .foregroundStyle(.white)
-                            .padding(.horizontal, FiveQSpacing.medium)
-                            .padding(.vertical, FiveQSpacing.small)
-                            .background(.black.opacity(0.72), in: .capsule)
                             .padding(.top, FiveQSpacing.small)
-                            .padding(.horizontal, FiveQSpacing.medium)
-                    } else if model.pageFailed, let last = model.reels.last, last.id == visibleReelID {
-                        Button("Retry Loading More Videos", systemImage: "arrow.clockwise") {
-                            Task { await model.loadMoreIfNeeded(after: last) }
+                        } else {
+                            // Keep the blue mark consistent over video in either appearance.
+                            FiveQBrandMark(size: 22)
+                                .environment(\.colorScheme, .dark)
+                                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                                .padding(.top, horizontalSizeClass == .regular ? 18 : 6)
+                                .frame(width: splitWidth)
+                                .frame(maxWidth: .infinity, alignment: splitWidth == nil ? .center : .leading)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
-                        .buttonStyle(.glass)
-                        .foregroundStyle(.white)
-                        .padding(.top, FiveQSpacing.small)
-                    } else {
-                        // Keep the blue mark consistent over video in either appearance.
-                        FiveQBrandMark(size: 22)
-                            .environment(\.colorScheme, .dark)
-                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                            .padding(.top, horizontalSizeClass == .regular ? 18 : 6)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
                     }
                 }
+                // The keyboard belongs to the presented composer. Keep
+                // page height, scroll position and video framing stable.
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -567,6 +576,9 @@ struct FeedView: View {
             guard !Task.isCancelled else { return }
             returningReelID = nil
             visibleReelID = model.activeReelID
+        }
+        .onChange(of: router.sheet != nil) { _, presented in
+            model.setEngagementOverlayPresented(presented)
         }
         .onChange(of: visibleReelID) { _, id in
             guard id != model.activeReelID,
@@ -605,10 +617,11 @@ private struct PlaybackRetryView: View {
 private struct PublishedVideo: View {
     let player: AVPlayer
     let togglePlayback: () -> Void
+    var gravity: AVLayerVideoGravity = .resizeAspectFill
 
     var body: some View {
         let paused = player.timeControlStatus == .paused
-        PlayerSurface(player: player, gravity: .resizeAspectFill)
+        PlayerSurface(player: player, gravity: gravity)
             .overlay {
                 if paused {
                     Image(systemName: "play.fill")
@@ -666,10 +679,86 @@ private struct ReelPage: View {
     let togglePlayback: () -> Void
     var controlsInsets = EdgeInsets()
     var compactActions = false
+    var splitWidth: CGFloat?
+    var viewerProfileID: UUID?
 
     @State private var presentedSheet: EngagementSheetDestination?
+    @Environment(TabRouter.self) private var router
 
     var body: some View {
+        ZStack {
+            if let splitWidth {
+                HStack(spacing: 0) {
+                    ReelDetailPlayer(
+                        reel: reel, player: player, wide: true,
+                        playbackError: playbackError, retryPlayback: retryPlayback,
+                        togglePlayback: togglePlayback, rail: engagementRail
+                    )
+                    .frame(width: splitWidth)
+                    detailColumn
+                        .padding(.trailing, controlsInsets.trailing)
+                        .padding(.top, controlsInsets.top)
+                        .padding(.bottom, controlsInsets.bottom)
+                }
+                .background(FiveQColor.canvas)
+            } else {
+                immersiveVideo
+            }
+        }
+        .sheet(item: $presentedSheet) { destination in
+            switch destination {
+            case let .comments(discussion):
+                CommentsSheet(model: discussion)
+            case let .share(request):
+                ReelShareSheet(request: request, onCompleted: completedShare)
+            }
+        }
+        .onChange(of: presentedSheet?.id) { _, id in
+            engagementPresentationChanged(id != nil)
+        }
+    }
+
+    private var detailColumn: some View {
+        let details = ReelQuestions(
+            reel: reel,
+            viewerProfileID: viewerProfileID,
+            wide: true,
+            openProfile: openProfile,
+            startFollowUp: { chapterID in
+                // The Home endpoint only returns authors the viewer follows.
+                router.sheet = .ask(recipient: reel.author, sourceChapterID: chapterID)
+            }
+        )
+        // A second vertical scroller would swallow feed swipes on the right.
+        // Only let this column scroll for long questions or large text.
+        return ViewThatFits(in: .vertical) {
+            details.fixedSize(horizontal: false, vertical: true)
+            ScrollView { details }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("feed.detail.\(reel.id.uuidString)")
+    }
+
+    private var engagementRail: FeedEngagementRail {
+        FeedEngagementRail(
+            reel: reel,
+            isMuted: isMuted,
+            toggleLike: toggleLike,
+            openComments: {
+                presentedSheet = .comments(CommentsModel(
+                    reelID: reel.id,
+                    repository: engagement,
+                    commentCount: reel.commentCount,
+                    onCommentCountChange: commentCountChanged
+                ))
+            },
+            share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
+            toggleSound: toggleSound
+        )
+    }
+
+    private var immersiveVideo: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
             if let player {
@@ -725,22 +814,8 @@ private struct ReelPage: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                FeedEngagementRail(
-                    reel: reel,
-                    isMuted: isMuted,
-                    toggleLike: toggleLike,
-                    openComments: {
-                        presentedSheet = .comments(CommentsModel(
-                            reelID: reel.id,
-                            repository: engagement,
-                            commentCount: reel.commentCount,
-                            onCommentCountChange: commentCountChanged
-                        ))
-                    },
-                    share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
-                    toggleSound: toggleSound
-                )
-                .controlSize(compactActions ? .small : .regular)
+                engagementRail
+                    .controlSize(compactActions ? .small : .regular)
             }
             .foregroundStyle(.white)
             .padding(FiveQSpacing.large)
@@ -753,19 +828,7 @@ private struct ReelPage: View {
                 PlaybackRetryView(message: playbackError, retry: retryPlayback)
             }
         }
-        .sheet(item: $presentedSheet) { destination in
-            switch destination {
-            case let .comments(discussion):
-                CommentsSheet(model: discussion)
-            case let .share(request):
-                ReelShareSheet(request: request, onCompleted: completedShare)
-            }
-        }
-        .onChange(of: presentedSheet?.id) { _, id in
-            engagementPresentationChanged(id != nil)
-        }
     }
-
 }
 
 @MainActor
@@ -1193,7 +1256,6 @@ struct ReelDetailView: View {
     @State private var questionsAtTop = false
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(reelID: UUID, viewerProfileID: UUID?, dependencies: AppDependencies) {
         self.reelID = reelID
@@ -1216,7 +1278,10 @@ struct ReelDetailView: View {
                 if wide {
                     HStack(spacing: 0) {
                         playerView(reel, wide: true)
-                            .frame(width: min(space.size.width * 0.48, (height + space.safeAreaInsets.bottom) * 9 / 16))
+                            .frame(width: ReelDetailPlayer.columnWidth(
+                                availableWidth: space.size.width,
+                                height: height + space.safeAreaInsets.bottom
+                            ))
                             .ignoresSafeArea(edges: .vertical)
                         ScrollView {
                             details(reel, wide: true)
@@ -1307,15 +1372,69 @@ struct ReelDetailView: View {
     }
 
     private func playerView(_ reel: Reel, wide: Bool) -> some View {
+        ReelDetailPlayer(
+            reel: reel, player: model.player, wide: wide,
+            playbackError: model.playbackError,
+            retryPlayback: { Task { await model.retryPlayback() } },
+            togglePlayback: model.togglePlayback,
+            rail: FeedEngagementRail(
+                reel: reel,
+                isMuted: model.isMuted,
+                toggleLike: { Task { await model.toggleLike() } },
+                openComments: {
+                    presentedSheet = .comments(CommentsModel(
+                        reelID: reel.id,
+                        repository: dependencies.repository,
+                        commentCount: reel.commentCount,
+                        onCommentCountChange: { [model] in model.updateCommentCount($0, reelID: reel.id) }
+                    ))
+                },
+                share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
+                toggleSound: { model.toggleSound() }
+            )
+        )
+    }
+
+    private func details(_ reel: Reel, wide: Bool) -> some View {
+        ReelQuestions(
+            reel: reel, viewerProfileID: viewerProfileID, wide: wide,
+            questionsAtTop: questionsAtTop, message: model.message,
+            checkingFollowUpID: model.checkingFollowUpID,
+            openProfile: { router.navigate(to: .profile(reel.author.id)) },
+            startFollowUp: { startFollowUp($0) }
+        )
+    }
+}
+
+private struct ReelDetailPlayer: View {
+    let reel: Reel
+    let player: AVPlayer?
+    let wide: Bool
+    let playbackError: String?
+    let retryPlayback: () -> Void
+    let togglePlayback: () -> Void
+    let rail: FeedEngagementRail
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    static func columnWidth(availableWidth: CGFloat, height: CGFloat) -> CGFloat {
+        min(availableWidth * 0.48, height * 9 / 16)
+    }
+
+    var body: some View {
         GeometryReader { bounds in
             ZStack(alignment: .bottomTrailing) {
                 Color.black
-                if let player = model.player {
-                    PublishedVideo(player: player, togglePlayback: model.togglePlayback)
-                        .onChange(of: player.isMuted, initial: true) { _, muted in
-                            if muted != model.isMuted { model.setMuted(muted) }
-                        }
-                } else if model.playbackError == nil {
+                if let player {
+                    PublishedVideo(
+                        player: player,
+                        togglePlayback: togglePlayback,
+                        gravity: wide ? .resizeAspect : .resizeAspectFill
+                    )
+                    .onChange(of: player.isMuted, initial: true) { _, muted in
+                        if muted != rail.isMuted { rail.toggleSound() }
+                    }
+                } else if playbackError == nil {
                     ProgressView().tint(.white)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -1330,7 +1449,7 @@ struct ReelDetailView: View {
                     VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                         if !wide { authorOverlay(reel) }
                         if reel.chapters.count > 1 {
-                            PlayingQuestionTitle(chapters: reel.chapters, player: model.player)
+                            PlayingQuestionTitle(chapters: reel.chapters, player: player)
                                 .font(.headline)
                                 .foregroundStyle(.white)
                                 .lineLimit(3)
@@ -1338,30 +1457,16 @@ struct ReelDetailView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    FeedEngagementRail(
-                        reel: reel,
-                        isMuted: model.isMuted,
-                        toggleLike: { Task { await model.toggleLike() } },
-                        openComments: {
-                            presentedSheet = .comments(CommentsModel(
-                                reelID: reel.id,
-                                repository: dependencies.repository,
-                                commentCount: reel.commentCount,
-                                onCommentCountChange: { [model] in model.updateCommentCount($0, reelID: reel.id) }
-                            ))
-                        },
-                        share: { presentedSheet = .share(ReelShareRequest(reel: reel)) },
-                        toggleSound: { model.toggleSound() }
-                    )
-                    .controlSize(bounds.size.height < 670 ? .small : .regular)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+                    rail
+                        .controlSize(bounds.size.height < 670 ? .small : .regular)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 18)
-                if let error = model.playbackError {
+                if let error = playbackError {
                     ScrollView {
-                        PlaybackRetryView(message: error) { Task { await model.retryPlayback() } }
+                        PlaybackRetryView(message: error, retry: retryPlayback)
                             .frame(minHeight: bounds.size.height)
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -1392,16 +1497,35 @@ struct ReelDetailView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Open \(reel.author.displayName)'s profile")
     }
+}
 
-    private func details(_ reel: Reel, wide: Bool) -> some View {
+private struct ReelQuestions: View {
+    let reel: Reel
+    let viewerProfileID: UUID?
+    let wide: Bool
+    var questionsAtTop = false
+    var message: String?
+    var checkingFollowUpID: UUID?
+    let openProfile: () -> Void
+    let startFollowUp: (UUID) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    // Leave room for all five questions and a full-size follow-up target.
+    private var inlineFollowUp: Bool {
+        wide && reel.chapters.count > 3 && !dynamicTypeSize.isAccessibilitySize
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
             if wide {
-                NavigationLink(value: FiveQRoute.profile(reel.author.id)) {
+                Button(action: openProfile) {
                     ProfileSummaryRow(profile: reel.author)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open \(reel.author.displayName)'s profile")
             }
-            if let message = model.message {
+            if let message {
                 FiveQInlineNotice(
                     message: message,
                     systemImage: "exclamationmark.circle",
@@ -1412,7 +1536,7 @@ struct ReelDetailView: View {
                 .font(.title3.bold())
                 .accessibilityAddTraits(.isHeader)
                 .opacity(questionsAtTop ? 0 : 1)
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: inlineFollowUp ? FiveQSpacing.small : 14) {
                 ForEach(Array(reel.chapters.enumerated()), id: \.element.id) { index, chapter in
                     if index > 0 { Divider() }
                     HStack(alignment: .top, spacing: 12) {
@@ -1421,32 +1545,11 @@ struct ReelDetailView: View {
                             .foregroundStyle(FiveQColor.action)
                             .frame(minWidth: 30, minHeight: 30)
                             .background(FiveQColor.wash, in: .circle)
-                        VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                        VStack(alignment: .leading, spacing: inlineFollowUp ? 0 : FiveQSpacing.small) {
                             Text(chapter.questionText)
                                 .font(.headline)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Asked by @\(chapter.asker.handle) · \(Double(chapter.timelineStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
-                                .font(.caption)
-                                .foregroundStyle(FiveQColor.secondary)
-                            if let viewerProfileID, viewerProfileID != reel.author.id {
-                                Button {
-                                    startFollowUp(chapter.id)
-                                } label: {
-                                    HStack {
-                                        Text("Ask a Follow-Up")
-                                        if model.checkingFollowUpID == chapter.id {
-                                            ProgressView().controlSize(.small)
-                                        }
-                                    }
-                                    .frame(minHeight: 44)
-                                }
-                                .accessibilityLabel("Ask a Follow-Up")
-                                .accessibilityValue(chapter.questionText)
-                                .disabled(model.checkingFollowUpID != nil)
-                                .buttonStyle(.borderless)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(FiveQColor.action)
-                            }
+                            attribution(for: chapter)
                         }
                     }
                 }
@@ -1456,5 +1559,36 @@ struct ReelDetailView: View {
         }
         .padding(wide ? FiveQSpacing.large : FiveQSpacing.medium)
         .foregroundStyle(FiveQColor.ink)
+    }
+
+    private func attribution(for chapter: ReelChapter) -> some View {
+        let layout = inlineFollowUp
+            ? AnyLayout(HStackLayout(spacing: FiveQSpacing.small))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: FiveQSpacing.small))
+        return layout {
+            Text("Asked by @\(chapter.asker.handle) · \(Double(chapter.timelineStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
+                .font(.caption)
+                .foregroundStyle(FiveQColor.secondary)
+            if let viewerProfileID, viewerProfileID != reel.author.id {
+                if inlineFollowUp { Spacer(minLength: 0) }
+                Button {
+                    startFollowUp(chapter.id)
+                } label: {
+                    HStack {
+                        Text("Ask a Follow-Up")
+                        if checkingFollowUpID == chapter.id {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Ask a Follow-Up")
+                .accessibilityValue(chapter.questionText)
+                .disabled(checkingFollowUpID != nil)
+                .buttonStyle(.borderless)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(FiveQColor.action)
+            }
+        }
     }
 }

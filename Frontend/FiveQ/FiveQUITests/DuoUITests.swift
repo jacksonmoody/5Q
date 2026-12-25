@@ -141,6 +141,87 @@ final class DuoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["answer.record"].firstMatch.exists)
     }
 
+    func testHomePagesThroughDetailsAcrossDisplays() throws {
+        guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        continueAfterFailure = false
+        let initialAngle = hinge.angle
+        defer { hinge.angle = initialAngle }
+        hinge.angle = 0
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests", "-fiveq-paged-feed"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4")
+        ).path
+        app.launch()
+
+        let first = "What makes a question worth answering?"
+        let second = "What time of day do you like to film?"
+        let surface = app.descendants(matching: .any).matching(identifier: "video.playback").firstMatch
+        let counts = app.buttons["video.details"].firstMatch
+        func verifyCompact() {
+            XCTAssertTrue(counts.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            XCTAssertTrue(app.staticTexts[first].firstMatch.isHittable)
+            XCTAssertFalse(app.staticTexts["Questions"].firstMatch.exists)
+            XCTAssertTrue(surface.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertGreaterThan(surface.frame.width, app.frame.width * 0.9)
+        }
+        func verifyPage(_ reelID: String, question: String, author: String) {
+            let panel = app.descendants(matching: .any).matching(identifier: "feed.detail.\(reelID)").firstMatch
+            let title = panel.staticTexts[question].firstMatch
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(panel.staticTexts["Questions"].firstMatch.isHittable)
+            XCTAssertTrue(app.buttons["Open \(author)'s profile"].firstMatch.isHittable)
+            XCTAssertFalse(counts.exists)
+            XCTAssertTrue(surface.wait(for: \.label, toEqual: "Pause video", timeout: 8))
+            XCTAssertTrue(surface.isHittable)
+            let frame = surface.frame
+            // The app frame can remain in native portrait coordinates after
+            // the inner display has rotated its window to landscape.
+            let screen = app.frame
+            XCTAssertGreaterThan(frame.height, min(screen.height, screen.width) * 0.9)
+            XCTAssertLessThan(frame.width, max(screen.width, screen.height) * 0.5)
+            XCTAssertEqual(frame.width / frame.height, 9.0 / 16.0, accuracy: 0.025)
+            XCTAssertLessThanOrEqual(frame.maxX, title.frame.minX)
+        }
+
+        verifyCompact()
+        let firstID = "9CB3DF4B-10AA-4711-97A8-A94F064AE95A"
+        let secondID = "8E55BE01-82D2-4F01-8259-21DE66B0D87F"
+        hinge.angle = .pi
+        verifyPage(firstID, question: first, author: "FiveQ Member")
+        try capture("Home first detail", app)
+        surface.tap()
+        XCTAssertTrue(surface.wait(for: \.label, toEqual: "Play video", timeout: 5))
+
+        // Page from the questions column, then go back from the video column.
+        app.swipeUp()
+        verifyPage(secondID, question: second, author: "Camera Friend")
+        let actions = app.buttons.matching(identifier: "Ask a Follow-Up")
+        XCTAssertEqual(actions.count, 5)
+        let lastAction = actions.element(boundBy: 4)
+        XCTAssertTrue(lastAction.isHittable)
+        XCTAssertEqual(lastAction.value as? String, "Where would you like to go next?")
+        let followUp = actions.firstMatch
+        XCTAssertTrue(followUp.isHittable)
+        XCTAssertEqual(followUp.value as? String, second)
+        try capture("Home next detail", app)
+        followUp.tap()
+        let composer = app.textViews["ask.question"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 6))
+        try capture("Home follow up", app)
+        app.navigationBars["Ask a Follow-Up"].buttons["Cancel"].tap()
+        XCTAssertTrue(composer.waitForNonExistence(timeout: 6))
+        verifyPage(secondID, question: second, author: "Camera Friend")
+        surface.swipeDown()
+        verifyPage(firstID, question: first, author: "FiveQ Member")
+        try capture("Home previous detail", app)
+        hinge.angle = 0
+        verifyCompact()
+        try capture("Home folded again", app)
+    }
+
     func testWideDisplay() throws {
         guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
             throw XCTSkip("Requires an iPhone Duo simulator")
@@ -156,6 +237,9 @@ final class DuoUITests: XCTestCase {
         app.launch()
         let unmute = app.buttons["Unmute Video"].firstMatch
         XCTAssertTrue(unmute.waitForExistence(timeout: 10))
+        let questions = app.staticTexts["Questions"].firstMatch
+        XCTAssertTrue(questions.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["video.details"].firstMatch.exists)
         try capture("Expanded video", app)
         XCTAssertGreaterThan(app.frame.width, 600)
         unmute.tap()
@@ -163,10 +247,8 @@ final class DuoUITests: XCTestCase {
         app.buttons["Comments"].firstMatch.tap()
         try capture("Comments", app)
         app.navigationBars["Comments"].buttons["Done"].tap()
-        app.buttons["video.details"].firstMatch.tap()
+        XCTAssertTrue(questions.wait(for: \.isHittable, toEqual: true, timeout: 6))
         try capture("Details", app)
-        app.goBack()
-        XCTAssertTrue(app.buttons["video.details"].firstMatch.waitForExistence(timeout: 6))
         app.buttons["Me"].firstMatch.tap()
         try capture("Profile", app)
         app.buttons["me.editProfile"].tap()

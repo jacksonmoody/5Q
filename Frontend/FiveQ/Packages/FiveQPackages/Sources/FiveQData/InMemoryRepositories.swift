@@ -125,6 +125,35 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             publishedAt: .now.addingTimeInterval(-3_600)
         )
         reelsByID = includeCurrentProfile ? [reelID: reel] : [:]
+        #if DEBUG && targetEnvironment(simulator)
+        if includeCurrentProfile, ProcessInfo.processInfo.arguments.contains("-fiveq-paged-feed") {
+            let nextID = UUID(uuidString: "8E55BE01-82D2-4F01-8259-21DE66B0D87F")!
+            let prompts = [
+                "What time of day do you like to film?",
+                "How did you find this spot?",
+                "What did you use to record it?",
+                "How long did you wait for that sunset?",
+                "Where would you like to go next?"
+            ]
+            let segment = reel.media.durationMilliseconds / prompts.count
+            let answers = prompts.enumerated().map { offset, text in
+                ReelChapter(
+                    id: UUID(), position: offset + 1, questionID: UUID(),
+                    questionText: text, asker: member.summary,
+                    timelineStartMilliseconds: offset * segment,
+                    titleDurationMilliseconds: 2_500,
+                    answerDurationMilliseconds: segment - 2_500,
+                    transitionDurationMilliseconds: 0, totalDurationMilliseconds: segment,
+                    theme: .light, transition: .cut, transitionAccentColor: .fiveQBlue
+                )
+            }
+            reelsByID[nextID] = Reel(
+                id: nextID, author: friend.summary, chapters: answers, media: reel.media,
+                likeCount: 4, commentCount: 0, uniqueViewCount: 23, shareCount: 1,
+                viewerHasLiked: true, publishedAt: reel.publishedAt.addingTimeInterval(-60)
+            )
+        }
+        #endif
         commentsByReel[reelID] = [
             ReelComment(
                 id: UUID(uuidString: "640E9CD8-6E98-4D24-8304-C684C43474AF")!,
