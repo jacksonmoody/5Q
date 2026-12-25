@@ -30,7 +30,7 @@ extension CameraCaptureError: LocalizedError {
         case .microphoneUnavailable:
             "The microphone is unavailable. Check your audio connection and try again."
         case .cameraUnavailable:
-            "You can import a video with sound from Photos instead."
+            "You can import a video instead."
         default:
             "Recording couldn’t be completed. Please try again."
         }

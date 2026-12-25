@@ -3,6 +3,44 @@ import XCTest
 #if DEBUG && targetEnvironment(simulator)
 @preconcurrency import AVFoundation
 
+final class VideoFixture {
+    static func makeLoopedVideo(at file: URL, seconds: Double) async throws {
+        let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+        // Compress the short sample once, then loop both tracks without re-encoding the full clip.
+        let compact = file.deletingPathExtension().appendingPathExtension("mp4")
+        defer { try? FileManager.default.removeItem(at: compact) }
+        let compress = try XCTUnwrap(AVAssetExportSession(
+            asset: AVURLAsset(url: sample),
+            presetName: seconds > 60 ? AVAssetExportPresetLowQuality : AVAssetExportPresetPassthrough
+        ))
+        try await compress.export(to: compact, as: .mp4)
+        let source = AVURLAsset(url: compact)
+        let movie = AVMutableComposition()
+        let length = CMTime(seconds: seconds, preferredTimescale: 600)
+        for type in [AVMediaType.video, .audio] {
+            let tracks = try await source.loadTracks(withMediaType: type)
+            let input = try XCTUnwrap(tracks.first)
+            let range = try await input.load(.timeRange)
+            guard range.duration.isNumeric, range.duration > .zero else { throw CocoaError(.fileReadCorruptFile) }
+            let track = try XCTUnwrap(movie.addMutableTrack(
+                withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid
+            ))
+            var cursor = CMTime.zero
+            while cursor < length {
+                let part = CMTimeRange(start: range.start, duration: min(range.duration, length - cursor))
+                try track.insertTimeRange(part, of: input, at: cursor)
+                cursor = cursor + part.duration
+            }
+        }
+        let export = try XCTUnwrap(AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough))
+        try await export.export(to: file, as: .mov)
+        let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
+        let video = try XCTUnwrap(tracks.first)
+        let range = try await video.load(.timeRange)
+        XCTAssertEqual(range.duration.seconds, seconds, accuracy: 0.1)
+    }
+}
+
 @MainActor
 final class CreatorUITests: XCTestCase {
     func testCreateResumeAndDeleteDraftWithoutCamera() {
@@ -20,6 +58,9 @@ final class CreatorUITests: XCTestCase {
         let importButton = app.buttons["creator.import"]
         XCTAssertTrue(importButton.waitForExistence(timeout: 8))
         XCTAssertTrue(importButton.isEnabled)
+        XCTAssertTrue(app.staticTexts["You can import a video instead."].exists)
+        captureScreen("Recording unavailable", in: app)
+        XCTAssertFalse(app.buttons["Cancel"].exists)
         XCTAssertEqual(app.buttons["creator.cancelCapture"].label, "Back")
         tap(app.buttons["creator.cancelCapture"])
         XCTAssertTrue(importButton.waitForNonExistence(timeout: 6))
@@ -82,17 +123,22 @@ final class CreatorUITests: XCTestCase {
         }
     }
 
-    private func openEditor(appearance: String? = nil, fullSource: URL? = nil) throws -> XCUIApplication {
+    private func openEditor(
+        appearance: String? = nil, fullSource: URL? = nil, extraArguments: [String] = []
+    ) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["FIVEQ_TEST_APPEARANCE"] = appearance
-        app.launchArguments = ["-fiveq-social-tests", "-fiveq-creator-draft"]
+        app.launchArguments = ["-fiveq-social-tests", "-fiveq-creator-draft"] + extraArguments
         if fullSource != nil { app.launchArguments.append("-fiveq-full-source-draft") }
         app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(
             fullSource ?? Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4")
         ).path
         app.launch()
         tap(app.buttons["Answer"].firstMatch)
+        if extraArguments.contains("-fiveq-test-publish") {
+            XCTAssertTrue(app.buttons[publishQuestionID].waitForExistence(timeout: 12))
+        }
         let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
         tap(draft)
         XCTAssertTrue(app.staticTexts["Edit Video"].firstMatch.waitForExistence(timeout: 8))
@@ -100,47 +146,91 @@ final class CreatorUITests: XCTestCase {
         return app
     }
 
-    func testPublishingShowsOneBottomProgressStripAndCancels() async throws {
-        // Keep the local renderer busy until Cancel, before the mock upload handoff.
+    private let publishQuestionID = "answer.question.6AD606D3-F175-4CE1-84DC-C3AD8F0348C1"
+
+    private func confirmPublishAndReturnToAnswer(in app: XCUIApplication) {
+        tap(app.buttons["creator.publish"])
+        tap(app.buttons["Publish Video"])
+        XCTAssertTrue(app.buttons["creator.close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Answer"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["creator.publish"].exists)
+    }
+
+    func testPublishingReturnsToAnswerAndCancelRestoresDraft() async throws {
+        // Keep the real local render running long enough to exercise cancellation.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
         defer { try? FileManager.default.removeItem(at: file) }
-        try await Self.makeLoopedVideo(at: file, seconds: 180)
-        let app = try openEditor(fullSource: file)
+        try await VideoFixture.makeLoopedVideo(at: file, seconds: 180)
+        let app = try openEditor(fullSource: file, extraArguments: ["-fiveq-test-publish"])
         defer { app.terminate() }
-        let publish = app.buttons["creator.publish"]
-        let confirm = app.buttons["Publish Video"]
-        let elements = app.descendants(matching: .any)
-        let statuses = elements.matching(identifier: "creator.publish.progress")
+        let question = app.buttons[publishQuestionID]
+        let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
+        let statuses = app.descendants(matching: .any).matching(identifier: "creator.publish.progress")
         let cancel = app.buttons["creator.publish.cancel"]
-        XCTAssertEqual(statuses.count, 0)
-        tap(publish)
-        tap(confirm)
-
-        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        confirmPublishAndReturnToAnswer(in: app)
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 12))
         XCTAssertEqual(statuses.count, 1)
-        XCTAssertEqual(app.buttons.matching(identifier: "creator.publish.cancel").count, 1)
-        let preview = elements.matching(identifier: "creator.editor.preview").firstMatch.frame
-        for frame in [statuses.firstMatch.frame, cancel.frame] {
-            XCTAssertGreaterThan(frame.midY, preview.midY)
-            XCTAssertLessThanOrEqual(frame.midY, preview.maxY)
-        }
-        XCTAssertFalse(publish.isEnabled)
-        captureScreen("Publishing at the bottom of the preview", in: app)
+        XCTAssertFalse(question.exists)
+        XCTAssertFalse(draft.exists)
+        captureScreen("Publishing on Answer", in: app)
         cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        XCTAssertTrue(question.waitForExistence(timeout: 15))
+        captureScreen("Draft and question restored after cancel", in: app)
+    }
 
-        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(publish.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        XCTAssertTrue(statuses.firstMatch.label.contains("Canceled"))
-        // A canceled job starts a fresh publish. Retry is reserved for failed jobs.
-        tap(publish)
-        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        tap(app.buttons["Cancel"])
+    func testNewAnswerPublishesAfterLeavingAnswer() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let movie = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+        app.launchArguments = ["-fiveq-social-tests", "-fiveq-test-publish"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = movie.path
+        app.launchEnvironment["FIVEQ_TEST_CAPTURE_URL"] = movie.path
+        app.launch()
+        tap(app.buttons["Answer"].firstMatch)
+        let question = app.buttons[publishQuestionID]
+        tap(question)
+        tap(app.buttons["answer.record"])
+        XCTAssertTrue(app.buttons["creator.publish"].waitForExistence(timeout: 15))
+        confirmPublishAndReturnToAnswer(in: app)
+        XCTAssertFalse(question.exists)
+        tap(app.buttons["Me"].firstMatch)
+        let success = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == 'Video published'")
+        ).firstMatch
+        XCTAssertTrue(success.waitForExistence(timeout: 90))
+        captureScreen("Published on Me", in: app)
+        tap(app.buttons["Answer"].firstMatch)
+        XCTAssertTrue(app.buttons["answer.shareProfile"].waitForExistence(timeout: 8))
+        XCTAssertFalse(question.exists)
+        XCTAssertFalse(app.buttons["creator.publish"].exists)
+    }
+
+    func testFailedPublishRestoresDraftAndRetryPublishes() throws {
+        let app = try openEditor(extraArguments: ["-fiveq-test-publish", "-fiveq-test-publish-failure"])
+        let question = app.buttons[publishQuestionID]
+        let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
+        let retry = app.buttons["publish.retry"]
+        let success = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Video published'")).firstMatch
+        confirmPublishAndReturnToAnswer(in: app)
+        XCTAssertTrue(retry.waitForExistence(timeout: 90))
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        captureScreen("Publish failed with draft and question restored", in: app)
+
+        tap(retry)
+        XCTAssertTrue(success.waitForExistence(timeout: 90))
+        captureScreen("Video published after retry", in: app)
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(question.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(retry.exists)
     }
 
     func testLongDraftWarnsOnlyOnPublishAndCanBeTrimmed() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
         defer { try? FileManager.default.removeItem(at: file) }
-        try await Self.makeLoopedVideo(at: file, seconds: 600)
+        try await VideoFixture.makeLoopedVideo(at: file, seconds: 600)
 
         // The title card and ending push a ten-minute answer over the publishing limit.
         let app = try openEditor(fullSource: file)
@@ -165,41 +255,6 @@ final class CreatorUITests: XCTestCase {
         tap(app.buttons["Cancel"])
     }
 
-    private nonisolated static func makeLoopedVideo(at file: URL, seconds: Double) async throws {
-        let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
-        // Compress the short sample once, then loop both tracks without re-encoding the full clip.
-        let compact = file.deletingPathExtension().appendingPathExtension("mp4")
-        defer { try? FileManager.default.removeItem(at: compact) }
-        let compress = try XCTUnwrap(AVAssetExportSession(
-            asset: AVURLAsset(url: sample), presetName: AVAssetExportPresetLowQuality
-        ))
-        try await compress.export(to: compact, as: .mp4)
-        let source = AVURLAsset(url: compact)
-        let movie = AVMutableComposition()
-        let length = CMTime(seconds: seconds, preferredTimescale: 600)
-        for type in [AVMediaType.video, .audio] {
-            let tracks = try await source.loadTracks(withMediaType: type)
-            let input = try XCTUnwrap(tracks.first)
-            let range = try await input.load(.timeRange)
-            guard range.duration.isNumeric, range.duration > .zero else { throw CocoaError(.fileReadCorruptFile) }
-            let track = try XCTUnwrap(movie.addMutableTrack(
-                withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid
-            ))
-            var cursor = CMTime.zero
-            while cursor < length {
-                let part = CMTimeRange(start: range.start, duration: min(range.duration, length - cursor))
-                try track.insertTimeRange(part, of: input, at: cursor)
-                cursor = cursor + part.duration
-            }
-        }
-        let export = try XCTUnwrap(AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough))
-        try await export.export(to: file, as: .mov)
-        let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
-        let video = try XCTUnwrap(tracks.first)
-        let range = try await video.load(.timeRange)
-        XCTAssertEqual(range.duration.seconds, seconds, accuracy: 0.1)
-    }
-
     func testPreviewUsesNativeClose() throws {
         let app = try openEditor()
         for _ in 0..<2 {
@@ -214,12 +269,18 @@ final class CreatorUITests: XCTestCase {
         XCTAssertFalse(app.buttons["preview.close"].exists)
         XCTAssertTrue(app.buttons["preview.cancel"].waitForNonExistence(timeout: 8))
         let close = app.buttons["Close Button"]
-        if !close.exists || !close.isHittable {
+        // AVKit can hide its controls between the initial snapshot and the tap.
+        for _ in 0..<3 {
+            if close.exists && close.isHittable { break }
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+            if close.wait(for: \.isHittable, toEqual: true, timeout: 2) { break }
         }
-        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(close.isHittable)
+        let target = close.frame
         captureScreen("Preview controls", in: app)
-        close.tap()
+        // Tap the captured frame before AVKit auto-hides the element.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.midX, dy: target.midY)).tap()
         XCTAssertTrue(app.buttons["creator.preview"].wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 

@@ -272,11 +272,13 @@ public struct FiveQEmptyStateView: View {
                     .font(.headline)
                     .foregroundStyle(FiveQColor.ink)
 
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(FiveQColor.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !message.characters.isEmpty {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(FiveQColor.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .frame(maxWidth: 360)

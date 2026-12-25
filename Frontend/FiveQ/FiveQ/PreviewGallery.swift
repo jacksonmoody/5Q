@@ -226,7 +226,6 @@ private struct AuthenticatedEditProfilePreview: View {
         Color.black.ignoresSafeArea()
         FeedEngagementRail(
             reel: previewEngagementReel,
-            isLikePending: false,
             isMuted: true,
             toggleLike: {},
             openComments: {},

@@ -189,6 +189,7 @@ public actor BackgroundUploadCoordinator: BackgroundMediaUploading {
             request.setValue(value, forHTTPHeaderField: name)
         }
 
+        try Task.checkCancellation()
         let task = session().uploadTask(with: request, fromFile: fileURL)
         task.taskDescription = publishJobID.uuidString
         task.resume()

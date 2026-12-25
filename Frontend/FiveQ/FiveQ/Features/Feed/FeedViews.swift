@@ -1,5 +1,4 @@
 @preconcurrency import AVFoundation
-import AVKit
 import FiveQDesign
 import FiveQDomain
 import FiveQMedia
@@ -9,19 +8,24 @@ import SwiftUI
 @MainActor
 @Observable
 final class FeedModel {
-    var reels: [Reel] = []
+    private var feedItems: [Reel] = []
+    var reels: [Reel] {
+        get { likes.applying(to: feedItems) }
+        set { feedItems = newValue }
+    }
     var activeReelID: UUID?
     var player: AVPlayer?
     var isLoading = false
     private(set) var hasLoaded = false
     var isLoadingMore = false
-    private(set) var pendingLikeReelIDs: Set<UUID> = []
+    var pendingLikeReelIDs: Set<UUID> { likes.pendingIDs }
     private(set) var playbackError: String?
     var isMuted: Bool { soundPreference.isMuted }
     var message: String?
 
     private let repository: any ReelRepository
     private let engagement: any EngagementRepository
+    private let likes: ReelLikes
     private let playback: PlaybackCoordinator
     private let soundPreference: PlaybackSoundPreference
     private var sessions: [UUID: PlaybackSession] = [:]
@@ -40,11 +44,13 @@ final class FeedModel {
     init(
         repository: any ReelRepository,
         engagement: any EngagementRepository,
+        likes: ReelLikes = ReelLikes(),
         playback: PlaybackCoordinator,
         soundPreference: PlaybackSoundPreference
     ) {
         self.repository = repository
         self.engagement = engagement
+        self.likes = likes
         self.playback = playback
         self.soundPreference = soundPreference
         playback.setMuted(soundPreference.isMuted)
@@ -63,8 +69,9 @@ final class FeedModel {
         do {
             // Returning from a profile or video detail should preserve the
             // selected video, but a changed follow list must still take effect.
-            let previousIndex = reels.firstIndex { $0.id == reelID }
+            let previousIndex = feedItems.firstIndex { $0.id == reelID }
             let limit = (previousIndex ?? 0) < 20 ? 20 : 50
+            let likesRequest = likes.nextRevision()
             var page = try await repository.feed(cursor: nil, limit: limit)
             guard !Task.isCancelled, presentationGeneration == generation else { return }
             var refreshed = page.items
@@ -77,11 +84,12 @@ final class FeedModel {
                 refreshed.append(contentsOf: next.items)
                 page = next
             }
-            reels = refreshed
+            for reel in refreshed { likes.refresh(reel, requestedAt: likesRequest) }
+            feedItems = refreshed
             hasLoaded = true
             nextCursor = page.nextCursor
             message = nil
-            if let target = reels.first(where: { $0.id == reelID }) ?? reels.first {
+            if let target = refreshed.first(where: { $0.id == reelID }) ?? refreshed.first {
                 await present(target)
             } else {
                 stop()
@@ -89,7 +97,7 @@ final class FeedModel {
         } catch {
             guard !Task.isCancelled, presentationGeneration == generation else { return }
             if activeReelID == nil {
-                reels = []
+                feedItems = []
                 nextCursor = nil
             }
             message = "The feed could not be loaded. Please try again later."
@@ -97,7 +105,7 @@ final class FeedModel {
     }
 
     func loadMoreIfNeeded(after reel: Reel) async {
-        guard reel.id == reels.last?.id,
+        guard reel.id == feedItems.last?.id,
               let cursor = nextCursor,
               !isLoading, !isLoadingMore
         else { return }
@@ -107,10 +115,13 @@ final class FeedModel {
         isLoadingMore = true
         defer { if generation == feedGeneration { isLoadingMore = false } }
         do {
+            let likesRequest = likes.nextRevision()
             let page = try await repository.feed(cursor: cursor, limit: 20)
             guard !Task.isCancelled, feedGeneration == generation else { return }
-            var knownIDs = Set(reels.map(\.id))
-            reels.append(contentsOf: page.items.filter { knownIDs.insert($0.id).inserted })
+            var knownIDs = Set(feedItems.map(\.id))
+            let additions = page.items.filter { knownIDs.insert($0.id).inserted }
+            for reel in additions { likes.refresh(reel, requestedAt: likesRequest) }
+            feedItems.append(contentsOf: additions)
             nextCursor = page.nextCursor == cursor ? nil : page.nextCursor
         } catch {
             guard !Task.isCancelled, feedGeneration == generation else { return }
@@ -171,9 +182,9 @@ final class FeedModel {
             return
         }
 
-        if let index = reels.firstIndex(where: { $0.id == reel.id }), reels.indices.contains(index + 1) {
+        if let index = feedItems.firstIndex(where: { $0.id == reel.id }), feedItems.indices.contains(index + 1) {
             do {
-                let adjacent = reels[index + 1]
+                let adjacent = feedItems[index + 1]
                 let nextSession = try await repository.playbackSession(reelID: adjacent.id)
                 guard presentationGeneration == generation,
                       activeReelID == reel.id
@@ -191,7 +202,7 @@ final class FeedModel {
 
     func retryPlayback() async {
         guard playbackError != nil,
-              let reel = reels.first(where: { $0.id == activeReelID }) else { return }
+              let reel = feedItems.first(where: { $0.id == activeReelID }) else { return }
         // A failed player can still have an unexpired session and a current item.
         sessions[reel.id] = nil
         player = nil
@@ -207,41 +218,14 @@ final class FeedModel {
     }
 
     func toggleLike(reelID: UUID) async {
-        guard !pendingLikeReelIDs.contains(reelID),
-              let index = reels.firstIndex(where: { $0.id == reelID })
-        else { return }
-
-        let original = reels[index]
-        let liked = !original.viewerHasLiked
-        let optimisticCount = max(0, original.likeCount + (liked ? 1 : -1))
-        reels[index] = original.updatingEngagement(
-            likeCount: optimisticCount,
-            viewerHasLiked: liked
-        )
-        pendingLikeReelIDs.insert(reelID)
-        defer { pendingLikeReelIDs.remove(reelID) }
-
-        let idempotencyKey = UUID()
+        guard let reel = feedItems.first(where: { $0.id == reelID }) else { return }
+        message = nil
         do {
-            let result = try await EngagementRetry.once {
-                try await self.engagement.setLiked(
-                    reelID: reelID,
-                    liked: liked,
-                    idempotencyKey: idempotencyKey
-                )
-            }
-            guard result.reelID == reelID else { throw EngagementResponseError.mismatchedReel }
-            updateReel(reelID) {
-                $0.updatingEngagement(
-                    likeCount: result.likeCount,
-                    viewerHasLiked: result.liked
-                )
-            }
-            message = nil
+            try await likes.toggle(reel, using: engagement)
         } catch is CancellationError {
-            rollbackLike(reelID: reelID, to: original)
+            return
         } catch {
-            rollbackLike(reelID: reelID, to: original)
+            guard feedItems.contains(where: { $0.id == reelID }) else { return }
             message = "Your like could not be saved. Please try again."
         }
     }
@@ -268,6 +252,10 @@ final class FeedModel {
         } catch {
             message = "The video was shared, but the share count could not be updated."
         }
+    }
+
+    func togglePlayback() {
+        playback.togglePlayback()
     }
 
     func toggleSound() {
@@ -410,18 +398,9 @@ final class FeedModel {
         }
     }
 
-    private func rollbackLike(reelID: UUID, to original: Reel) {
-        updateReel(reelID) {
-            $0.updatingEngagement(
-                likeCount: original.likeCount,
-                viewerHasLiked: original.viewerHasLiked
-            )
-        }
-    }
-
     private func updateReel(_ reelID: UUID, transform: (Reel) -> Reel) {
-        guard let index = reels.firstIndex(where: { $0.id == reelID }) else { return }
-        reels[index] = transform(reels[index])
+        guard let index = feedItems.firstIndex(where: { $0.id == reelID }) else { return }
+        feedItems[index] = transform(feedItems[index])
     }
 }
 
@@ -446,6 +425,7 @@ struct FeedView: View {
         _model = State(initialValue: FeedModel(
             repository: dependencies.repository,
             engagement: dependencies.repository,
+            likes: dependencies.likes,
             playback: dependencies.playback,
             soundPreference: dependencies.soundPreference
         ))
@@ -502,7 +482,6 @@ struct FeedView: View {
                                         playbackError: model.activeReelID == reel.id ? model.playbackError : nil,
                                         retryPlayback: { Task { await model.retryPlayback() } },
                                         engagement: dependencies.repository,
-                                        isLikePending: model.pendingLikeReelIDs.contains(reel.id),
                                         isMuted: model.isMuted,
                                         toggleLike: {
                                             Task { await model.toggleLike(reelID: reel.id) }
@@ -528,6 +507,7 @@ struct FeedView: View {
                                             returningReelID = reel.id
                                             router.navigate(to: .reel(reel.id))
                                         },
+                                        togglePlayback: model.togglePlayback,
                                         controlsInsets: viewport.safeAreaInsets,
                                         compactActions: pageHeight < 760 && pageWidth < pageHeight
                                     )
@@ -622,24 +602,29 @@ private struct PlaybackRetryView: View {
     }
 }
 
-/// AVKit provides the standard playback controls. Aspect fill keeps the
-/// footage proportional as the device rotates or the available space changes.
-struct FullScreenVideo: UIViewControllerRepresentable {
+private struct PublishedVideo: View {
     let player: AVPlayer
+    let togglePlayback: () -> Void
 
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.videoGravity = .resizeAspectFill
-        controller.player = player
-        return controller
-    }
-
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        if controller.player !== player { controller.player = player }
-    }
-
-    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) {
-        controller.player = nil
+    var body: some View {
+        let paused = player.timeControlStatus == .paused
+        PlayerSurface(player: player, gravity: .resizeAspectFill)
+            .overlay {
+                if paused {
+                    Image(systemName: "play.fill")
+                        .font(.title)
+                        .foregroundStyle(.white)
+                        .padding(18)
+                        .background(.black.opacity(0.36), in: .circle)
+                }
+            }
+            .contentShape(.rect)
+            .onTapGesture(perform: togglePlayback)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(paused ? "Play video" : "Pause video")
+            .accessibilityIdentifier("video.playback")
+            .accessibilityAction { togglePlayback() }
     }
 }
 
@@ -670,7 +655,6 @@ private struct ReelPage: View {
     let playbackError: String?
     let retryPlayback: () -> Void
     let engagement: any EngagementRepository
-    let isLikePending: Bool
     let isMuted: Bool
     let toggleLike: () -> Void
     let commentCountChanged: @MainActor (Int) -> Void
@@ -678,7 +662,8 @@ private struct ReelPage: View {
     let toggleSound: () -> Void
     let engagementPresentationChanged: (Bool) -> Void
     let openProfile: () -> Void
-    let openReel: (() -> Void)?
+    let openReel: () -> Void
+    let togglePlayback: () -> Void
     var controlsInsets = EdgeInsets()
     var compactActions = false
 
@@ -688,7 +673,7 @@ private struct ReelPage: View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
             if let player {
-                FullScreenVideo(player: player)
+                PublishedVideo(player: player, togglePlayback: togglePlayback)
                     .ignoresSafeArea()
                     .onChange(of: player.isMuted, initial: true) { _, muted in
                         if muted != isMuted { toggleSound() }
@@ -701,6 +686,7 @@ private struct ReelPage: View {
                 startPoint: .center,
                 endPoint: .bottom
             )
+            .ignoresSafeArea(.container)
             .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: FiveQSpacing.medium) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -710,38 +696,37 @@ private struct ReelPage: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open \(reel.author.displayName)'s profile")
-                    Text(reel.chapters.first?.questionText ?? "Q&A Video")
+                    PlayingQuestionTitle(chapters: reel.chapters, player: player)
                         .font(.title2.weight(.bold))
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: FiveQSpacing.medium) {
-                        Label(
-                            "\(reel.chapters.count) question\(reel.chapters.count == 1 ? "" : "s")",
-                            systemImage: "rectangle.stack"
-                        )
-                        Label(
-                            reel.uniqueViewCount.formatted(.number.notation(.compactName)),
-                            systemImage: "play.fill"
-                        )
-                        .accessibilityLabel(
-                            "\(reel.uniqueViewCount) unique view\(reel.uniqueViewCount == 1 ? "" : "s")"
-                        )
-                        if let openReel {
-                            Spacer(minLength: FiveQSpacing.small)
-                            Button("Details", systemImage: "chevron.right", action: openReel)
-                                .labelStyle(.titleAndIcon)
-                                .buttonStyle(.glass)
-                                .tint(.white.opacity(0.16))
-                                .accessibilityHint("Shows questions and lets you ask a follow-up")
+                    Button(action: openReel) {
+                        HStack(spacing: FiveQSpacing.medium) {
+                            Label(
+                                "\(reel.chapters.count) question\(reel.chapters.count == 1 ? "" : "s")",
+                                systemImage: "rectangle.stack"
+                            )
+                            Label(
+                                reel.uniqueViewCount.formatted(.number.notation(.compactName)),
+                                systemImage: "play.fill"
+                            )
+                            .accessibilityLabel(
+                                "\(reel.uniqueViewCount) unique view\(reel.uniqueViewCount == 1 ? "" : "s")"
+                            )
                         }
+                        .font(.caption)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(.rect)
                     }
-                    .font(.caption)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("video.details")
+                    .accessibilityHint("Shows questions and lets you ask a follow-up")
+                    .padding(.vertical, -10)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 FeedEngagementRail(
                     reel: reel,
-                    isLikePending: isLikePending,
                     isMuted: isMuted,
                     toggleLike: toggleLike,
                     openComments: {
@@ -768,7 +753,6 @@ private struct ReelPage: View {
                 PlaybackRetryView(message: playbackError, retry: retryPlayback)
             }
         }
-        .accessibilityIdentifier("feed.reel.\(reel.id.uuidString)")
         .sheet(item: $presentedSheet) { destination in
             switch destination {
             case let .comments(discussion):
@@ -791,6 +775,7 @@ struct ProfileReelPlayerView: View {
 
     @State private var model: ReelDetailModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
 
     init(reelID: UUID, dependencies: AppDependencies) {
@@ -799,6 +784,7 @@ struct ProfileReelPlayerView: View {
         _model = State(initialValue: ReelDetailModel(
             repository: dependencies.repository,
             engagement: dependencies.repository,
+            likes: dependencies.likes,
             playback: dependencies.playback.makeIndependentCoordinator(),
             soundPreference: dependencies.soundPreference
         ))
@@ -815,7 +801,6 @@ struct ProfileReelPlayerView: View {
                     playbackError: model.playbackError,
                     retryPlayback: { Task { await model.retryPlayback() } },
                     engagement: dependencies.repository,
-                    isLikePending: model.isLikePending,
                     isMuted: model.isMuted,
                     toggleLike: { Task { await model.toggleLike() } },
                     commentCountChanged: { model.updateCommentCount($0, reelID: reel.id) },
@@ -827,7 +812,11 @@ struct ProfileReelPlayerView: View {
                         model.setEngagementOverlayPresented($0)
                     },
                     openProfile: { dismiss() },
-                    openReel: nil
+                    openReel: {
+                        dismiss()
+                        router.navigate(to: .reel(reel.id))
+                    },
+                    togglePlayback: model.togglePlayback
                 )
                 .overlay(alignment: .topLeading) {
                     if let message = model.message {
@@ -877,16 +866,21 @@ struct ProfileReelPlayerView: View {
 @MainActor
 @Observable
 final class ReelDetailModel {
-    var reel: Reel?
+    private var loadedReel: Reel?
+    var reel: Reel? {
+        get { loadedReel.map { likes.applying(to: $0) } }
+        set { loadedReel = newValue }
+    }
     var player: AVPlayer?
     private(set) var playbackError: String?
-    private(set) var isLikePending = false
+    var isLikePending: Bool { loadedReel.map { likes.pendingIDs.contains($0.id) } ?? false }
     private(set) var checkingFollowUpID: UUID?
     var followUpToConfirm: UUID?
     var isMuted: Bool { soundPreference.isMuted }
     var message: String?
     private let repository: any ReelRepository
     private let engagement: any EngagementRepository
+    private let likes: ReelLikes
     private let playback: PlaybackCoordinator
     private let soundPreference: PlaybackSoundPreference
     private var reelID: UUID?
@@ -903,11 +897,13 @@ final class ReelDetailModel {
     init(
         repository: any ReelRepository,
         engagement: any EngagementRepository,
+        likes: ReelLikes = ReelLikes(),
         playback: PlaybackCoordinator,
         soundPreference: PlaybackSoundPreference
     ) {
         self.repository = repository
         self.engagement = engagement
+        self.likes = likes
         self.playback = playback
         self.soundPreference = soundPreference
         playback.setMuted(soundPreference.isMuted)
@@ -923,11 +919,13 @@ final class ReelDetailModel {
         didRecordView = false
         isRecordingView = false
         do {
+            let likesRequest = likes.nextRevision()
             async let loadedReel = repository.reel(id: id)
             async let loadedSession = repository.playbackSession(reelID: id)
             let (reel, session) = try await (loadedReel, loadedSession)
             guard presentationGeneration == generation, reelID == id else { return }
             guard reel.id == id, session.reelID == id else { throw EngagementResponseError.mismatchedReel }
+            likes.refresh(reel, requestedAt: likesRequest)
             self.reel = reel
             failureRecoveryAttempted = false
             try await install(
@@ -961,38 +959,15 @@ final class ReelDetailModel {
     }
 
     func toggleLike() async {
-        guard !isLikePending, let original = reel else { return }
+        guard let reel else { return }
         let generation = presentationGeneration
-        let liked = !original.viewerHasLiked
-        reel = original.updatingEngagement(
-            likeCount: max(0, original.likeCount + (liked ? 1 : -1)),
-            viewerHasLiked: liked
-        )
-        isLikePending = true
-        defer { if generation == presentationGeneration { isLikePending = false } }
-        let idempotencyKey = UUID()
+        message = nil
         do {
-            let result = try await EngagementRetry.once {
-                try await self.engagement.setLiked(
-                    reelID: original.id,
-                    liked: liked,
-                    idempotencyKey: idempotencyKey
-                )
-            }
-            guard generation == presentationGeneration, reel?.id == original.id else { return }
-            guard result.reelID == original.id else {
-                throw EngagementResponseError.mismatchedReel
-            }
-            reel = reel?.updatingEngagement(
-                likeCount: result.likeCount,
-                viewerHasLiked: result.liked
-            )
-            message = nil
+            try await likes.toggle(reel, using: engagement)
         } catch is CancellationError {
-            if generation == presentationGeneration { rollbackLike(to: original) }
+            return
         } catch {
-            guard generation == presentationGeneration else { return }
-            rollbackLike(to: original)
+            guard generation == presentationGeneration, self.reel?.id == reel.id else { return }
             message = "Your like could not be saved. Please try again."
         }
     }
@@ -1070,6 +1045,10 @@ final class ReelDetailModel {
         }
     }
 
+    func togglePlayback() {
+        playback.togglePlayback()
+    }
+
     func toggleSound() {
         setMuted(!isMuted)
     }
@@ -1093,7 +1072,6 @@ final class ReelDetailModel {
         session = nil
         reelID = nil
         isRefreshing = false
-        isLikePending = false
         checkingFollowUpID = nil
         followUpToConfirm = nil
     }
@@ -1156,14 +1134,6 @@ final class ReelDetailModel {
         } catch {
             // View recording never interrupts playback. A refreshed session can retry.
         }
-    }
-
-    private func rollbackLike(to original: Reel) {
-        guard reel?.id == original.id else { return }
-        reel = reel?.updatingEngagement(
-            likeCount: original.likeCount,
-            viewerHasLiked: original.viewerHasLiked
-        )
     }
 
     private func recoverPlaybackFailure() async {
@@ -1232,6 +1202,7 @@ struct ReelDetailView: View {
         _model = State(initialValue: ReelDetailModel(
             repository: dependencies.repository,
             engagement: dependencies.repository,
+            likes: dependencies.likes,
             playback: dependencies.playback.makeIndependentCoordinator(),
             soundPreference: dependencies.soundPreference
         ))
@@ -1340,7 +1311,7 @@ struct ReelDetailView: View {
             ZStack(alignment: .bottomTrailing) {
                 Color.black
                 if let player = model.player {
-                    FullScreenVideo(player: player)
+                    PublishedVideo(player: player, togglePlayback: model.togglePlayback)
                         .onChange(of: player.isMuted, initial: true) { _, muted in
                             if muted != model.isMuted { model.setMuted(muted) }
                         }
@@ -1348,7 +1319,7 @@ struct ReelDetailView: View {
                     ProgressView().tint(.white)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if !wide {
+                if !wide || reel.chapters.count > 1 {
                     LinearGradient(
                         colors: [.clear, .black.opacity(0.13), .black.opacity(0.72)],
                         startPoint: UnitPoint(x: 0.5, y: 0.59), endPoint: .bottom
@@ -1356,13 +1327,19 @@ struct ReelDetailView: View {
                     .allowsHitTesting(false)
                 }
                 HStack(alignment: .bottom, spacing: FiveQSpacing.small) {
-                    if !wide {
-                        authorOverlay(reel)
+                    VStack(alignment: .leading, spacing: FiveQSpacing.small) {
+                        if !wide { authorOverlay(reel) }
+                        if reel.chapters.count > 1 {
+                            PlayingQuestionTitle(chapters: reel.chapters, player: model.player)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .lineLimit(3)
+                                .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+                        }
                     }
                     Spacer(minLength: 0)
                     FeedEngagementRail(
                         reel: reel,
-                        isLikePending: model.isLikePending,
                         isMuted: model.isMuted,
                         toggleLike: { Task { await model.toggleLike() } },
                         openComments: {
@@ -1431,17 +1408,10 @@ struct ReelDetailView: View {
                     tint: FiveQColor.danger
                 )
             }
-            HStack {
-                Text("Questions")
-                    .font(.title3.bold())
-                    .accessibilityAddTraits(.isHeader)
-                    .opacity(questionsAtTop ? 0 : 1)
-                Spacer()
-                Label(reel.uniqueViewCount.formatted(.number.notation(.compactName)), systemImage: "play.fill")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(FiveQColor.secondary)
-                    .accessibilityLabel("\(reel.uniqueViewCount) unique view\(reel.uniqueViewCount == 1 ? "" : "s")")
-            }
+            Text("Questions")
+                .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
+                .opacity(questionsAtTop ? 0 : 1)
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(Array(reel.chapters.enumerated()), id: \.element.id) { index, chapter in
                     if index > 0 { Divider() }

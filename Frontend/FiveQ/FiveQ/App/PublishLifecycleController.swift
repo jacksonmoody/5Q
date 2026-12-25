@@ -53,6 +53,7 @@ final class PublishLifecycleController {
 
         for job in jobs {
             guard !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
+            guard !job.isPreparing else { continue }
             switch job.stage {
             case .uploading:
                 if let snapshot = snapshotsByJob[job.id], snapshot.phase != .completed {
@@ -74,6 +75,12 @@ final class PublishLifecycleController {
             case .validating:
                 lastUploadLeaseRenewalByJob.removeValue(forKey: job.id)
                 await reconcileServerState(for: job)
+            case .failed where job.lastErrorCode == "unconfirmed_transfer":
+                // A delayed storage event can confirm a lost response after
+                // the draft has become retryable. Don't poll old failures forever.
+                if Date.now.timeIntervalSince(job.updatedAt) < 120 {
+                    await reconcileServerState(for: job)
+                }
             case .draft, .exporting, .readyToUpload, .succeeded, .failed, .canceled:
                 break
             }
@@ -90,7 +97,10 @@ final class PublishLifecycleController {
               let relativePath = job.renderedRelativePath,
               let byteLength = job.byteLength,
               let checksum = job.checksumSHA256
-        else { return }
+        else {
+            update(job, stage: .failed, fraction: job.progressFraction)
+            return
+        }
         let lastRecovery = lastOrphanedUploadRecoveryByJob[job.id] ?? .distantPast
         guard Date.now.timeIntervalSince(lastRecovery) >= orphanedUploadRecoveryInterval else {
             return
@@ -119,11 +129,19 @@ final class PublishLifecycleController {
             guard job.stage == .uploading, job.attemptID == attemptID,
                   response.upload.expiresAt > .now, !Task.isCancelled,
                   dependencies.persistence.ownerProfileID != nil else { return }
+            let live = await dependencies.uploads.reconcile()
+            guard !live.contains(where: { $0.publishJobID == job.id && $0.phase != .completed }),
+                  job.stage == .uploading, job.attemptID == attemptID,
+                  !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
             _ = try await dependencies.uploads.enqueue(
                 fileURL: fileURL,
                 instruction: response.upload,
                 publishJobID: job.id
             )
+        } catch is BackgroundUploadError {
+            guard job.stage == .uploading, job.attemptID == attemptID,
+                  !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
+            update(job, stage: .failed, fraction: job.progressFraction)
         } catch {
             // Server state and connectivity are polled durably. Keep the job
             // recoverable and retry with a new URL after the bounded interval.
@@ -145,7 +163,7 @@ final class PublishLifecycleController {
         }
     }
 
-    private func handle(_ event: BackgroundUploadEvent) async {
+    func handle(_ event: BackgroundUploadEvent) async {
         let jobID: UUID
         switch event {
         case .queued(let id, _),
@@ -174,8 +192,12 @@ final class PublishLifecycleController {
             update(job, stage: .validating, fraction: 1)
             await reconcileServerState(for: job)
         case .failed(_, let status, let transportCode):
+            // User cancellation is confirmed by cancelAttempt. Never produce
+            // an upload-failure notification from its URLSession callback.
+            if transportCode == URLError.cancelled.rawValue { return }
             if status == 412 || (status == nil && transportCode != nil) {
                 guard job.stage != .canceled else { return }
+                if status == nil { job.lastErrorCode = "unconfirmed_transfer" }
                 // A background PUT can finish at S3 while its response is lost.
                 // Retrying the conditionally protected key then returns 412.
                 // A transport completion without an HTTP status is ambiguous
@@ -194,7 +216,7 @@ final class PublishLifecycleController {
         }
     }
 
-    private func reconcileServerState(for job: PublishJobRecord) async {
+    func reconcileServerState(for job: PublishJobRecord) async {
         guard let attemptID = job.attemptID else {
             update(job, stage: .failed, fraction: job.progressFraction)
             job.lastErrorCode = "missing_attempt_id"
@@ -202,14 +224,20 @@ final class PublishLifecycleController {
             return
         }
 
-        guard let attempt = try? await dependencies.repository.attempt(id: attemptID) else {
-            // Network and authentication failures are transient. Keep the
-            // durable state so the next pass can retry reconciliation.
+        let originalStage = job.stage
+        let attempt = try? await dependencies.repository.attempt(id: attemptID)
+        guard job.stage == originalStage, job.attemptID == attemptID, !job.isPreparing,
+              !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
+        if job.lastErrorCode == "unconfirmed_transfer",
+           attempt == nil || attempt?.state == .waitingForUpload {
+            // Allow delayed storage notifications a few polling cycles before
+            // offering a retry against the same write-once destination.
+            if job.stage == .validating, Date.now.timeIntervalSince(job.updatedAt) >= 20 {
+                update(job, stage: .failed, fraction: job.progressFraction)
+            }
             return
         }
-
-        guard job.stage.isTransferring, job.attemptID == attemptID,
-              !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
+        guard let attempt else { return }
         switch attempt.state {
         case .waitingForUpload:
             // The S3 event and backend transition may lag the URLSession
@@ -224,6 +252,7 @@ final class PublishLifecycleController {
                 try? dependencies.persistence.saveChanges()
             }
         case .validating:
+            job.lastErrorCode = nil
             update(job, stage: .validating, fraction: 1)
         case .succeeded:
             update(job, stage: .succeeded, fraction: 1)
@@ -241,9 +270,13 @@ final class PublishLifecycleController {
     }
 
     private func update(_ job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
+        let previous = job.stage
         job.stage = stage
         job.progressFraction = min(max(fraction, 0), 1)
         job.updatedAt = .now
         try? dependencies.persistence.saveChanges()
+        if previous != stage, !stage.isTransferring || previous == .failed {
+            dependencies.persistence.publications.changed(job)
+        }
     }
 }

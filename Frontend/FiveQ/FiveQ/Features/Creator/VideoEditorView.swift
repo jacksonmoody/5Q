@@ -287,7 +287,7 @@ struct VideoEditorView: View {
     private var stage: some View {
         ZStack {
             Color.black
-            EditorPlayerView(player: playback.player)
+            PlayerSurface(player: playback.player)
             if let sampleTime, let clip = chapter.clip {
                 TrimFrame(clip: clip, mediaRoot: mediaRoot, time: sampleTime)
                     .id(clip.source)
@@ -326,7 +326,7 @@ struct VideoEditorView: View {
             .padding(7)
         }
         .overlay(alignment: .bottom) {
-            PublishingStrip(model: model)
+            PublishingStrip(publisher: model.publisher)
                 .padding(.horizontal, 12)
         }
     }
@@ -780,25 +780,6 @@ struct VideoEditorView: View {
             importMessage = (error as? VideoImportError)?.errorDescription ?? "The video couldn’t be saved."
             return false
         }
-    }
-}
-
-private struct EditorPlayerView: UIViewRepresentable {
-    class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var video: AVPlayerLayer { layer as! AVPlayerLayer }
-    }
-    let player: AVPlayer
-
-    func makeUIView(context: Context) -> Surface {
-        let view = Surface()
-        view.video.videoGravity = .resizeAspect
-        view.video.player = player
-        return view
-    }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        if view.video.player !== player { view.video.player = player }
     }
 }
 

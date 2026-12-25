@@ -1,3 +1,4 @@
+import CoreMedia
 import FiveQData
 import FiveQDomain
 import FiveQMedia
@@ -97,6 +98,104 @@ func feedReturnRestoresVisibleVideo() async throws {
 }
 
 @MainActor
+@Test("Heart and count follow taps immediately across feed and details while saves run in order")
+func optimisticLikesAcrossScreens() async throws {
+    let repository = InMemoryFiveQRepository()
+    let page = try await repository.feed(cursor: nil, limit: 1)
+    let reel = try videoByAnotherMember(#require(page.items.first))
+    let api = EngagementResponses([
+        try JSONEncoder().encode(ReelLikeResult(reelID: reel.id, liked: true, likeCount: 9)),
+        try JSONEncoder().encode(ReelLikeResult(reelID: reel.id, liked: false, likeCount: 10))
+    ])
+    let likes = ReelLikes()
+    let feed = FeedModel(
+        repository: repository, engagement: RESTRepository(api: api), likes: likes,
+        playback: PlaybackCoordinator(), soundPreference: PlaybackSoundPreference()
+    )
+    let detail = ReelDetailModel(
+        repository: repository, engagement: RESTRepository(api: api), likes: likes,
+        playback: PlaybackCoordinator(), soundPreference: PlaybackSoundPreference()
+    )
+    feed.reels = [reel]
+    detail.reel = reel
+    await api.beforeNextResponse {
+        #expect(detail.reel?.viewerHasLiked == true)
+        #expect(feed.reels.first?.likeCount == 1)
+        await detail.toggleLike()
+        #expect(feed.reels.first?.viewerHasLiked == false)
+        #expect(detail.reel?.likeCount == 0)
+        let sent = await api.methods
+        #expect(sent == [.put])
+        await api.beforeNextResponse {
+            // The newer unlike stays visible while the server's first count arrives.
+            #expect(detail.reel?.viewerHasLiked == false)
+            #expect(feed.reels.first?.likeCount == 8)
+        }
+    }
+    await feed.toggleLike(reelID: reel.id)
+    let sent = await api.methods
+    #expect(sent == [.put, .delete])
+    #expect(feed.reels.first?.likeCount == 10)
+    #expect(detail.reel?.likeCount == 10)
+    #expect(!detail.isLikePending)
+}
+
+@MainActor
+@Test("A failed unlike restores the latest confirmed like and preserves newer comments")
+func queuedUnlikeRollsBack() async throws {
+    let repository = InMemoryFiveQRepository()
+    let page = try await repository.feed(cursor: nil, limit: 1)
+    let reel = try videoByAnotherMember(#require(page.items.first))
+    let api = EngagementResponses([
+        try JSONEncoder().encode(ReelLikeResult(reelID: reel.id, liked: true, likeCount: 9)),
+        Data() // Reject the queued unlike.
+    ])
+    let detail = ReelDetailModel(
+        repository: repository, engagement: RESTRepository(api: api),
+        playback: PlaybackCoordinator(), soundPreference: PlaybackSoundPreference()
+    )
+    detail.reel = reel
+    await api.beforeNextResponse {
+        await detail.toggleLike()
+        detail.updateCommentCount(12, reelID: reel.id)
+    }
+    await detail.toggleLike()
+    #expect(detail.reel?.likeCount == 9)
+    #expect(detail.reel?.viewerHasLiked == true)
+    #expect(detail.reel?.commentCount == 12)
+    #expect(detail.message?.contains("could not be saved") == true)
+    #expect(!detail.isLikePending)
+}
+
+@MainActor
+@Test("A late feed refresh cannot overwrite a newer like and the next refresh updates its count")
+func likeDuringFeedRefresh() async throws {
+    let repository = InMemoryFiveQRepository()
+    let page = try await repository.feed(cursor: nil, limit: 1)
+    let reel = try videoByAnotherMember(#require(page.items.first))
+    let newer = reel.updatingEngagement(likeCount: 20, viewerHasLiked: true)
+    let api = EngagementResponses([
+        try JSONEncoder().encode(CursorPage(items: [reel], nextCursor: nil)),
+        try JSONEncoder().encode(ReelLikeResult(reelID: reel.id, liked: true, likeCount: 9)),
+        Data(), // Playback is outside this test.
+        try JSONEncoder().encode(CursorPage(items: [newer], nextCursor: nil)),
+        Data()
+    ])
+    let model = FeedModel(
+        repository: RESTRepository(api: api), engagement: RESTRepository(api: api),
+        playback: PlaybackCoordinator(), soundPreference: PlaybackSoundPreference()
+    )
+    model.reels = [reel]
+    await api.beforeNextResponse { await model.toggleLike(reelID: reel.id) }
+    await model.load()
+    #expect(model.reels.first?.viewerHasLiked == true)
+    #expect(model.reels.first?.likeCount == 9)
+    await model.load()
+    #expect(model.reels.first?.likeCount == 20)
+    model.stop()
+}
+
+@MainActor
 @Test("Leaving a video while a like or share is pending preserves the next video's counters")
 func lateDetailEngagementResponses() async throws {
     let repository = InMemoryFiveQRepository()
@@ -184,6 +283,7 @@ private func videoByAnotherMember(_ reel: Reel) throws -> Reel {
 
 private actor EngagementResponses: APIClient {
     private var responses: [Data]
+    private(set) var methods: [HTTPMethod] = []
     private var nextAction: (@MainActor @Sendable () async -> Void)?
 
     init(_ responses: [Data]) { self.responses = responses }
@@ -195,6 +295,7 @@ private actor EngagementResponses: APIClient {
     func send<Response>(_ request: APIRequest<Response>) async throws -> Response
         where Response: Decodable & Sendable
     {
+        methods.append(request.key.method)
         guard !responses.isEmpty else { throw MockAPIClientError.missingFixture(request.key) }
         let response = responses.removeFirst()
         let action = nextAction
@@ -202,4 +303,25 @@ private actor EngagementResponses: APIClient {
         await action?()
         return try JSONDecoder().decode(Response.self, from: response)
     }
+}
+
+@MainActor
+@Test("Playback follows the published question times on cards, answers, seeks and replay")
+func currentQuestionFollowsPlayback() {
+    let chapters = [0, 2_575, 8_321, 12_000, 17_450].enumerated().map { index, start in
+        ReelChapter(
+            id: UUID(), position: index + 1, questionID: UUID(), questionText: "Question \(index + 1)",
+            asker: ProfileSummary(id: UUID(), handle: "alex", displayName: "Alex"),
+            timelineStartMilliseconds: start, titleDurationMilliseconds: 1_000, answerDurationMilliseconds: 1_275,
+            transitionDurationMilliseconds: 300, totalDurationMilliseconds: 2_575,
+            theme: .light, transition: .crossfade, transitionAccentColor: .fiveQBlue
+        )
+    }
+    for (time, number) in [(0, 1), (2_574, 1), (2_575, 2), (7_500, 2), (8_321, 3), (12_000, 4),
+                           (17_450, 5), (22_000, 5), (9_100, 3), (0, 1)] {
+        let current = PlayingQuestionTitle.text(in: chapters, at: .init(value: Int64(time), timescale: 1_000))
+        #expect(current == "Question \(number)")
+    }
+    #expect(PlayingQuestionTitle.text(in: chapters, at: .indefinite) == "Question 1")
+    #expect(PlayingQuestionTitle.text(in: [], at: .zero) == nil)
 }

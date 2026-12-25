@@ -4,11 +4,12 @@ import UIKit
 #if DEBUG && targetEnvironment(simulator)
 @MainActor
 final class SocialUITests: XCTestCase {
-    private func launch(discoveryAttempted: Bool = false) -> XCUIApplication {
+    private func launch(discoveryAttempted: Bool = false, movie: URL? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-people.discovery.hasAttempted", discoveryAttempted ? "YES" : "NO", "-fiveq-social-tests"]
-        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = Bundle(for: Self.self)
+        if movie != nil { app.launchArguments.append("-fiveq-multiple-questions") }
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = movie?.path ?? Bundle(for: Self.self)
             .url(forResource: "FiveQSample", withExtension: "mp4")?.path
         app.launch()
         XCTAssertTrue(app.buttons["Ask"].firstMatch.waitForExistence(timeout: 10))
@@ -19,6 +20,80 @@ final class SocialUITests: XCTestCase {
         XCTAssertTrue(element.exists || element.waitForExistence(timeout: 6), file: file, line: line)
         XCTAssertTrue(element.isEnabled || element.wait(for: \.isEnabled, toEqual: true, timeout: 5), file: file, line: line)
         element.tap()
+    }
+
+    func testPlaybackAndDetailsFromFeedAndProfile() async throws {
+        let movie = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: movie) }
+        try await VideoFixture.makeLoopedVideo(at: movie, seconds: 24)
+        if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
+            let initialAngle = hinge.angle
+            defer { hinge.angle = initialAngle }
+            hinge.angle = 0
+            try verifyPublishedVideo(movie: movie, unfold: {
+                hinge.angle = .pi
+            })
+        } else {
+            try verifyPublishedVideo(movie: movie)
+        }
+    }
+
+    private func verifyPublishedVideo(movie: URL, unfold: (() -> Void)? = nil) throws {
+        let app = launch(movie: movie)
+        let surface = app.descendants(matching: .any).matching(identifier: "video.playback").firstMatch
+        let stats = app.buttons["video.details"].firstMatch
+        let questions = app.staticTexts["Questions"].firstMatch
+        func verifyTap(_ name: String) {
+            XCTAssertTrue(surface.waitForExistence(timeout: 8))
+            if surface.label == "Play video" { surface.tap() }
+            XCTAssertTrue(surface.wait(for: \.label, toEqual: "Pause video", timeout: 4))
+            surface.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.43)).tap()
+            XCTAssertTrue(surface.wait(for: \.label, toEqual: "Play video", timeout: 4))
+            XCTAssertFalse(app.buttons["Details"].exists)
+            XCTAssertFalse(app.buttons["AirPlay"].exists)
+            XCTAssertTrue(stats.isHittable)
+            XCTAssertGreaterThanOrEqual(stats.frame.height, 44)
+            captureLayout(name, app)
+            surface.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.43)).tap()
+            XCTAssertTrue(surface.wait(for: \.label, toEqual: "Pause video", timeout: 4))
+        }
+
+        verifyTap("Home paused")
+        XCTAssertTrue(app.staticTexts["Where did you film this?"].waitForExistence(timeout: 22))
+        captureLayout("Home second question", app)
+        let opening = app.staticTexts["What makes a question worth answering?"].firstMatch
+        XCTAssertTrue(opening.waitForExistence(timeout: 20), "The video must loop back to the first question")
+        XCTAssertEqual(surface.label, "Pause video")
+        XCTAssertTrue(app.buttons["Unmute Video"].firstMatch.isHittable)
+        captureLayout("Home after loop", app)
+        tap(app.buttons["Like Video"].firstMatch)
+        XCTAssertEqual(app.buttons["Unlike Video"].firstMatch.value as? String, "13")
+        stats.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5)).tap()
+        XCTAssertTrue(questions.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Unlike Video"].firstMatch.waitForExistence(timeout: 5))
+        captureLayout("Home details", app)
+        tap(app.buttons["Me"].firstMatch)
+        tap(app.buttons["What makes a question worth answering?"].firstMatch)
+        let close = app.buttons["Close video"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        verifyTap("Profile paused")
+        tap(app.buttons["Unlike Video"].firstMatch)
+        XCTAssertEqual(app.buttons["Like Video"].firstMatch.value as? String, "12")
+        if let unfold {
+            unfold()
+            let deadline = Date.now.addingTimeInterval(8)
+            while app.frame.width < 600 && Date.now < deadline { Thread.sleep(forTimeInterval: 0.2) }
+            XCTAssertGreaterThan(app.frame.width, 600)
+            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+        captureLayout("Profile playback", app)
+        stats.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(questions.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Like Video"].firstMatch.isHittable)
+        captureLayout("Profile details", app)
+        app.goBack()
+        XCTAssertTrue(app.buttons["me.editProfile"].waitForExistence(timeout: 6))
     }
 
     func testOpeningVideoAndQuestionLinks() throws {

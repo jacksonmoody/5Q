@@ -18,7 +18,13 @@ final class CreatorModel {
     static let unavailableQuestionMessage = "This question is no longer available to answer."
 
     var recipe: EditRecipe
-    var availableQuestions: [Question] = []
+    private var pendingQuestions: [Question] = []
+    private var publishingQuestionIDs: Set<UUID> = []
+    var availableQuestions: [Question] {
+        get { pendingQuestions.filter { !publishingQuestionIDs.contains($0.id) } }
+        set { pendingQuestions = newValue }
+    }
+    private(set) var activePublications: [PublishCoordinator] = []
     var savedDrafts: [EditRecipe] = []
     var selectedQuestionIDs: Set<UUID> = []
     var isLoading = false
@@ -38,7 +44,7 @@ final class CreatorModel {
         recipe.chapters.first { $0.clip == nil }?.id
     }
 
-    let publisher: PublishCoordinator
+    private(set) var publisher: PublishCoordinator
     let dependencies: AppDependencies
     private let requestedDraftID: UUID?
     private let highlightedQuestionID: UUID?
@@ -69,7 +75,7 @@ final class CreatorModel {
             }
             // A draft may still be uploading even when questions are offline.
             publisher.displayJob(for: recipe.id)
-            loadSavedDrafts()
+            refreshPublications()
             var page = try await dependencies.repository.answerableQuestions(
                 cursor: nil,
                 limit: 50
@@ -102,7 +108,7 @@ final class CreatorModel {
             hasLoadedQuestions = true
             loadError = nil
             try dependencies.persistence.adoptLegacyDrafts(answerableQuestionIDs: Set(availableQuestions.map(\.id)))
-            loadSavedDrafts()
+            refreshPublications()
         } catch is CancellationError {
             return
         } catch {
@@ -111,12 +117,13 @@ final class CreatorModel {
     }
 
     func closeEditor() {
-        guard !publisher.isPreparing else { return }
+        guard !publisher.isPreparing || publisher.acceptedJobID != nil else { return }
         recipe = EditRecipe()
         selectedQuestionIDs.removeAll()
-        publisher.displayJob(for: recipe.id)
+        // The accepted coordinator now belongs to the publish job.
+        publisher = PublishCoordinator(dependencies: dependencies)
         message = nil
-        loadSavedDrafts()
+        refreshPublications()
     }
 
     func refresh() async {
@@ -149,7 +156,7 @@ final class CreatorModel {
                 message = "The question could not be declined."
                 return
             }
-            availableQuestions.removeAll { $0.id == question.id }
+            pendingQuestions.removeAll { $0.id == question.id }
             selectedQuestionIDs.remove(question.id)
             message = nil
         } catch {
@@ -290,20 +297,24 @@ final class CreatorModel {
         }
     }
 
-    private func loadSavedDrafts() {
+    func refreshPublications() {
         do {
-            let completedRecipeIDs = Set(
-                try dependencies.persistence.publishJobs()
-                    .filter { $0.stage == .succeeded }
-                    .map(\.recipeID)
-            )
-            savedDrafts = try dependencies.persistence.recipes()
-                .filter {
-                    !completedRecipeIDs.contains($0.id)
-                        && $0.id != requestedDraftID
-                }
+            let jobs = try dependencies.persistence.publishJobs()
+            let drafts = try dependencies.persistence.recipes()
+            let hidden = Set(jobs.filter { $0.isInProgress || $0.stage == .succeeded }.map(\.recipeID))
+            publishingQuestionIDs = Set(drafts.filter { hidden.contains($0.id) }
+                .flatMap { $0.chapters.map(\.questionID) })
+            selectedQuestionIDs.subtract(publishingQuestionIDs)
+            savedDrafts = drafts.filter { draft in
+                draft.id != requestedDraftID && !hidden.contains(draft.id)
+                    && !draft.chapters.contains { publishingQuestionIDs.contains($0.questionID) }
+            }
+            activePublications = jobs.filter(\.isInProgress).map { job in
+                dependencies.persistence.publications.publisher(for: job)
+                    ?? PublishCoordinator(dependencies: dependencies, job: job)
+            }
         } catch {
-            savedDrafts = []
+            message = "Saved drafts couldn’t be loaded."
         }
     }
 }
@@ -399,7 +410,18 @@ struct CreatorView: View {
                 }
             }
         }
-        .task { await model.load() }
+        .task(id: dependencies.persistence.publications.inboxRefresh) { await model.load() }
+        .onChange(of: dependencies.persistence.publications.revision) { _, _ in
+            model.refreshPublications()
+        }
+        .onChange(of: model.publisher.acceptedJobID) { _, accepted in
+            guard accepted != nil else { return }
+            if draftID != nil || highlightedQuestionID != nil {
+                dismiss()
+            } else {
+                model.closeEditor()
+            }
+        }
         .fullScreenCover(item: $previewPlayback) { playback in
             CreatorPreviewView(
                 recipe: model.recipe,
@@ -448,8 +470,14 @@ struct CreatorView: View {
         }
         .refreshable { await model.refresh() }
         .safeAreaInset(edge: .bottom) {
-            if model.message != nil || !model.availableQuestions.isEmpty {
-                recordingActions
+            VStack(spacing: FiveQSpacing.small) {
+                ForEach(model.activePublications, id: \.currentJob?.id) { publisher in
+                    PublishingStrip(publisher: publisher)
+                        .padding(.horizontal, FiveQSpacing.medium)
+                }
+                if model.message != nil || !model.availableQuestions.isEmpty {
+                    recordingActions
+                }
             }
         }
     }
@@ -707,6 +735,25 @@ private struct SavedDraftRow: View {
     }
 }
 
+private struct PreviewPlayer: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.videoGravity = .resizeAspectFill
+        controller.player = player
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) {
+        controller.player = nil
+    }
+}
+
 @MainActor
 private struct CreatorPreviewView: View {
     let recipe: EditRecipe
@@ -722,7 +769,7 @@ private struct CreatorPreviewView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let player {
-                FullScreenVideo(player: player)
+                PreviewPlayer(player: player)
                     .ignoresSafeArea()
                     .onAppear { playPreview() }
                     .onChange(of: player.isMuted) { _, _ in

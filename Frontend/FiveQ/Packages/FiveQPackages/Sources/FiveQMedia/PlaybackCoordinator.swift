@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import Combine
 import Foundation
 import FiveQDomain
 
@@ -232,6 +233,25 @@ public struct ForegroundPlaybackThreshold: Sendable {
     }
 }
 
+/// Keep the same AVPlayerItem so its signed asset, mute state and unique-view
+/// accounting survive the loop. Seeking alone never restarts a paused player.
+@MainActor
+public final class VideoLoop {
+    private let observation: AnyCancellable
+
+    public init(player: AVPlayer) {
+        player.actionAtItemEnd = .none
+        observation = NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak player] notification in
+                guard let player, let item = notification.object as? AVPlayerItem,
+                      player.currentItem === item, player.rate > 0,
+                      item.currentTime().seconds >= item.duration.seconds - 0.05 else { return }
+                player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+    }
+}
+
 /// Owns exactly one lazily-created player and at most one adjacent prewarmed
 /// item. Foreground playback time is accumulated independently of media time,
 /// so seeking past three seconds does not record a view.
@@ -244,6 +264,7 @@ public final class PlaybackCoordinator {
     public var player: AVPlayer? { playerStorage }
 
     private var playerStorage: AVPlayer?
+    private var loop: VideoLoop?
     private var prewarmedItem: AVPlayerItem?
     private var prewarmedSession: PlaybackSession?
     private var timeObserver: PlaybackTimeObserverToken?
@@ -344,6 +365,19 @@ public final class PlaybackCoordinator {
         prewarmedItem = AVPlayerItem(asset: asset)
         prewarmedSession = session
         prewarmedURL = session.mediaURL
+    }
+
+    public func togglePlayback() {
+        guard let player = playerStorage, let item = player.currentItem else { return }
+        if intendsToPlay {
+            pause()
+        } else {
+            // The final decoded frame may be just shy of the asset duration.
+            if item.duration.isNumeric, (item.duration - item.currentTime()).seconds <= 1.0 / 30 {
+                player.seek(to: .zero)
+            }
+            play()
+        }
     }
 
     public func play() {
@@ -455,6 +489,7 @@ public final class PlaybackCoordinator {
         let player = AVPlayer()
         player.isMuted = isMuted
         playerStorage = player
+        loop = VideoLoop(player: player)
         timeObserver = PlaybackTimeObserverToken(
             player.addPeriodicTimeObserver(
                 forInterval: CMTime(value: 1, timescale: 4),

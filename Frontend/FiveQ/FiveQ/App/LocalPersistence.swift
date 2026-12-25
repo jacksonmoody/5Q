@@ -88,6 +88,7 @@ final class PublishJobRecord {
 final class LocalPersistenceController {
     enum AccessError: Error { case signedOut, unavailableDraft, publishing }
 
+    let publications = PublicationUpdates()
     let container: ModelContainer
     let mediaRoot: URL
     private let context: ModelContext
@@ -135,6 +136,7 @@ final class LocalPersistenceController {
     }
 
     func endSession() {
+        publications.endSession()
         ownerProfileID = nil
         context.rollback()
     }
@@ -221,6 +223,7 @@ final class LocalPersistenceController {
             for job in jobs { context.delete(job) }
             context.delete(record)
             try saveChanges()
+            publications.dismissResults(for: id)
         }
     }
 

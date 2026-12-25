@@ -138,6 +138,7 @@ struct ContentView: View {
             signedInDependencies = newID.map { profileID in
                 var scoped = dependencies
                 scoped.persistence = dependencies.persistence.scoped(to: profileID)
+                scoped.likes = ReelLikes()
                 return scoped
             }
         }
@@ -188,6 +189,9 @@ private struct MainTabView: View {
                     MeView(session: session, dependencies: dependencies)
                 }
             }
+        }
+        .overlay(alignment: .top) {
+            PublishNotifications(dependencies: dependencies)
         }
         .task { consumePendingDeepLinkIfNeeded() }
         .onChange(of: pendingDeepLink) { _, _ in consumePendingDeepLinkIfNeeded() }

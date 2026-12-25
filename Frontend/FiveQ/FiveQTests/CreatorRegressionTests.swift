@@ -54,6 +54,8 @@ func publishRetryReusesRenderedMovie() async throws {
     let movie = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
     defer { try? FileManager.default.removeItem(at: movie) }
     #expect(job.stage == .failed)
+    #expect(coordinator.acceptedJobID == job.id)
+    #expect(dependencies.persistence.publications.results.map(\.succeeded) == [false])
     #expect(coordinator.canRetry)
     #expect(job.attemptID == attempt.id)
     let inspection = try await MediaFileInspector().inspectMP4(at: movie)
@@ -78,6 +80,7 @@ func publishRetryReusesRenderedMovie() async throws {
         #expect(payload?["checksumSha256"] as? String == inspection.sha256)
     }
     #expect(try dependencies.persistence.publishJobs().map(\.id) == [job.id])
+    #expect(dependencies.persistence.publications.results.map(\.jobID) == [job.id])
 }
 
 @MainActor
@@ -252,4 +255,93 @@ private struct PublishRecoveryFixture {
         let requests = await api.recordedRequests()
         #expect(requests == [statusRequest])
     }
+}
+
+@MainActor
+@Test("A publishing draft leaves Answer immediately, survives a stale refresh and returns if validation fails")
+func publishingHidesQuestionsUntilOutcome() async throws {
+    let dependencies = try AppDependencies.mock()
+    let inbox = CreatorModel(draftID: nil, dependencies: dependencies)
+    await inbox.load()
+    let question = try #require(inbox.availableQuestions.first)
+    inbox.toggle(question)
+    try #require(inbox.createChapters())
+    let recipe = inbox.recipe
+    let store = dependencies.persistence
+    let job = try store.createPublishJob(recipeID: recipe.id)
+    let publisher = inbox.publisher
+    job.isPreparing = true
+    store.publications.start(job, publisher: publisher)
+    inbox.refreshPublications()
+    #expect(inbox.activePublications.first === publisher)
+    #expect(inbox.availableQuestions.isEmpty)
+    #expect(inbox.selectedQuestionIDs.isEmpty)
+    #expect(inbox.savedDrafts.isEmpty)
+
+    job.stage = .uploading
+    job.isPreparing = false
+    store.publications.finishedPreparing(job)
+    let another = CreatorModel(draftID: nil, dependencies: dependencies)
+    await another.load()
+    #expect(another.availableQuestions.isEmpty)
+    #expect(another.savedDrafts.isEmpty)
+    #expect(another.activePublications.first?.currentJob?.id == job.id)
+    #expect(store.publications.results.isEmpty)
+
+    job.stage = .failed
+    store.publications.changed(job)
+    another.refreshPublications()
+    #expect(another.activePublications.isEmpty)
+    #expect(another.availableQuestions.map(\.id) == [question.id])
+    #expect(another.savedDrafts.map(\.id) == [recipe.id])
+    let failed = try #require(store.publications.results.first)
+    #expect(!failed.succeeded)
+
+    job.isPreparing = true
+    store.publications.start(job, publisher: publisher)
+    #expect(store.publications.results.isEmpty)
+    job.stage = .succeeded
+    job.isPreparing = false
+    store.publications.finishedPreparing(job)
+    store.publications.dismiss(failed)
+    await another.load()
+    #expect(another.availableQuestions.isEmpty)
+    #expect(another.savedDrafts.isEmpty)
+    #expect(another.activePublications.isEmpty)
+    #expect(store.publications.results.map(\.succeeded) == [true])
+    #expect(store.scoped(to: UUID()).publications.results.isEmpty)
+}
+
+@MainActor
+@Test("Canceled transfers stay quiet and an unconfirmed upload becomes retryable after the grace period")
+func lostUploadResponseCanRecover() async throws {
+    let dependencies = try AppDependencies.mock()
+    let store = dependencies.persistence
+    let recipe = EditRecipe()
+    try store.save(recipe: recipe)
+    let job = try store.createPublishJob(recipeID: recipe.id)
+    let attempt = try await dependencies.repository.createAttempt(chapters: [], idempotencyKey: job.id)
+    job.attemptID = attempt.id
+    job.stage = .uploading
+    try store.saveChanges()
+    let lifecycle = PublishLifecycleController(dependencies: dependencies)
+    await lifecycle.handle(.failed(
+        publishJobID: job.id, statusCode: nil, transportErrorCode: URLError.cancelled.rawValue
+    ))
+    #expect(store.publications.results.isEmpty)
+    #expect(job.stage == .uploading)
+    await lifecycle.handle(.failed(
+        publishJobID: job.id, statusCode: nil, transportErrorCode: URLError.networkConnectionLost.rawValue
+    ))
+    #expect(job.stage == .validating)
+    #expect(store.publications.results.isEmpty)
+    job.updatedAt = .now.addingTimeInterval(-21)
+    await lifecycle.reconcileServerState(for: job)
+    #expect(job.stage == .failed)
+    #expect(try store.canRetry(job))
+    #expect(store.publications.results.map(\.succeeded) == [false])
+    await lifecycle.handle(.succeeded(publishJobID: job.id, statusCode: 200))
+    #expect(job.stage == .failed)
+    try store.deleteRecipe(id: recipe.id)
+    #expect(store.publications.results.isEmpty)
 }

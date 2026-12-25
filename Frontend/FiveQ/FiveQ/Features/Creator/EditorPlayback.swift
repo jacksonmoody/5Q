@@ -16,6 +16,7 @@ final class EditorPlayback: Identifiable {
     private(set) var isMuted = false
     private(set) var message: String?
 
+    @ObservationIgnored private var previewLoop: VideoLoop?
     @ObservationIgnored private var duration = 0
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var ready = false
@@ -84,6 +85,7 @@ final class EditorPlayback: Identifiable {
 
     func fullScreenPlayer(for item: AVPlayerItem) -> AVPlayer {
         let preview = AVPlayer(playerItem: item)
+        previewLoop = VideoLoop(player: preview)
         preview.isMuted = isMuted
         return preview
     }
@@ -234,8 +236,7 @@ final class EditorPlayback: Identifiable {
             .sink { [weak self] _ in
                 guard let self, self.revision == request, !self.seeking, self.isPlaying,
                       self.player.currentTime().seconds * 1_000 >= Double(self.duration - 50) else { return }
-                time = duration
-                pause()
+                seek(to: 0)
             }.store(in: &observations)
 
         center.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)

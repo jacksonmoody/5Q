@@ -66,3 +66,33 @@ private func waitForTimeline(_ condition: () -> Bool) async throws {
     }
     try #require(condition(), "The editor preview did not reach the requested position")
 }
+
+@MainActor
+@Test("Video loops across repeated endings without overriding a pause or unmuting")
+func publishedVideoLoops() async throws {
+    let sample = try #require(Bundle(for: TimelineTestBundle.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+    let player = AVPlayer(url: sample)
+    player.isMuted = true
+    let loop = VideoLoop(player: player)
+    defer { player.pause(); withExtendedLifetime(loop) {} }
+    let item = try #require(player.currentItem)
+    let duration = try await item.asset.load(.duration)
+    let nearEnd = duration - CMTime(value: 300, timescale: 1_000)
+    for _ in 0..<2 {
+        await player.seek(to: nearEnd, toleranceBefore: .zero, toleranceAfter: .zero)
+        #expect(player.currentTime().seconds > 2)
+        player.play()
+        try await waitForTimeline {
+            let time = player.currentTime().seconds
+            return time > 0.05 && time < 2 && player.rate > 0
+        }
+        #expect(player.isMuted)
+        #expect(player.currentItem === item)
+    }
+    player.pause()
+    await player.seek(to: duration, toleranceBefore: .zero, toleranceAfter: .zero)
+    NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(player.rate == 0)
+    #expect(player.currentTime().seconds > 2)
+}

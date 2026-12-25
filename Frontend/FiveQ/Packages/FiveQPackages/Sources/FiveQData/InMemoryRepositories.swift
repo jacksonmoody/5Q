@@ -95,13 +95,26 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             transition: .cut,
             transitionAccentColor: .fiveQBlue
         )
+        var chapters = [chapter]
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fiveq-multiple-questions") {
+            chapters.append(ReelChapter(
+                id: UUID(), position: 2, questionID: UUID(),
+                questionText: "Where did you film this?", asker: friend.summary,
+                timelineStartMilliseconds: chapter.totalDurationMilliseconds,
+                titleDurationMilliseconds: 3_000, answerDurationMilliseconds: 6_000,
+                transitionDurationMilliseconds: 0, totalDurationMilliseconds: 9_000,
+                theme: .light, transition: .cut, transitionAccentColor: .fiveQBlue
+            ))
+        }
+        #endif
         let reel = Reel(
             id: reelID,
             author: member.summary,
-            chapters: [chapter],
+            chapters: chapters,
             media: ReelMedia(
                 url: previewMovie ?? URL(string: "https://media.example.com/reels/preview.mp4")!,
-                durationMilliseconds: 15_000,
+                durationMilliseconds: chapters.reduce(0) { $0 + $1.totalDurationMilliseconds },
                 coverFrameMilliseconds: 4_000
             ),
             likeCount: 12,
@@ -411,8 +424,48 @@ public actor InMemoryFiveQRepository: FiveQRepository {
     }
 
     public func renewAttempt(id: UUID) async throws -> PublishAttempt { try await attempt(id: id) }
-    public func retryAttempt(id: UUID) async throws -> PublishAttempt { try await attempt(id: id) }
+    public func retryAttempt(id: UUID) async throws -> PublishAttempt {
+        let attempt = try await attempt(id: id)
+        #if DEBUG && targetEnvironment(simulator)
+        if attempt.state == .failed, ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish") {
+            return setTestState(.waitingForUpload, for: attempt)
+        }
+        #endif
+        return attempt
+    }
     public func cancelAttempt(id: UUID) async throws -> PublishAttempt { try await attempt(id: id) }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private var failNextTestUpload = ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish-failure")
+
+    /// Expose the test result through the same attempt polling used after a real upload.
+    public func completeTestUpload(attemptID: UUID) {
+        guard ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish"),
+              let attempt = attempts[attemptID], attempt.state == .waitingForUpload else { return }
+        if failNextTestUpload {
+            failNextTestUpload = false
+            _ = setTestState(.failed, for: attempt)
+            return
+        }
+        _ = setTestState(.succeeded, for: attempt)
+        for chapter in attempt.chapters where questions[chapter.questionID]?.state == .pending {
+            _ = try? transitionQuestion(id: chapter.questionID, state: .answered)
+        }
+    }
+
+    private func setTestState(_ state: PublishAttemptState, for attempt: PublishAttempt) -> PublishAttempt {
+        let updated = PublishAttempt(
+            id: attempt.id, state: state, chapters: attempt.chapters,
+            endCardDurationMilliseconds: attempt.endCardDurationMilliseconds,
+            leaseExpiresAt: attempt.leaseExpiresAt,
+            expectedByteLength: attempt.expectedByteLength, checksumSHA256: attempt.checksumSHA256,
+            errorCode: state == .failed ? "validation_failed" : nil,
+            createdAt: attempt.createdAt, updatedAt: .now
+        )
+        attempts[attempt.id] = updated
+        return updated
+    }
+    #endif
 
     public func createUpload(attemptID: UUID, byteLength: Int64, checksumSHA256: String) async throws -> PublishUploadResponse {
         let attempt = try await attempt(id: attemptID)

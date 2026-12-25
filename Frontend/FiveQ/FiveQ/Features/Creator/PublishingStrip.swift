@@ -3,10 +3,8 @@ import SwiftUI
 
 @MainActor
 struct PublishingStrip: View {
-    let model: CreatorModel
+    let publisher: PublishCoordinator
     @Environment(\.dynamicTypeSize) private var typeSize
-
-    private var publisher: PublishCoordinator { model.publisher }
 
     var body: some View {
         if publisher.stage != nil || publisher.message != nil {

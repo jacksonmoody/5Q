@@ -521,6 +521,11 @@ struct MeView: View {
             }
         }
         .task(id: session.authenticatedProfile?.id) { await refresh() }
+        .onChange(of: dependencies.persistence.publications.lastSuccess) { _, _ in
+            if let id = session.authenticatedProfile?.id {
+                Task { await model.loadReels(id: id) }
+            }
+        }
         .refreshable { await refresh() }
         .fullScreenCover(item: $selectedReel) { reel in
             ProfileReelPlayerView(reelID: reel.id, dependencies: dependencies)

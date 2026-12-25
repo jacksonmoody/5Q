@@ -1,3 +1,4 @@
+import FiveQData
 import FiveQDomain
 import FiveQMedia
 import Foundation
@@ -6,7 +7,10 @@ import Observation
 @MainActor
 @Observable
 final class PublishCoordinator {
+    private(set) var acceptedJobID: UUID?
     private(set) var activeJobID: UUID?
+    // Cancellation must target only this publication, even if another editor opens.
+    private let exporter = MediaExporter()
     // The background uploader updates the same SwiftData record after export
     // returns. Reading it here keeps the editor in sync with the final outcome.
     private(set) var currentJob: PublishJobRecord?
@@ -29,7 +33,8 @@ final class PublishCoordinator {
     private var activeTask: Task<Void, Never>?
     @ObservationIgnored private var activePreparation: PublishPreparation?
 
-    init(dependencies: AppDependencies, repository: (any PublishRepository)? = nil) {
+    init(dependencies: AppDependencies, repository: (any PublishRepository)? = nil, job: PublishJobRecord? = nil) {
+        currentJob = job
         self.dependencies = dependencies
         self.repository = repository ?? dependencies.repository
     }
@@ -38,6 +43,7 @@ final class PublishCoordinator {
         guard activeTask == nil else { return }
         let jobs = (try? dependencies.persistence.publishJobs().filter { $0.recipeID == recipeID }) ?? []
         currentJob = jobs.first(where: \.isInProgress) ?? jobs.first
+        if currentJob != nil { dependencies.persistence.publications.dismissResults(for: recipeID) }
         message = nil
         durationAlert = nil
     }
@@ -81,11 +87,14 @@ final class PublishCoordinator {
     // the existing publication if the upload already made it through.
     private func releasePriorAttempt(_ id: UUID, job: PublishJobRecord) async throws -> Bool {
         let prior = try await repository.attempt(id: id)
+        guard dependencies.persistence.ownerProfileID != nil else { return false }
         switch prior.state {
         case .succeeded:
+            acceptedJobID = job.id
             update(job: job, stage: .succeeded, fraction: 1)
             return false
         case .validating:
+            acceptedJobID = job.id
             update(job: job, stage: .validating, fraction: 1)
             return false
         case .waitingForUpload:
@@ -115,10 +124,17 @@ final class PublishCoordinator {
         }
     }
 
+    func stopPreparingForSignOut() {
+        guard stage?.isTransferring != true else { return }
+        activeTask?.cancel()
+        Task { await exporter.cancel() }
+        activePreparation?.endBackgroundTime()
+    }
+
     func cancel() {
         guard let jobID = activeJobID else { return }
         activeTask?.cancel()
-        Task { await dependencies.mediaExporter.cancel() }
+        Task { await exporter.cancel() }
         Task { await dependencies.uploads.cancel(publishJobID: jobID) }
         activePreparation?.endBackgroundTime()
         currentJob?.stage = .canceled
@@ -129,6 +145,7 @@ final class PublishCoordinator {
         guard job.stage == .uploading || job.stage == .validating else { return }
         Task {
             await dependencies.uploads.cancel(publishJobID: job.id)
+            guard job.stage.isTransferring, dependencies.persistence.ownerProfileID != nil else { return }
             if let attemptID = job.attemptID {
                 do {
                     let attempt = try await repository.cancelAttempt(id: attemptID)
@@ -162,6 +179,9 @@ final class PublishCoordinator {
         currentJob = job
         activeJobID = job.id
         job.isPreparing = true
+        if job.stage.supportsRetry { update(job: job, stage: .draft, fraction: 0) }
+        dependencies.persistence.publications.start(job, publisher: self)
+        acceptedJobID = job.id
         let preparation = PublishPreparation()
         activePreparation = preparation
         defer {
@@ -169,6 +189,9 @@ final class PublishCoordinator {
             activePreparation = nil
             job.isPreparing = false
             activeJobID = nil
+            if dependencies.persistence.ownerProfileID != nil {
+                dependencies.persistence.publications.finishedPreparing(job)
+            }
         }
         var exportLeaseRenewalTask: Task<Void, Never>?
         defer { exportLeaseRenewalTask?.cancel() }
@@ -180,6 +203,7 @@ final class PublishCoordinator {
             let attempt: PublishAttempt
             if let existingAttemptID {
                 let existing = try await repository.attempt(id: existingAttemptID)
+                try Task.checkCancellation()
                 switch existing.state {
                 case .failed, .expired:
                     attempt = try await repository.retryAttempt(id: existingAttemptID)
@@ -239,7 +263,9 @@ final class PublishCoordinator {
             exportLeaseRenewalTask?.cancel()
             exportLeaseRenewalTask = nil
 
+            try Task.checkCancellation()
             _ = try await repository.renewAttempt(id: attempt.id)
+            try Task.checkCancellation()
             let upload = try await repository.createUpload(
                 attemptID: attempt.id,
                 byteLength: prepared.byteLength,
@@ -249,6 +275,15 @@ final class PublishCoordinator {
                 throw PublishCoordinatorError.expiredUploadInstruction
             }
             try Task.checkCancellation()
+            guard dependencies.persistence.ownerProfileID != nil else { throw CancellationError() }
+            #if DEBUG && targetEnvironment(simulator)
+            if dependencies.isMock, let mock = dependencies.repository as? InMemoryFiveQRepository,
+               ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish") {
+                await mock.completeTestUpload(attemptID: attempt.id)
+                update(job: job, stage: .validating, fraction: 1)
+                return
+            }
+            #endif
             update(job: job, stage: .uploading, fraction: 0)
             _ = try await dependencies.uploads.enqueue(
                 fileURL: prepared.url,
@@ -257,10 +292,15 @@ final class PublishCoordinator {
             )
             try Task.checkCancellation()
         } catch {
+            guard dependencies.persistence.ownerProfileID != nil else { return }
             if Task.isCancelled || error is CancellationError {
                 update(job: job, stage: .canceled, fraction: job.progressFraction)
                 if let attemptID = job.attemptID {
-                    Task { _ = try? await repository.cancelAttempt(id: attemptID) }
+                    Task {
+                        guard dependencies.persistence.ownerProfileID != nil else { return }
+                        _ = try? await repository.cancelAttempt(id: attemptID)
+                        dependencies.persistence.publications.reservationReleased()
+                    }
                 }
                 return
             }
@@ -310,7 +350,7 @@ final class PublishCoordinator {
         )
         exportProgress = 0.3
         let destination = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
-        let export = try await dependencies.mediaExporter.export(
+        let export = try await exporter.export(
             built,
             to: destination,
             overwrite: true,
@@ -331,12 +371,14 @@ final class PublishCoordinator {
     }
 
     private func update(job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
+        guard dependencies.persistence.ownerProfileID != nil else { return }
         job.stage = stage
         if stage != .failed { job.lastErrorCode = nil }
         job.progressFraction = fraction
         job.updatedAt = .now
         try? dependencies.persistence.saveChanges()
         if stage == .exporting { exportProgress = fraction }
+        if !job.isPreparing { dependencies.persistence.publications.changed(job) }
     }
 
     private func recordExportProgress(_ exportFraction: Double, preparation: PublishPreparation) {

@@ -258,7 +258,7 @@ struct CommentsSheet: View {
             VStack(spacing: FiveQSpacing.medium) {
                 FiveQEmptyStateView(
                     title: model.loadError == nil ? "No Comments Yet" : "Comments Unavailable",
-                    message: model.loadError ?? "Start the conversation about this video.",
+                    message: model.loadError ?? "",
                     systemImage: model.loadError == nil ? "bubble.left.and.bubble.right" : "wifi.exclamationmark"
                 )
                 if model.loadError != nil {
@@ -435,7 +435,6 @@ private struct CommentRow: View {
 struct FeedEngagementRail: View {
     @Environment(\.controlSize) private var controlSize
     let reel: Reel
-    let isLikePending: Bool
     let isMuted: Bool
     let toggleLike: () -> Void
     let openComments: () -> Void
@@ -449,7 +448,6 @@ struct FeedEngagementRail: View {
                 value: reel.likeCount,
                 label: reel.viewerHasLiked ? "Unlike Video" : "Like Video",
                 tint: reel.viewerHasLiked ? .pink : .white,
-                isPending: isLikePending,
                 action: toggleLike
             )
             FeedEngagementButton(
@@ -478,15 +476,13 @@ private struct FeedEngagementButton: View {
     var value: Int? = nil
     let label: String
     var tint: Color = .white
-    var isPending = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            FeedEngagementLabel(systemImage: systemImage, value: value, tint: tint, isPending: isPending)
+            FeedEngagementLabel(systemImage: systemImage, value: value, tint: tint)
         }
         .buttonStyle(.plain)
-        .disabled(isPending)
         .accessibilityLabel(label)
         .accessibilityValue(value.map { String($0) } ?? "")
     }
@@ -497,7 +493,6 @@ struct FeedEngagementLabel: View {
     let systemImage: String
     var value: Int? = nil
     var tint: Color = .white
-    var isPending = false
 
     var body: some View {
         let compact = controlSize == .small
@@ -510,13 +505,9 @@ struct FeedEngagementLabel: View {
                     .overlay {
                         Circle().stroke(.white.opacity(0.2), lineWidth: 1)
                     }
-                if isPending {
-                    ProgressView().tint(.white)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(tint)
-                }
+                Image(systemName: systemImage)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(tint)
             }
             if let value {
                 Text(value, format: .number.notation(.compactName))

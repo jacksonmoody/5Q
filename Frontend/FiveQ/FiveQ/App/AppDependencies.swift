@@ -10,6 +10,7 @@ struct AppDependencies {
     let credentials: CredentialVault
     let auth: any AuthRepository
     let repository: any FiveQRepository
+    var likes = ReelLikes()
     var persistence: LocalPersistenceController
     let mediaFiles: LocalMediaFileStore
     let uploads: BackgroundUploadCoordinator
@@ -110,10 +111,18 @@ extension AppDependencies {
         let video = try await videoImporter.importVideo(from: URL(fileURLWithPath: path))
         let asker = ProfileSummary(id: UUID(), handle: "maya", displayName: "Maya")
         let fullSource = ProcessInfo.processInfo.arguments.contains("-fiveq-full-source-draft")
+        var inboxQuestion: Question?
+        if ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish") {
+            inboxQuestion = try await repository.answerableQuestions(cursor: nil, limit: 1).items.first
+            guard inboxQuestion != nil else { throw PreviewRepositoryError.notFound }
+        }
         let questions = ["Where do you go to unwind?", "What sound takes you there?"]
         let chapters = questions.prefix(fullSource ? 1 : questions.count).enumerated().map { index, question in
-            EditChapter(
-                questionID: UUID(), questionText: question, asker: asker,
+            let pending = index == 0 ? inboxQuestion : nil
+            return EditChapter(
+                questionID: pending?.id ?? UUID(),
+                questionText: pending?.text ?? question,
+                asker: pending?.asker ?? asker,
                 clip: ClipEdit(
                     source: video.reference,
                     trimStartMilliseconds: index * 3_000,
