@@ -92,8 +92,8 @@ enum ProfileConnectionKind: Hashable, Sendable {
 
     var emptyMessage: String {
         switch self {
-        case .followers: "No one follows this profile yet."
-        case .following: "This profile isn’t following anyone yet."
+        case .followers: "No followers yet"
+        case .following: "Not following anyone yet"
         }
     }
 }
@@ -574,32 +574,21 @@ struct ProfileConnectionsView: View {
 
     var body: some View {
         List {
-            if model.isLoading && model.profiles.isEmpty {
-                ProgressView("Loading \(kind.title.lowercased())…")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, FiveQSpacing.xLarge)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            } else if model.hasLoaded && model.profiles.isEmpty {
-                FiveQEmptyStateView(
-                    title: "No \(kind.title) Yet",
-                    message: model.errorMessage ?? kind.emptyMessage,
-                    systemImage: "person.2"
-                )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            }
-
             ForEach(model.profiles) { profile in
                 Button {
                     router.navigate(to: .profile(profile.id))
                 } label: {
-                    ProfileSummaryRow(profile: profile)
+                    ProfileConnectionCard(profile: profile)
                 }
                 .buttonStyle(.plain)
-                .contentShape(.rect)
+                .accessibilityLabel("\(profile.displayName), @\(profile.handle)")
+                .accessibilityHint("Opens profile")
                 .accessibilityIdentifier("connections.\(profile.handle)")
-                .listRowBackground(FiveQColor.surface)
+                .frame(maxWidth: 620)
+                .frame(maxWidth: .infinity)
+                .listRowInsets(.init(top: 6, leading: 20, bottom: 6, trailing: 20))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
                 .task {
                     await model.loadMoreIfNeeded(
                         after: profile,
@@ -628,14 +617,79 @@ struct ProfileConnectionsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .overlay {
+            if model.profiles.isEmpty {
+                if model.isLoading {
+                    ProgressView("Loading \(kind.title.lowercased())…")
+                } else if let message = model.errorMessage {
+                    FiveQEmptyStateView(
+                        title: message,
+                        message: "Pull down to try again.",
+                        systemImage: "arrow.clockwise"
+                    )
+                    .allowsHitTesting(false)
+                } else if model.hasLoaded {
+                    VStack(spacing: FiveQSpacing.medium) {
+                        Image(systemName: "person.2")
+                            .font(.title2.weight(.medium))
+                            .foregroundStyle(FiveQColor.action)
+                            .frame(width: 56, height: 56)
+                            .background(FiveQColor.wash, in: .circle)
+                            .accessibilityHidden(true)
+                        Text(kind.emptyMessage)
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                            .foregroundStyle(FiveQColor.ink)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 20)
+                    .allowsHitTesting(false)
+                }
+            }
+        }
         .fiveQScreenBackground()
         .navigationTitle(kind.title)
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: profileID) {
             await model.load(profileID: profileID, kind: kind)
         }
         .refreshable {
             await model.load(profileID: profileID, kind: kind)
         }
+    }
+}
+
+private struct ProfileConnectionCard: View {
+    let profile: ProfileSummary
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: FiveQSpacing.small))
+            : AnyLayout(HStackLayout(spacing: 14))
+        HStack(spacing: FiveQSpacing.small) {
+            layout {
+                FiveQAvatar(imageURL: profile.avatarURL, name: profile.displayName, size: 52)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
+                    Text(profile.displayName)
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .foregroundStyle(FiveQColor.ink)
+                    Text("@\(profile.handle)")
+                        .font(.subheadline)
+                        .foregroundStyle(FiveQColor.secondary)
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.forward")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(FiveQColor.action)
+                .accessibilityHidden(true)
+        }
+        .fiveQCard()
+        .contentShape(.rect(cornerRadius: FiveQRadius.large))
     }
 }
 
@@ -646,6 +700,7 @@ struct EditProfileView: View {
     @State private var handle: String
     @State private var displayName: String
     @State private var bio: String
+    @FocusState private var focusedProfileField: ProfileEditorCard.Field?
     @State private var avatarJPEGData: Data?
     @State private var isLoadingPhoto = false
     private let avatarURL: URL?
@@ -669,7 +724,8 @@ struct EditProfileView: View {
                         bio: $bio,
                         avatarJPEGData: $avatarJPEGData,
                         isLoadingPhoto: $isLoadingPhoto,
-                        avatarURL: avatarURL
+                        avatarURL: avatarURL,
+                        focusedField: $focusedProfileField
                     )
                     .disabled(session.isWorking)
 
@@ -682,6 +738,7 @@ struct EditProfileView: View {
                     }
 
                     Button {
+                        focusedProfileField = nil
                         Task {
                             if await session.updateProfile(
                                 profileInput,

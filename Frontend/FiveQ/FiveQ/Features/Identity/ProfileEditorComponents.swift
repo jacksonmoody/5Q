@@ -39,12 +39,15 @@ private extension View {
 }
 
 struct ProfileEditorCard: View {
+    enum Field: Hashable { case handle, displayName, bio }
+
     @Binding var handle: String
     @Binding var displayName: String
     @Binding var bio: String
     @Binding var avatarJPEGData: Data?
     @Binding var isLoadingPhoto: Bool
     let avatarURL: URL?
+    @FocusState.Binding var focusedField: Field?
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var photoMessage: String?
 
@@ -59,6 +62,7 @@ struct ProfileEditorCard: View {
                         .foregroundStyle(FiveQColor.secondary)
                         .accessibilityHidden(true)
                     TextField("your_handle", text: $handle)
+                        .focused($focusedField, equals: .handle)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.username)
@@ -74,6 +78,7 @@ struct ProfileEditorCard: View {
             VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                 fieldLabel("Display name")
                 TextField("Your preferred name", text: $displayName)
+                    .focused($focusedField, equals: .displayName)
                     .textContentType(.name)
                     .profileField()
                     .accessibilityLabel("Display name")
@@ -94,6 +99,7 @@ struct ProfileEditorCard: View {
                         .foregroundStyle(bioMessageColor)
                 }
                 TextField("A little about you (optional)", text: $bio, axis: .vertical)
+                    .focused($focusedField, equals: .bio)
                     .lineLimit(3 ... 6)
                     .padding(.vertical, 12)
                     .profileField()

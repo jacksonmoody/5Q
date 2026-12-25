@@ -172,11 +172,29 @@ final class SocialUITests: XCTestCase {
         add(attachment)
     }
 
+    func testEmptyConnections() {
+        let app = launch()
+        tap(app.buttons["Me"].firstMatch)
+        tap(app.buttons["profile.metric.followers"])
+        XCTAssertTrue(app.staticTexts["No followers yet"].waitForExistence(timeout: 6))
+        captureLayout("EmptyFollowers", app)
+        app.goBack()
+        tap(app.buttons["profile.metric.following"])
+        tap(app.buttons["connections.camera_friend"])
+        tap(app.buttons["profile.metric.following"])
+        XCTAssertTrue(app.staticTexts["Not following anyone yet"].waitForExistence(timeout: 6))
+        captureLayout("EmptyFollowing", app)
+    }
+
     func testConnectionsAndFollow() {
         let app = launch()
         tap(app.buttons["Me"].firstMatch)
         tap(app.buttons["profile.metric.following"])
-        tap(app.buttons["connections.camera_friend"])
+        let friend = app.buttons["connections.camera_friend"]
+        XCTAssertTrue(friend.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertEqual(friend.label, "Camera Friend, @camera_friend")
+        captureLayout("Following", app)
+        friend.tap()
         let ask = app.buttons["profile.ask"]
         XCTAssertTrue(ask.waitForExistence(timeout: 6))
         tap(app.buttons["profile.unfollow"])
@@ -187,7 +205,11 @@ final class SocialUITests: XCTestCase {
         tap(app.navigationBars["Ask a Question"].buttons["Cancel"])
         XCTAssertTrue(app.textViews["ask.question"].waitForNonExistence(timeout: 6))
         tap(app.buttons["profile.metric.followers"])
-        tap(app.buttons["connections.fiveq_member"])
+        let member = app.buttons["connections.fiveq_member"]
+        XCTAssertTrue(member.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertEqual(member.label, "FiveQ Member, @fiveq_member")
+        captureLayout("Followers", app)
+        member.tap()
         XCTAssertTrue(app.navigationBars["@fiveq_member"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["profile.follow"].exists)
         XCTAssertFalse(ask.exists)

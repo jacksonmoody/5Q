@@ -575,6 +575,7 @@ struct OnboardingView: View {
     @State private var avatarJPEGData: Data?
     @State private var isLoadingPhoto = false
     @State private var step: Step
+    @FocusState private var focusedProfileField: ProfileEditorCard.Field?
 
     init(
         session: SessionController,
@@ -660,7 +661,6 @@ struct OnboardingView: View {
                         alignment: .top
                     )
                 }
-                .id(step)
                 .scrollDismissesKeyboard(.interactively)
             }
             .fiveQScreenBackground()
@@ -707,7 +707,8 @@ struct OnboardingView: View {
                 bio: $bio,
                 avatarJPEGData: $avatarJPEGData,
                 isLoadingPhoto: $isLoadingPhoto,
-                avatarURL: session.onboardingProfile?.avatarURL
+                avatarURL: session.onboardingProfile?.avatarURL,
+                focusedField: $focusedProfileField
             )
             .disabled(session.isWorking)
 
@@ -720,6 +721,7 @@ struct OnboardingView: View {
             }
 
             Button {
+                focusedProfileField = nil
                 Task {
                     if await session.saveOnboardingProfile(
                         profileInput,
