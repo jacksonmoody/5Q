@@ -39,9 +39,19 @@ extension CameraCaptureError: LocalizedError {
 
 public final class CameraPreviewSource: @unchecked Sendable {
     public let session: AVCaptureSession
+    public let device: AVCaptureDevice
+    public let canFlip: Bool
 
-    init(session: AVCaptureSession) {
+    init(session: AVCaptureSession, device: AVCaptureDevice) {
         self.session = session
+        self.device = device
+        canFlip = Self.otherCamera(for: device) != nil
+    }
+
+    fileprivate static func otherCamera(for device: AVCaptureDevice) -> AVCaptureDevice? {
+        guard device.position == .front || device.position == .back else { return nil }
+        let position: AVCaptureDevice.Position = device.position == .front ? .back : .front
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
     }
 }
 
@@ -60,27 +70,54 @@ public actor CameraCaptureService: CameraCaptureServicing {
     private let session = AVCaptureSession()
     private let movieOutput = AVCaptureMovieFileOutput()
     private let recordingDelegate = MovieRecordingDelegate()
-    private var isConfigured = false
+    private var cameraInput: AVCaptureDeviceInput?
+    private var rotation: AVCaptureDevice.RotationCoordinator?
     private var activeDestination: URL?
     private var isFinishingRecording = false
     private var activeSessionOwnerID: UUID?
+    #if os(iOS)
+    private var previousHapticSetting: Bool?
+    #endif
 
     public init() {}
 
     public func prepare(position: CameraPosition = .front) async throws -> CameraPreviewSource {
         guard AVCaptureDevice.default(for: .video) != nil else { throw CameraCaptureError.cameraUnavailable }
         try await requireAuthorization()
-        if !isConfigured {
+        if cameraInput == nil {
             try configure(position: position)
-            isConfigured = true
         }
-        return CameraPreviewSource(session: session)
+        guard let cameraInput else { throw CameraCaptureError.cameraUnavailable }
+        return CameraPreviewSource(session: session, device: cameraInput.device)
+    }
+
+    /// Keep the microphone, output and preview session connected while changing lenses.
+    public func flipCamera(ownerID: UUID) throws -> CameraPreviewSource {
+        guard activeSessionOwnerID == ownerID, session.isRunning, let current = cameraInput,
+              let next = CameraPreviewSource.otherCamera(for: current.device) else {
+            throw CameraCaptureError.cameraUnavailable
+        }
+        guard activeDestination == nil, !movieOutput.isRecording, !isFinishingRecording else {
+            throw CameraCaptureError.alreadyRecording
+        }
+        let replacement = try AVCaptureDeviceInput(device: next)
+        session.beginConfiguration()
+        session.removeInput(current)
+        guard session.canAddInput(replacement) else {
+            session.addInput(current)
+            session.commitConfiguration()
+            throw CameraCaptureError.cannotAddInput
+        }
+        session.addInput(replacement)
+        cameraInput = replacement
+        rotation = AVCaptureDevice.RotationCoordinator(device: next, previewLayer: nil)
+        session.commitConfiguration()
+        return CameraPreviewSource(session: session, device: next)
     }
 
     public func startSession() {
         activeSessionOwnerID = nil
-        guard isConfigured, !session.isRunning else { return }
-        session.startRunning()
+        startIfNeeded()
     }
 
     public func stopSession() async {
@@ -90,9 +127,20 @@ public actor CameraCaptureService: CameraCaptureServicing {
     }
 
     public func startSession(ownerID: UUID) {
-        guard isConfigured else { return }
+        guard cameraInput != nil else { return }
         activeSessionOwnerID = ownerID
-        guard !session.isRunning else { return }
+        startIfNeeded()
+    }
+
+    private func startIfNeeded() {
+        guard cameraInput != nil, !session.isRunning else { return }
+        #if os(iOS)
+        let audio = AVAudioSession.sharedInstance()
+        previousHapticSetting = audio.allowHapticsAndSystemSoundsDuringRecording
+        try? audio.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
+        try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        try? audio.setActive(true)
+        #endif
         session.startRunning()
     }
 
@@ -104,22 +152,33 @@ public actor CameraCaptureService: CameraCaptureServicing {
     }
 
     private func stopIfUnowned() {
-        guard activeSessionOwnerID == nil, session.isRunning else { return }
-        session.stopRunning()
+        guard activeSessionOwnerID == nil else { return }
+        if session.isRunning { session.stopRunning() }
         #if os(iOS)
         let audio = AVAudioSession.sharedInstance()
+        if let previousHapticSetting {
+            try? audio.setAllowHapticsAndSystemSoundsDuringRecording(previousHapticSetting)
+            self.previousHapticSetting = nil
+        }
         if audio.category == .playAndRecord || audio.category == .record {
             try? audio.setActive(false, options: .notifyOthersOnDeactivation)
         }
         #endif
     }
 
-    public func startRecording(to destinationURL: URL) throws {
-        try startRecording(to: destinationURL, limitMilliseconds: nil)
+    public func startRecording(to destinationURL: URL) async throws {
+        try await startRecording(to: destinationURL, limitMilliseconds: nil)
     }
 
-    public func startRecording(to destinationURL: URL, limitMilliseconds: Int?) throws {
-        guard isConfigured, session.isRunning else { throw CameraCaptureError.cameraUnavailable }
+    public func startRecording(
+        to destinationURL: URL,
+        limitMilliseconds: Int?,
+        startFeedback: (@MainActor @Sendable () async -> Void)? = nil
+    ) async throws {
+        guard cameraInput != nil, session.isRunning,
+              let connection = movieOutput.connection(with: .video), connection.isActive else {
+            throw CameraCaptureError.cameraUnavailable
+        }
         guard movieOutput.connection(with: .audio)?.isActive == true else {
             throw CameraCaptureError.microphoneUnavailable
         }
@@ -130,25 +189,40 @@ public actor CameraCaptureService: CameraCaptureServicing {
             throw CameraCaptureError.destinationExists
         }
 
-        if let connection = movieOutput.connection(with: .video) {
-            if connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
-            #if os(iOS) || targetEnvironment(macCatalyst) || os(tvOS)
-            if movieOutput.availableVideoCodecTypes.contains(.h264) {
-                movieOutput.setOutputSettings(
-                    [AVVideoCodecKey: AVVideoCodecType.h264],
-                    for: connection
-                )
-            }
-            #endif
+        let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
+        if connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
         }
+        // Mirror the selfie preview only. Text in the saved movie must read normally.
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+        #if os(iOS) || targetEnvironment(macCatalyst) || os(tvOS)
+        if movieOutput.availableVideoCodecTypes.contains(.h264) {
+            movieOutput.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
+        }
+        #endif
         movieOutput.maxRecordedDuration = limitMilliseconds.map {
             CMTime(value: Int64($0), timescale: 1_000)
         } ?? .invalid
         activeDestination = destinationURL
-        recordingDelegate.begin(expectedURL: destinationURL)
-        movieOutput.startRecording(to: destinationURL, recordingDelegate: recordingDelegate)
+        let started = await withCheckedContinuation { continuation in
+            recordingDelegate.begin(expectedURL: destinationURL, pauseForCue: startFeedback != nil, start: continuation)
+            movieOutput.startRecording(to: destinationURL, recordingDelegate: recordingDelegate)
+        }
+        guard activeDestination == destinationURL else { throw CameraCaptureError.notRecording }
+        guard started else {
+            // A failed start can skip both the start and pause callbacks.
+            // Collect the failure here so the next recording isn't blocked.
+            _ = try await stopRecording()
+            throw CameraCaptureError.recordingFailed
+        }
+        if let startFeedback, !recordingDelegate.hasFinished {
+            await startFeedback()
+            guard activeDestination == destinationURL else { throw CameraCaptureError.notRecording }
+            if !recordingDelegate.hasFinished { movieOutput.resumeRecording() }
+        }
     }
 
     /// A duration limit or an interruption can finish the file before the
@@ -210,6 +284,9 @@ public actor CameraCaptureService: CameraCaptureServicing {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .high
+        #if os(iOS)
+        session.automaticallyConfiguresApplicationAudioSession = false
+        #endif
 
         let avPosition: AVCaptureDevice.Position = position == .front ? .front : .back
         let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: avPosition)
@@ -242,6 +319,8 @@ public actor CameraCaptureService: CameraCaptureServicing {
             throw CameraCaptureError.cannotAddOutput
         }
         session.addOutput(movieOutput)
+        self.cameraInput = cameraInput
+        rotation = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
     }
 }
 
@@ -250,15 +329,19 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
     private var continuation: CheckedContinuation<URL, any Error>?
     private var expectedURL: URL?
     private var didStart = false
+    private var pauseForCue = false
+    private var start: CheckedContinuation<Bool, Never>?
     private var completedResult: Result<URL, any Error>?
 
     var hasFinished: Bool {
         lock.withLock { completedResult != nil }
     }
 
-    func begin(expectedURL: URL) {
+    func begin(expectedURL: URL, pauseForCue: Bool, start: CheckedContinuation<Bool, Never>) {
         lock.lock()
         self.expectedURL = expectedURL
+        self.pauseForCue = pauseForCue
+        self.start = start
         didStart = false
         completedResult = nil
         lock.unlock()
@@ -292,8 +375,33 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
         lock.lock()
         didStart = true
         let shouldStop = continuation != nil
+        let shouldPause = pauseForCue
         lock.unlock()
-        if shouldStop { output.stopRecording() }
+        if shouldStop {
+            output.stopRecording()
+        } else if shouldPause {
+            // Start feedback only once the writer is active, with both video
+            // and audio paused so the cue isn't part of the answer.
+            output.pauseRecording()
+        } else {
+            acknowledgeStart()
+        }
+    }
+
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didPauseRecordingTo fileURL: URL,
+        from connections: [AVCaptureConnection]
+    ) {
+        acknowledgeStart()
+    }
+
+    private func acknowledgeStart() {
+        let waiting = lock.withLock {
+            defer { start = nil }
+            return start
+        }
+        waiting?.resume(returning: true)
     }
 
     func fileOutput(
@@ -315,10 +423,20 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
             result = .success(outputFileURL)
         }
         let continuation = self.continuation
+        let pendingStart = start
+        start = nil
         if continuation == nil { completedResult = result }
         self.continuation = nil
         lock.unlock()
 
+        // An automatic finish may beat the pause callback. Keep a valid
+        // short take available for collection, but never play a late start cue.
+        if let pendingStart {
+            switch result {
+            case .success: pendingStart.resume(returning: true)
+            case .failure: pendingStart.resume(returning: false)
+            }
+        }
         continuation?.resume(with: result)
     }
 }

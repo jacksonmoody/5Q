@@ -919,6 +919,8 @@ struct CameraRecorderView: View {
     @State private var cameraMessage: String?
     @State private var isPreparing = true
     @State private var isProcessing = false
+    @State private var isFlipping = false
+    @State private var feedbackCount = 0
     @State private var processingMessage = "Saving…"
     @State private var sessionOwnerID = UUID()
 
@@ -927,7 +929,7 @@ struct CameraRecorderView: View {
             ZStack {
                 (preview == nil ? FiveQColor.canvas : Color.black).ignoresSafeArea()
                 if let preview {
-                    CapturePreview(session: preview.session).ignoresSafeArea()
+                    CapturePreview(source: preview).ignoresSafeArea()
                 } else if let cameraMessage {
                     ContentUnavailableView {
                         Label("Recording Unavailable", systemImage: "video.slash")
@@ -973,6 +975,7 @@ struct CameraRecorderView: View {
             .safeAreaInset(edge: .bottom) {
                 recorderControls
             }
+            .sensoryFeedback(.impact(weight: .medium), trigger: feedbackCount)
             .task { await prepareCamera() }
             .task(id: isRecording) {
                 while isRecording, !Task.isCancelled {
@@ -1009,26 +1012,28 @@ struct CameraRecorderView: View {
             Button {
                 Task { await cancel() }
             } label: {
-                Label("Cancel", systemImage: "xmark")
+                Label("Back", systemImage: "chevron.backward")
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, FiveQSpacing.medium)
                     .frame(minHeight: 48)
                     .background(.regularMaterial, in: Capsule())
             }
             .buttonStyle(.plain)
             .foregroundStyle(FiveQColor.ink)
-            .disabled(isProcessing)
+            .disabled(isProcessing || isFlipping)
             .accessibilityIdentifier("creator.cancelCapture")
-
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if isProcessing {
-                ProgressView(processingMessage)
-                    .tint(FiveQColor.action)
-                    .foregroundStyle(FiveQColor.ink)
-                    .padding(.horizontal, FiveQSpacing.medium)
-                    .frame(minHeight: 48)
-                    .background(.regularMaterial, in: Capsule())
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(FiveQColor.ink)
+                    .frame(width: 48, height: 48)
+                    .background(.regularMaterial, in: Circle())
+                    .frame(width: 72, height: 72)
+                    .accessibilityLabel(processingMessage)
             } else if preview != nil {
                 Button {
                     Task { await toggleRecording() }
@@ -1050,11 +1055,45 @@ struct CameraRecorderView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .disabled(isFlipping)
                 .accessibilityLabel(isRecording ? "Stop recording" : "Record")
+                .accessibilityIdentifier("creator.capture")
+            }
+
+            if let preview {
+                Button {
+                    Task { await flipCamera() }
+                } label: {
+                    Image(systemName: "camera.rotate.fill")
+                        .font(.title3)
+                        .foregroundStyle(FiveQColor.ink)
+                        .frame(width: 48, height: 48)
+                        .background(.regularMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("creator.flipCamera")
+                .accessibilityLabel("Flip camera")
+                .accessibilityValue(preview.device.position == .front ? "Front camera" : "Back camera")
+                .disabled(!preview.canFlip || isRecording || isProcessing || isFlipping)
+                .opacity(preview.canFlip ? 1 : 0)
+                .accessibilityHidden(!preview.canFlip)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .padding(.horizontal, FiveQSpacing.large)
         .padding(.vertical, FiveQSpacing.small)
+    }
+
+    private func flipCamera() async {
+        guard !isRecording, !isProcessing, !isFlipping, preview?.canFlip == true else { return }
+        isFlipping = true
+        defer { isFlipping = false }
+        do {
+            preview = try await service.flipCamera(ownerID: sessionOwnerID)
+            cameraMessage = nil
+        } catch {
+            cameraMessage = "Couldn’t switch cameras. Try again."
+        }
     }
 
     private func prepareCamera() async {
@@ -1101,8 +1140,8 @@ struct CameraRecorderView: View {
     }
 
     private func cancel() async {
-        guard !isProcessing else { return }
-        processingMessage = "Canceling…"
+        guard !isProcessing, !isFlipping else { return }
+        processingMessage = "Going back…"
         isProcessing = true
         defer { isProcessing = false }
         await service.cancelRecording()
@@ -1112,7 +1151,7 @@ struct CameraRecorderView: View {
     }
 
     private func toggleRecording() async {
-        guard !isProcessing else { return }
+        guard !isProcessing, !isFlipping else { return }
         processingMessage = isRecording ? "Saving…" : "Starting…"
         isProcessing = true
         defer { isProcessing = false }
@@ -1120,12 +1159,15 @@ struct CameraRecorderView: View {
             if isRecording {
                 let url = try await service.stopRecording()
                 isRecording = false
+                await playFeedback(.end)
                 let shouldDismiss = await completion(url)
                 await finishIfNeeded(shouldDismiss)
             } else {
                 let destination = FileManager.default.temporaryDirectory
                     .appendingPathComponent("\(UUID().uuidString).mov")
-                try await service.startRecording(to: destination, limitMilliseconds: prompt.limitMilliseconds)
+                try await service.startRecording(to: destination, limitMilliseconds: prompt.limitMilliseconds) {
+                    await playFeedback(.start)
+                }
                 elapsedMilliseconds = 0
                 cameraMessage = nil
                 isRecording = true
@@ -1137,6 +1179,16 @@ struct CameraRecorderView: View {
         }
     }
 
+    private func playFeedback(_ cue: RecordingCue) async {
+        feedbackCount += 1
+        guard let url = cue.url, let player = try? AVAudioPlayer(contentsOf: url), player.play() else { return }
+        // Keep the file paused (or the session alive at the end) until the
+        // sound clears the output route. Never switch to a playback category.
+        let latency = AVAudioSession.sharedInstance().outputLatency
+        try? await Task.sleep(for: .seconds(player.duration + latency + 0.03))
+        player.stop()
+    }
+
     private func finishIfNeeded(_ shouldDismiss: Bool) async {
         guard shouldDismiss else { return }
         await service.stopSession(ownerID: sessionOwnerID)
@@ -1144,20 +1196,34 @@ struct CameraRecorderView: View {
     }
 }
 
+enum RecordingCue: String {
+    case start = "RecordStart"
+    case end = "RecordEnd"
+
+    var url: URL? {
+        Bundle.main.url(forResource: rawValue, withExtension: "wav")
+            ?? Bundle.main.url(forResource: rawValue, withExtension: "wav", subdirectory: "Sounds")
+    }
+}
+
 private struct CapturePreview: UIViewRepresentable {
-    let session: AVCaptureSession
+    let source: CameraPreviewSource
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
-        view.previewLayer.session = session
+        view.connect(source)
         return view
     }
 
     func updateUIView(_ uiView: PreviewView, context: Context) {
-        uiView.previewLayer.session = session
+        uiView.connect(source)
     }
 
     final class PreviewView: UIView {
+        private var source: CameraPreviewSource?
+        private var rotation: AVCaptureDevice.RotationCoordinator?
+        private var observation: NSKeyValueObservation?
+
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var previewLayer: AVCaptureVideoPreviewLayer {
             layer as! AVCaptureVideoPreviewLayer
@@ -1166,6 +1232,30 @@ private struct CapturePreview: UIViewRepresentable {
         override init(frame: CGRect) {
             super.init(frame: frame)
             previewLayer.videoGravity = .resizeAspectFill
+        }
+
+        func connect(_ source: CameraPreviewSource) {
+            guard self.source !== source else { return }
+            self.source = source
+            if previewLayer.session !== source.session { previewLayer.session = source.session }
+            let coordinator = AVCaptureDevice.RotationCoordinator(device: source.device, previewLayer: previewLayer)
+            rotation = coordinator
+            observation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) {
+                @Sendable [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.alignPreview() }
+            }
+        }
+
+        private func alignPreview() {
+            guard let connection = previewLayer.connection, let rotation else { return }
+            let angle = rotation.videoRotationAngleForHorizonLevelPreview
+            if connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = source?.device.position == .front
+            }
         }
 
         required init?(coder: NSCoder) { nil }
