@@ -6,7 +6,7 @@ import UserNotifications
 @testable import FiveQ
 
 @MainActor
-@Test("An unavailable push service can recover on the next registration for the same token")
+@Test("Returning to 5Q retries failed registration with the same token without duplicating a success")
 func unavailablePushRegistrationRetries() async {
     let api = InstallationProbe(rejectFirstRegistration: true)
     let push = PushRegistrationController(
@@ -17,10 +17,65 @@ func unavailablePushRegistrationRetries() async {
     await push.setAuthenticated(true)
     await push.receiveDeviceToken(device)
     #expect(push.message != nil)
-    await push.restoreIfAuthorized()
+    await push.refreshOnForeground()
     #expect(push.message == nil)
     await push.receiveDeviceToken(device)
+    await push.refreshOnForeground()
     #expect(await api.completed == [.put, .put])
+}
+
+@MainActor
+@Test("Foreground permission changes remove and restore a production installation only while signed in")
+func foregroundPushPermissionChanges() async {
+    let api = InstallationProbe()
+    @MainActor final class Settings {
+        var status: UNAuthorizationStatus = .authorized
+        var tokenRequests = 0
+    }
+    let settings = Settings()
+    let push = PushRegistrationController(
+        profiles: RESTRepository(api: api), environment: .production,
+        notificationStatus: { settings.status }, requestDeviceToken: { settings.tokenRequests += 1 }
+    )
+    await push.refreshOnForeground()
+    await push.setAuthenticated(true)
+    await push.receiveDeviceToken(Data(repeating: 4, count: 32))
+    settings.status = .denied
+    await push.refreshOnForeground()
+    await push.refreshOnForeground()
+    #expect(push.authorizationStatus == .denied)
+    #expect(await api.completed == [.put, .delete])
+    settings.status = .authorized
+    await push.refreshOnForeground()
+    #expect(await api.completed == [.put, .delete, .put])
+    await push.setAuthenticated(false)
+    await push.refreshOnForeground()
+    #expect(settings.tokenRequests == 2)
+    #expect(await api.completed == [.put, .delete, .put, .delete])
+}
+
+@MainActor
+@Test("A slow permission check cannot undo a newer denial after returning from Settings")
+func foregroundPushRejectsStalePermission() async throws {
+    let api = InstallationProbe()
+    let settings = DelayedNotificationSettings()
+    let push = PushRegistrationController(
+        profiles: RESTRepository(api: api), environment: .production,
+        notificationStatus: { await settings.status() },
+        requestDeviceToken: { Issue.record("Stale permission triggered APNs registration") }
+    )
+    await push.receiveDeviceToken(Data(repeating: 3, count: 32))
+    let firstCheck = Task { await push.setAuthenticated(true) }
+    let deadline = Date.now.addingTimeInterval(3)
+    while settings.pending == nil, Date.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let pending = try #require(settings.pending)
+    await push.refreshOnForeground()
+    pending.resume(returning: .authorized)
+    await firstCheck.value
+    #expect(push.authorizationStatus == .denied)
+    #expect(await api.completed == [.delete])
 }
 
 @MainActor

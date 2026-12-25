@@ -129,7 +129,12 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, configurationError == nil else { return }
             peopleSuggestions.refreshAuthorization()
-            Task { await session.ensureFreshSession() }
+            let profileID = session.authenticatedProfile?.id
+            Task {
+                await session.ensureFreshSession()
+                guard let profileID, session.authenticatedProfile?.id == profileID else { return }
+                await dependencies.push.refreshOnForeground()
+            }
         }
         .onChange(of: session.authenticatedProfile?.id, initial: true) { oldID, newID in
             guard signedInDependencies?.persistence.ownerProfileID != newID else { return }
@@ -140,6 +145,12 @@ struct ContentView: View {
                 scoped.persistence = dependencies.persistence.scoped(to: profileID)
                 scoped.likes = ReelLikes()
                 return scoped
+            }
+            // Presenting a full-screen editor or video can hide the tabs.
+            // Only an account change should attach or detach the installation.
+            Task {
+                guard session.authenticatedProfile?.id == newID else { return }
+                await dependencies.push.setAuthenticated(newID != nil)
             }
         }
     }
@@ -201,12 +212,6 @@ private struct MainTabView: View {
             selectedTab = .home
         }
         .task { await session.ensureFreshSession() }
-        .task {
-            await dependencies.push.setAuthenticated(true)
-        }
-        .onDisappear {
-            Task { await dependencies.push.setAuthenticated(false) }
-        }
     }
 
     @ViewBuilder

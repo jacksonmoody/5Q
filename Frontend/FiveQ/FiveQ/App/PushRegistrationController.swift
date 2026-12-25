@@ -16,6 +16,7 @@ final class PushRegistrationController {
     private var deviceToken: String?
     private var isAuthenticated = false
     private var sessionID = UUID()
+    private var permissionCheckID = UUID()
     private var desiredInstallation: Installation?
     private var installationTask: Task<Void, Never>?
 
@@ -49,11 +50,21 @@ final class PushRegistrationController {
         }
     }
 
+    func refreshOnForeground() async {
+        // Returning from Settings can change permission. Never restart a
+        // registration while Sign Out is still removing the installation.
+        guard isAuthenticated else { return }
+        await restoreIfAuthorized()
+    }
+
     func restoreIfAuthorized() async {
         let id = sessionID
         let wasAuthenticated = isAuthenticated
+        let checkID = UUID()
+        permissionCheckID = checkID
         let status = await notificationStatus()
-        guard sessionID == id, isAuthenticated == wasAuthenticated, !Task.isCancelled else { return }
+        guard permissionCheckID == checkID, sessionID == id,
+              isAuthenticated == wasAuthenticated, !Task.isCancelled else { return }
         authorizationStatus = status
         if canRegister {
             requestDeviceToken()
@@ -92,7 +103,7 @@ final class PushRegistrationController {
             message = nil
             await reconcile(.removed)
         } else {
-            // Sign Out and the disappearing tab view may both request detachment.
+            // Sign Out and the change in session state can both request detachment.
             await installationTask?.value
         }
     }
@@ -143,7 +154,7 @@ final class PushRegistrationController {
                 guard sessionID == id, desiredInstallation == desired else { return }
                 desiredInstallation = nil
                 if case .registered = desired {
-                    message = "Push registration will retry on the next launch."
+                    message = "We’ll retry notifications when you return to 5Q."
                 }
             }
         }
