@@ -720,64 +720,63 @@ private struct CreatorPreviewView: View {
     @State private var message: String?
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             Color.black.ignoresSafeArea()
-            Group {
-                if let player {
-                    FullScreenVideo(player: player)
-                        .ignoresSafeArea()
-                        .onAppear { playPreview() }
-                        .onChange(of: player.isMuted) { _, _ in
-                            playback.syncPreviewMute(from: player, active: scenePhase == .active)
-                        }
-                } else if let message {
-                    FiveQEmptyStateView(
-                        title: "Preview Unavailable",
-                        message: message,
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .background(FiveQColor.canvas)
-                } else {
-                    ProgressView("Preparing preview…")
-                        .tint(.white)
-                        .foregroundStyle(.white)
+            if let player {
+                FullScreenVideo(player: player)
+                    .ignoresSafeArea()
+                    .onAppear { playPreview() }
+                    .onChange(of: player.isMuted) { _, _ in
+                        playback.syncPreviewMute(from: player, active: scenePhase == .active)
+                    }
+            } else {
+                VStack(spacing: FiveQSpacing.medium) {
+                    if let message {
+                        FiveQEmptyStateView(
+                            title: "Preview Unavailable",
+                            message: message,
+                            systemImage: "exclamationmark.triangle"
+                        )
+                    } else {
+                        ProgressView("Preparing preview…")
+                            .tint(.white)
+                            .foregroundStyle(.white)
+                    }
+                    Button("Back to Editor") { dismiss() }
+                        .buttonStyle(.glass)
+                        .foregroundStyle(message == nil ? Color.white : FiveQColor.ink)
+                        .accessibilityIdentifier("preview.cancel")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(message == nil ? Color.black : FiveQColor.canvas)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .task {
-                do {
-                    let built = try await builder.build(recipe: recipe)
-                    try Task.checkCancellation()
-                    let item = AVPlayerItem(asset: built.composition)
-                    item.videoComposition = built.videoComposition
-                    item.audioMix = built.audioMix
-                    player = playback.fullScreenPlayer(for: item)
-                } catch {
-                    message = (error as? LocalizedError)?.errorDescription ?? "The composition could not be built."
-                }
+        }
+        .task {
+            do {
+                let built = try await builder.build(recipe: recipe)
+                try Task.checkCancellation()
+                let item = AVPlayerItem(asset: built.composition)
+                item.videoComposition = built.videoComposition
+                item.audioMix = built.audioMix
+                player = playback.fullScreenPlayer(for: item)
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription ?? "The composition could not be built."
             }
-            .onChange(of: scenePhase) { oldPhase, phase in
-                if phase == .active {
-                    playPreview()
-                } else if oldPhase == .active, let player {
-                    shouldResume = player.rate > 0
-                    player.pause()
-                    PlaybackAudioSession.end()
-                }
-            }
-            .onDisappear {
-                shouldResume = false
-                player?.pause()
-                player = nil
+        }
+        .onChange(of: scenePhase) { oldPhase, phase in
+            if phase == .active {
+                playPreview()
+            } else if oldPhase == .active, let player {
+                shouldResume = player.rate > 0
+                player.pause()
                 PlaybackAudioSession.end()
             }
-
-            Button("Close", systemImage: "xmark") { dismiss() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .accessibilityIdentifier("preview.close")
-                .padding(FiveQSpacing.medium)
+        }
+        .onDisappear {
+            shouldResume = false
+            player?.pause()
+            player = nil
+            PlaybackAudioSession.end()
         }
         .statusBarHidden()
     }

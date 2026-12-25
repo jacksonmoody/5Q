@@ -66,6 +66,29 @@ final class CreatorUITests: XCTestCase {
         return app
     }
 
+    func testPreviewUsesNativeClose() throws {
+        let app = try openEditor()
+        for _ in 0..<2 {
+            tap(app.buttons["creator.preview"])
+            Thread.sleep(forTimeInterval: 4)
+            captureScreen("Preview playing", in: app)
+            dismissPreview(in: app)
+        }
+    }
+
+    private func dismissPreview(in app: XCUIApplication) {
+        XCTAssertFalse(app.buttons["preview.close"].exists)
+        XCTAssertTrue(app.buttons["preview.cancel"].waitForNonExistence(timeout: 8))
+        let close = app.buttons["Close Button"]
+        if !close.exists || !close.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        }
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        captureScreen("Preview controls", in: app)
+        close.tap()
+        XCTAssertTrue(app.buttons["creator.preview"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testPhoneEditorPanels() throws {
         try runEditorPanels(appearance: "light")
     }
@@ -158,10 +181,9 @@ final class CreatorUITests: XCTestCase {
         tap(app.buttons["Move Forward"])
         XCTAssertTrue(app.buttons["creator.timeline.clip.2"].wait(for: \.isSelected, toEqual: true, timeout: 5))
         tap(app.buttons["creator.preview"])
-        let close = app.buttons["preview.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 1)
         capture("preview")
-        tap(close)
+        dismissPreview(in: app)
         tap(app.buttons["creator.publish"])
         XCTAssertTrue(app.buttons["Publish Video"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(app.staticTexts["Publish to 5Q?"].exists)
@@ -261,12 +283,9 @@ final class CreatorUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2.5)
         tap(play)
         tap(app.buttons["creator.preview"])
-        let close = app.buttons["preview.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["Preview Unavailable"].exists)
         Thread.sleep(forTimeInterval: 12.5)
         XCTAssertFalse(app.staticTexts["Preview Unavailable"].exists)
-        tap(close)
+        dismissPreview(in: app)
         tap(app.buttons["creator.publish"])
         let confirm = app.buttons["Publish Video"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
