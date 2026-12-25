@@ -1,4 +1,3 @@
-@preconcurrency import AVFoundation
 import FiveQMedia
 import Foundation
 import Testing
@@ -7,17 +6,13 @@ import Testing
 @MainActor
 @Suite("Recording controls")
 struct RecordingControlsTests {
-    @Test("The two recording cues are distinct, short audio resources in the app")
-    func bundledCues() throws {
-        let start = try #require(RecordingCue.start.url)
-        let end = try #require(RecordingCue.end.url)
-        let startData = try Data(contentsOf: start)
-        let endData = try Data(contentsOf: end)
-        #expect(startData != endData)
-        for url in [start, end] {
-            let file = try AVAudioFile(forReading: url)
-            let seconds = Double(file.length) / file.processingFormat.sampleRate
-            #expect(seconds > 0 && seconds < 1)
+    @Test("The iOS video start and stop cues release the recorder even when audio is unavailable")
+    func systemVideoCues() async {
+        #expect(RecordingCue.start.rawValue == 1117)
+        #expect(RecordingCue.end.rawValue == 1118)
+        for cue in [RecordingCue.start, .end] {
+            let elapsed = await ContinuousClock().measure { await cue.play() }
+            #expect(elapsed < .seconds(2))
         }
     }
 

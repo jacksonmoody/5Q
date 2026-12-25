@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AVKit
+import AudioToolbox
 import CoreTransferable
 import FiveQDesign
 import FiveQDomain
@@ -1181,12 +1182,7 @@ struct CameraRecorderView: View {
 
     private func playFeedback(_ cue: RecordingCue) async {
         feedbackCount += 1
-        guard let url = cue.url, let player = try? AVAudioPlayer(contentsOf: url), player.play() else { return }
-        // Keep the file paused (or the session alive at the end) until the
-        // sound clears the output route. Never switch to a playback category.
-        let latency = AVAudioSession.sharedInstance().outputLatency
-        try? await Task.sleep(for: .seconds(player.duration + latency + 0.03))
-        player.stop()
+        await cue.play()
     }
 
     private func finishIfNeeded(_ shouldDismiss: Bool) async {
@@ -1196,13 +1192,19 @@ struct CameraRecorderView: View {
     }
 }
 
-enum RecordingCue: String {
-    case start = "RecordStart"
-    case end = "RecordEnd"
+enum RecordingCue: SystemSoundID {
+    // iOS video camera sounds. AudioToolbox doesn't expose named constants for these IDs.
+    case start = 1117
+    case end = 1118
 
-    var url: URL? {
-        Bundle.main.url(forResource: rawValue, withExtension: "wav")
-            ?? Bundle.main.url(forResource: rawValue, withExtension: "wav", subdirectory: "Sounds")
+    func play() async {
+        // Resume capture when playback finishes. Bound the pause in case a
+        // device doesn't deliver a completion for the requested system sound.
+        let timeout = Task { try? await Task.sleep(for: .seconds(1)) }
+        AudioServicesPlaySystemSoundWithCompletion(rawValue) { @Sendable in
+            timeout.cancel()
+        }
+        await timeout.value
     }
 }
 
