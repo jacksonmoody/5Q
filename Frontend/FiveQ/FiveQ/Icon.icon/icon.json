@@ -4,6 +4,14 @@
     {
       "layers" : [
         {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "srgb:0.36863,0.69020,0.92549,1.00000"
+              }
+            }
+          ],
           "glass" : false,
           "image-name" : "logo 2.png",
           "name" : "logo 2",
