@@ -396,9 +396,13 @@ public actor MediaCompositionBuilder {
         let dissolve = 300
         for (index, chapter) in recipe.chapters.enumerated() {
             let range = timeline.chapters[index].titleRange
-            let title = CIImage(cgImage: try titleCardPreview(
-                chapter: chapter, position: index + 1, count: recipe.chapters.count
-            ))
+            let entrance = chapter.titleEntrance ?? .still
+            let card = try renderTitleCard(
+                chapter: chapter, position: index + 1, count: recipe.chapters.count,
+                collectLines: entrance == .fade
+            )
+            let title = CIImage(cgImage: card.image)
+            let reveal = TitleLineFade(lines: card.lines, lineDuration: dissolve)
             // Blend into the next question without shifting speech, cover times or
             // chapter boundaries. Keep part of even a very short answer unobscured.
             let lead: Int
@@ -408,21 +412,21 @@ public actor MediaCompositionBuilder {
                 let previous = timeline.chapters[index - 1]
                 lead = min(dissolve, previous.transitionRange.duration + previous.answerRange.duration / 2)
             }
-            let entrance = chapter.titleEntrance ?? .still
             let animated = entrance != .still
+            let fadeIn = animated ? (reveal?.duration ?? dissolve) : lead
             if animated {
                 // First bring in the card color. Animate its text against a solid
                 // background until the first frame of the answer is revealed.
                 let background = title.cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
                     .clampedToExtent().cropped(to: canvas)
                 overlays.append(FrameOverlay(
-                    image: background, range: (range.start - lead) ..< (range.start + dissolve),
+                    image: background, range: (range.start - lead) ..< (range.start + fadeIn),
                     fadeIn: lead, fadeOut: 0
                 ))
             }
             overlays.append(FrameOverlay(
                 image: title, range: (animated ? range.start : range.start - lead) ..< range.end,
-                fadeIn: animated ? dissolve : lead, fadeOut: dissolve, slide: entrance == .slide
+                fadeIn: fadeIn, fadeOut: dissolve, slide: entrance == .slide, reveal: reveal
             ))
         }
         if let start = timeline.chapters.last?.transitionRange.end, start < timeline.durationMilliseconds {
@@ -487,6 +491,13 @@ public actor MediaCompositionBuilder {
         position: Int,
         count: Int
     ) throws -> CGImage {
+        try renderTitleCard(chapter: chapter, position: position, count: count, collectLines: false).image
+    }
+
+    private static func renderTitleCard(
+        chapter: EditChapter, position: Int, count: Int, collectLines: Bool
+    ) throws -> (image: CGImage, lines: [CGRect]) {
+        var lines: [CGRect] = []
         let frame = CGRect(x: 0, y: 0, width: MediaOutputContract.width, height: MediaOutputContract.height)
         let palette = TitlePalette(theme: chapter.theme, accentColor: chapter.resolvedTitleColor)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -535,9 +546,14 @@ public actor MediaCompositionBuilder {
                 let path = CGPath(rect: rect, transform: nil)
                 context.saveGState()
                 // Keep unusual combining marks inside their own text block.
-                context.clip(to: CGRect(x: inset - 4, y: y - height / 2 - 4, width: width + 8, height: height + 8))
-                CTFrameDraw(CTFramesetterCreateFrame(setter, range, path, nil), context)
+                let block = CGRect(x: inset - 4, y: y - height / 2 - 4, width: width + 8, height: height + 8)
+                let textFrame = CTFramesetterCreateFrame(setter, range, path, nil)
+                context.clip(to: block)
+                CTFrameDraw(textFrame, context)
                 context.restoreGState()
+                if collectLines {
+                    lines.append(contentsOf: lineRegions(in: textFrame, origin: rect.origin, clip: block.integral))
+                }
                 return
             }
         }
@@ -545,6 +561,8 @@ public actor MediaCompositionBuilder {
         // of the portrait export. Keep all three lines in its central area.
         draw("QUESTION \(position) OF \(count)", font: "AvenirNext-DemiBold", size: 34,
              color: palette.secondaryText, y: frame.midY + 248, height: 54)
+        draw("@\(chapter.asker.handle)", font: "AvenirNext-Medium", size: 42,
+             color: palette.secondaryText, y: frame.midY + 184, height: 64, singleLine: true)
         let question = chapter.questionText.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         let questionFont = switch chapter.titleFont ?? .classic {
         case .classic: "AvenirNext-Bold"
@@ -554,11 +572,31 @@ public actor MediaCompositionBuilder {
         }
         draw(question, font: questionFont, size: 76,
              color: palette.primaryText, y: frame.midY, height: 276)
-        draw("@\(chapter.asker.handle)", font: "AvenirNext-Medium", size: 42,
-             color: palette.secondaryText, y: frame.midY + 184, height: 64, singleLine: true)
 
         guard let image = context.makeImage() else { throw MediaCompositionError.cannotCreateVideoComposition }
-        return image
+        return (image, lines)
+    }
+
+    // Core Text's fitted line breaks include font fallback, alignment and wrapping.
+    // Slice the single rendered card at pixel boundaries below each baseline.
+    private static func lineRegions(in frame: CTFrame, origin: CGPoint, clip: CGRect) -> [CGRect] {
+        let lines = CTFrameGetLines(frame) as! [CTLine]
+        guard !lines.isEmpty else { return [] }
+        guard lines.count > 1 else { return [clip] }
+        var origins = Array(repeating: CGPoint.zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        var top = clip.maxY
+        var regions = [CGRect]()
+        for (index, line) in lines.enumerated() {
+            var descent: CGFloat = 0
+            CTLineGetTypographicBounds(line, nil, &descent, nil)
+            let baseline = origin.y + origins[index].y
+            let bottom = index == lines.count - 1 ? clip.minY : max(clip.minY, floor(baseline - descent))
+            guard bottom < top else { continue }
+            regions.append(CGRect(x: clip.minX, y: bottom, width: clip.width, height: top - bottom))
+            top = bottom
+        }
+        return regions
     }
 
     /// Reuse the export color pipeline for the selected trim edge and the filter thumbnails.
@@ -649,18 +687,54 @@ public actor MediaCompositionBuilder {
     }
 }
 
+private struct TitleLineFade: Sendable {
+    let lines: [CGRect]
+    let lineDuration: Int
+    let stagger: Int
+
+    init?(lines: [CGRect], lineDuration: Int) {
+        guard !lines.isEmpty else { return nil }
+        self.lines = lines
+        self.lineDuration = lineDuration
+        // Keep even the longest question readable on a 2.5-second card.
+        stagger = min(150, 750 / max(1, lines.count - 1))
+    }
+
+    var duration: Int { lineDuration + (lines.count - 1) * stagger }
+
+    func composite(_ card: CIImage, over background: CIImage, elapsed: Int) -> CIImage {
+        var result = background
+        for (index, rect) in lines.enumerated() {
+            let age = elapsed - index * stagger
+            guard age > 0 else { break }
+            let line = card.cropped(to: rect)
+            let visible = age >= lineDuration ? line : background.cropped(to: rect).applyingFilter(
+                "CIDissolveTransition", parameters: [
+                    kCIInputTargetImageKey: line,
+                    kCIInputTimeKey: Double(age) / Double(lineDuration),
+                ]
+            )
+            result = visible.composited(over: result)
+        }
+        return result
+    }
+}
+
 private struct FrameOverlay: Sendable {
     let image: CIImage
     let range: Range<Int>
     let fadeIn: Int
     let fadeOut: Int
     var slide = false
+    var reveal: TitleLineFade? = nil
 
     func composite(over background: CIImage, at milliseconds: Int) -> CIImage {
         let elapsed = milliseconds - range.lowerBound
         let remaining = range.upperBound - milliseconds
         let opacity: Double
         if elapsed < fadeIn {
+            // After the reveal the settled card holds and dissolves as one image.
+            if let reveal { return reveal.composite(image, over: background, elapsed: elapsed) }
             opacity = Double(elapsed) / Double(fadeIn)
         } else if remaining < fadeOut {
             opacity = Double(remaining) / Double(fadeOut)

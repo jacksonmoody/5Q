@@ -126,14 +126,14 @@ func titleDesignContrast() throws {
 
 private final class TitleFixture {}
 
-@Test("Fade and slide reveal the title over a solid card in the exported video")
+@Test("Preview and MP4 reveal each title line in order, fade them out together and preserve Slide")
 func titleDesignExport() async throws {
     let source = try #require(Bundle(for: TitleFixture.self).url(forResource: "FiveQSample", withExtension: "mp4"))
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let imported = try await LocalVideoImporter(mediaRoot: root).importVideo(from: source)
     let chapters = [TitleCardEntrance.fade, .slide].map { entrance in
-        var chapter = designChapter()
+        var chapter = designChapter(question: entrance == .fade ? "Where would you spend a day off?" : "Sunset?")
         chapter.clip = ClipEdit(source: imported.reference, trimEndMilliseconds: 1_000)
         chapter.titleColor = .black
         chapter.titleEntrance = entrance
@@ -144,17 +144,53 @@ func titleDesignExport() async throws {
     let builder = MediaCompositionBuilder(mediaResolver: RootedLocalMediaResolver(rootDirectory: root))
     let built = try await builder.build(recipe: recipe)
     let result = try await MediaExporter().export(built, to: root.appendingPathComponent("title.mp4"))
-    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: result.fileURL))
-    generator.requestedTimeToleranceBefore = .zero
-    generator.requestedTimeToleranceAfter = .zero
-    for (design, chapter) in zip(chapters, recipe.timeline()) {
-        let start = CMTime(value: Int64(chapter.titleRange.start), timescale: 1_000)
-        let (opening, _) = try await generator.image(at: start)
-        let (moving, _) = try await generator.image(at: start + CMTime(value: 2, timescale: 30))
-        let (settled, _) = try await generator.image(at: start + CMTime(value: 15, timescale: 30))
-        let first = try luminance(opening)
-        let middle = try luminance(moving)
-        let last = try luminance(settled)
+    let preview = AVAssetImageGenerator(asset: built.composition)
+    preview.videoComposition = built.videoComposition
+    let timeline = recipe.timeline()
+    for generator in [preview, AVAssetImageGenerator(asset: AVURLAsset(url: result.fileURL))] {
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        func pixels(frame: Int64, relativeTo milliseconds: Int = 0) async throws -> [UInt8] {
+            let start = CMTime(value: Int64(milliseconds), timescale: 1_000)
+            let (image, _) = try await generator.image(at: start + CMTime(value: frame, timescale: 30))
+            return try luminance(image)
+        }
+
+        // The number, handle and two lines of the question occupy separate
+        // bands. Use settled letter edges to measure contrast against nearby
+        // background, even when the video is visible behind the fading text.
+        let settled = try await pixels(frame: 36)
+        let edges = [130 ..< 149, 149 ..< 164, 164 ..< 192, 192 ..< 220].map { rows in
+            (rows.lowerBound * 216 ..< rows.upperBound * 216).filter { i in
+                settled[i] > 120 && settled[i - 3] < 25
+            }
+        }
+        try #require(edges.allSatisfy { $0.count > 10 })
+        func contrast(_ image: [UInt8]) -> [Double] {
+            edges.map { line in
+                func ink(_ pixels: [UInt8]) -> Double {
+                    line.reduce(0.0) { $0 + Double(pixels[$1]) - Double(pixels[$1 - 3]) }
+                }
+                return ink(image) / ink(settled)
+            }
+        }
+        // Roughly 100 ms into each 300 ms fade, with starts 150 ms apart.
+        for (line, frame) in [3, 8, 12, 17].enumerated() {
+            let ink = contrast(try await pixels(frame: Int64(frame)))
+            #expect(ink[line] > 0.12 && ink[line] < 0.85)
+            if line > 0 { #expect(ink[line - 1] > ink[line] + 0.1) }
+            #expect(ink.dropFirst(line + 1).allSatisfy { abs($0) < 0.1 })
+        }
+        let end = timeline[0].titleRange.end
+        let fading = contrast(try await pixels(frame: -5, relativeTo: end))
+        let gone = contrast(try await pixels(frame: 0, relativeTo: end))
+        #expect(fading.allSatisfy { $0 > 0.12 && $0 < 0.90 })
+        #expect(gone.allSatisfy { abs($0) < 0.15 })
+
+        let start = timeline[1].titleRange.start
+        let first = try await pixels(frame: 0, relativeTo: start)
+        let middle = try await pixels(frame: 2, relativeTo: start)
+        let last = try await pixels(frame: 15, relativeTo: start)
         let firstPeak = try #require(first.max())
         let middlePeak = try #require(middle.max())
         #expect(firstPeak < 50)
@@ -162,7 +198,7 @@ func titleDesignExport() async throws {
         #expect(last[0] < 20)
         #expect(last.filter { $0 > 190 }.count > 40)
 
-        // Both entrances fade. Only Slide should move the question vertically.
+        // Slide still moves the question vertically as it appears.
         func questionCenter(_ pixels: [UInt8]) throws -> Double {
             let rows = (174 ..< 211).filter { y in
                 (0 ..< 216).contains { x in pixels[y * 216 + x] > 30 }
@@ -172,6 +208,6 @@ func titleDesignExport() async throws {
             return Double(top + bottom) / 2
         }
         let movement = try abs(questionCenter(middle) - questionCenter(last))
-        #expect(design.titleEntrance == .slide ? movement > 2 : movement < 2)
+        #expect(movement > 2)
     }
 }
