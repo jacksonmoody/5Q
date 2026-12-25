@@ -126,7 +126,7 @@ func titleDesignContrast() throws {
 
 private final class TitleFixture {}
 
-@Test("Preview and MP4 reveal each title line in order, fade them out together and preserve Slide")
+@Test("Preview and MP4 gradually reveal each title line in order, fade them out together and preserve Slide")
 func titleDesignExport() async throws {
     let source = try #require(Bundle(for: TitleFixture.self).url(forResource: "FiveQSample", withExtension: "mp4"))
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -156,10 +156,16 @@ func titleDesignExport() async throws {
             return try luminance(image)
         }
 
+        // Sample all four overlapping fades in one forward pass at 100 ms intervals.
+        var frames = [[UInt8]]()
+        for tick in 0 ... 12 {
+            frames.append(try await pixels(frame: Int64(tick * 3)))
+        }
+
         // The number, handle and two lines of the question occupy separate
         // bands. Use settled letter edges to measure contrast against nearby
         // background, even when the video is visible behind the fading text.
-        let settled = try await pixels(frame: 36)
+        let settled = try await pixels(frame: 45)
         let edges = [130 ..< 149, 149 ..< 164, 164 ..< 192, 192 ..< 220].map { rows in
             (rows.lowerBound * 216 ..< rows.upperBound * 216).filter { i in
                 settled[i] > 120 && settled[i - 3] < 25
@@ -174,12 +180,20 @@ func titleDesignExport() async throws {
                 return ink(image) / ink(settled)
             }
         }
-        // Roughly 100 ms into each 300 ms fade, with starts 150 ms apart.
-        for (line, frame) in [3, 8, 12, 17].enumerated() {
-            let ink = contrast(try await pixels(frame: Int64(frame)))
-            #expect(ink[line] > 0.12 && ink[line] < 0.85)
-            if line > 0 { #expect(ink[line - 1] > ink[line] + 0.1) }
-            #expect(ink.dropFirst(line + 1).allSatisfy { abs($0) < 0.1 })
+        let levels = frames.map(contrast)
+        for line in edges.indices {
+            let start = line * 2 // Each 600 ms fade starts 200 ms after the previous one.
+            let ink = levels.map { $0[line] }
+            let fade = Array(ink[start ... start + 6])
+            #expect(ink.prefix(start + 1).allSatisfy { abs($0) < 0.09 })
+            #expect(ink.dropFirst(start + 6).allSatisfy { $0 > 0.9 })
+
+            // Allow easing and compression, but require distinct intermediate
+            // levels and reject abrupt jumps anywhere, including the first frame.
+            #expect(fade[2] > 0.10 && fade[4] < 0.95)
+            #expect(fade[3] > fade[2] + 0.05 && fade[4] > fade[3] + 0.05)
+            let changes = zip(fade, fade.dropFirst()).map { $0.1 - $0.0 }
+            #expect(changes.allSatisfy { (-0.05 ... 0.4).contains($0) }, "Line \(line + 1) had contrast values \(fade)")
         }
         let end = timeline[0].titleRange.end
         let fading = contrast(try await pixels(frame: -5, relativeTo: end))

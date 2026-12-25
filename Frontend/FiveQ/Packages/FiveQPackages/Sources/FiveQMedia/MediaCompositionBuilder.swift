@@ -402,7 +402,7 @@ public actor MediaCompositionBuilder {
                 collectLines: entrance == .fade
             )
             let title = CIImage(cgImage: card.image)
-            let reveal = TitleLineFade(lines: card.lines, lineDuration: dissolve)
+            let reveal = TitleLineFade(lines: card.lines)
             // Blend into the next question without shifting speech, cover times or
             // chapter boundaries. Keep part of even a very short answer unobscured.
             let lead: Int
@@ -689,15 +689,14 @@ public actor MediaCompositionBuilder {
 
 private struct TitleLineFade: Sendable {
     let lines: [CGRect]
-    let lineDuration: Int
+    let lineDuration = 600
     let stagger: Int
 
-    init?(lines: [CGRect], lineDuration: Int) {
+    init?(lines: [CGRect]) {
         guard !lines.isEmpty else { return nil }
         self.lines = lines
-        self.lineDuration = lineDuration
         // Keep even the longest question readable on a 2.5-second card.
-        stagger = min(150, 750 / max(1, lines.count - 1))
+        stagger = min(200, 750 / max(1, lines.count - 1))
     }
 
     var duration: Int { lineDuration + (lines.count - 1) * stagger }
@@ -708,12 +707,22 @@ private struct TitleLineFade: Sendable {
             let age = elapsed - index * stagger
             guard age > 0 else { break }
             let line = card.cropped(to: rect)
-            let visible = age >= lineDuration ? line : background.cropped(to: rect).applyingFilter(
-                "CIDissolveTransition", parameters: [
-                    kCIInputTargetImageKey: line,
-                    kCIInputTimeKey: Double(age) / Double(lineDuration),
-                ]
-            )
+            let visible: CIImage
+            if age >= lineDuration {
+                visible = line
+            } else {
+                // Ease both ends and blend in display space. A linear-light
+                // dissolve makes white lettering jump on dark backgrounds.
+                let t = Double(age) / Double(lineDuration)
+                let opacity = t * t * (3 - 2 * t)
+                visible = background.cropped(to: rect)
+                    .applyingFilter("CILinearToSRGBToneCurve")
+                    .applyingFilter("CIDissolveTransition", parameters: [
+                        kCIInputTargetImageKey: line.applyingFilter("CILinearToSRGBToneCurve"),
+                        kCIInputTimeKey: opacity,
+                    ])
+                    .applyingFilter("CISRGBToneCurveToLinear")
+            }
             result = visible.composited(over: result)
         }
         return result

@@ -268,8 +268,8 @@ nonisolated final class TransitionDurationTests: XCTestCase {
             let blank = try await sampleFrame(at: 4_000)
             // The question follows the number and handle in the line-by-line fade.
             let beforeQuestion = try await sampleFrame(at: 4_167)
-            let appearing = try await sampleFrame(at: 4_433)
-            let settled = try await sampleFrame(at: 4_900)
+            let appearing = try await sampleFrame(at: 4_700)
+            let settled = try await sampleFrame(at: 5_200)
             XCTAssertLessThan(abs(blank.darkest - beforeQuestion.darkest), 10)
             XCTAssertGreaterThan(blank.darkest, appearing.darkest + 20)
             XCTAssertGreaterThan(appearing.darkest, settled.darkest + 20)
