@@ -19,43 +19,23 @@ struct TimelineEditTests {
         )
     }
 
-    @Test("Recording, retakes and card controls share the remaining five-minute budget")
-    func recordingWithEnding() {
-        let full = ClipEdit(source: source, trimEndMilliseconds: 57_500)
-        var draft = EditRecipe(chapters: (0..<4).map { _ in chapter(full) } + [chapter(nil, transition: .crossfade)])
-        #expect(draft.chapterLimit(for: draft.chapters[4]) == 58_000)
-        #expect(draft.recordingLimit(for: draft.chapters[4]) == 55_200)
-        draft.chapters[4].clip = ClipEdit(source: source, trimEndMilliseconds: 55_200)
-        #expect(draft.renderedDurationMilliseconds == 300_000)
-        #expect(draft.recordingLimit(for: draft.chapters[4]) == 55_200)
-        draft.chapters[0].clip?.trimEndMilliseconds -= 1_000
-        #expect(draft.recordingLimit(for: draft.chapters[4]) == 56_200)
-        #expect(draft.chapterLimit(for: draft.chapters[0]) == 60_000)
-    }
-
-    @Test("Each trim edge respects the other handle, source bounds, title and transition")
+    @Test("Trim handles reach the whole source even past the publish limit")
     func trimBounds() {
         let clip = ClipEdit(
             source: source, trimStartMilliseconds: 22_000, trimEndMilliseconds: 73_000,
-            sourceDurationMilliseconds: 100_000
+            sourceDurationMilliseconds: 780_000
         )
-        var item = chapter(clip, transition: .crossfade)
-        item.titleCardDurationMilliseconds = 5_000
-        let maximum = EditRecipe(chapters: [item]).recordingLimit(for: item)
-        #expect(maximum == 54_700)
-        let earlier = clip.trimmed(start: -100, end: 0, maximum: maximum, movingStart: true)
-        let later = clip.trimmed(start: 0, end: 110_000, maximum: maximum, movingStart: false)
-        #expect(earlier.trimStartMilliseconds == 18_300)
+        let earlier = clip.trimmed(start: -100, end: 0, movingStart: true)
+        let later = clip.trimmed(start: 0, end: 810_000, movingStart: false)
+        #expect(earlier.trimStartMilliseconds == 0)
         #expect(earlier.trimEndMilliseconds == clip.trimEndMilliseconds)
-        #expect(later.trimEndMilliseconds == 76_700)
+        #expect(later.trimEndMilliseconds == 780_000)
         #expect(later.trimStartMilliseconds == clip.trimStartMilliseconds)
-        #expect(item.applyingTrim(earlier).totalDurationMilliseconds == 60_000)
-        #expect(item.applyingTrim(later).totalDurationMilliseconds == 60_000)
-        #expect(clip.trimmed(start: 80_000, end: 0, maximum: maximum, movingStart: true).durationMilliseconds == 100)
-        #expect(clip.trimmed(start: 0, end: 0, maximum: maximum, movingStart: false).durationMilliseconds == 100)
+        #expect(clip.trimmed(start: 80_000, end: 0, movingStart: true).durationMilliseconds == 100)
+        #expect(clip.trimmed(start: 0, end: 0, movingStart: false).durationMilliseconds == 100)
         let short = ClipEdit(source: source, trimEndMilliseconds: 150, sourceDurationMilliseconds: 250)
-        #expect(short.trimmed(start: -200, end: 0, maximum: maximum, movingStart: true) == short)
-        #expect(short.trimmed(start: 0, end: 500, maximum: maximum, movingStart: false).trimEndMilliseconds == 250)
+        #expect(short.trimmed(start: -200, end: 0, movingStart: true) == short)
+        #expect(short.trimmed(start: 0, end: 500, movingStart: false).trimEndMilliseconds == 250)
     }
 
     @Test("Shortening a legacy clip preserves its untrimmed end after saving and reopening")
@@ -64,12 +44,12 @@ struct TimelineEditTests {
             source: source, trimStartMilliseconds: 500, trimEndMilliseconds: 5_500,
             filter: .warm, crop: .centeredSquare
         )
-        let shorter = original.trimmed(start: 0, end: 1_500, maximum: 10_000, movingStart: false)
+        let shorter = original.trimmed(start: 0, end: 1_500, movingStart: false)
         let saved = try JSONEncoder().encode(shorter)
         let reopened = try JSONDecoder().decode(ClipEdit.self, from: saved)
         #expect(reopened.sourceDurationMilliseconds == 5_500)
         #expect(reopened.trimEndMilliseconds == 1_500)
-        let restored = reopened.trimmed(start: 0, end: 20_000, maximum: 10_000, movingStart: false)
+        let restored = reopened.trimmed(start: 0, end: 20_000, movingStart: false)
         #expect(restored.trimEndMilliseconds == original.trimEndMilliseconds)
         #expect(restored.trimStartMilliseconds == original.trimStartMilliseconds)
         #expect(restored.crop == original.crop)
@@ -104,13 +84,13 @@ struct TimelineEditTests {
         let clip = ClipEdit(source: source, trimStartMilliseconds: 1_000, trimEndMilliseconds: 5_000)
         var original = chapter(clip)
         original.coverFrameMilliseconds = 1_500
-        let moved = original.applyingTrim(clip.trimmed(start: 2_000, end: 0, maximum: 6_000, movingStart: true))
+        let moved = original.applyingTrim(clip.trimmed(start: 2_000, end: 0, movingStart: true))
         #expect(moved.coverFrameMilliseconds == 500)
         let manifest = PublishChapterManifest(position: 1, chapter: moved)
         #expect(manifest.coverFrameMilliseconds == 500)
         #expect(manifest.titleCardDurationMilliseconds + manifest.coverFrameMilliseconds == 3_000)
-        let before = original.applyingTrim(clip.trimmed(start: 2_600, end: 0, maximum: 6_000, movingStart: true))
-        let after = original.applyingTrim(clip.trimmed(start: 0, end: 2_500, maximum: 6_000, movingStart: false))
+        let before = original.applyingTrim(clip.trimmed(start: 2_600, end: 0, movingStart: true))
+        let after = original.applyingTrim(clip.trimmed(start: 0, end: 2_500, movingStart: false))
         #expect(before.coverFrameMilliseconds == 0)
         #expect(after.coverFrameMilliseconds == 1_499)
         for item in [moved, before, after] {
@@ -127,7 +107,7 @@ struct TimelineEditTests {
         first.coverFrameMilliseconds = 2_500
         let second = chapter(clip)
         editor.recipe.chapters = [first, second]
-        let shorter = first.applyingTrim(clip.trimmed(start: 2_500, end: 0, maximum: 6_000, movingStart: true))
+        let shorter = first.applyingTrim(clip.trimmed(start: 2_500, end: 0, movingStart: true))
         try #require(editor.saveEdits([shorter, second]))
         let draft = try #require(try dependencies.persistence.recipe(id: editor.recipe.id))
         #expect(draft.chapters == [shorter, second])
@@ -197,20 +177,45 @@ struct TimelineEditTests {
         }
     }
 
-    @Test("An old five-minute draft can be scrubbed and trimmed until its 5Q ending fits")
-    func trimForEnding() async throws {
-        let chapters = (0 ..< 5).map { _ in chapter(ClipEdit(source: source, trimEndMilliseconds: 57_500)) }
-        let recipe = EditRecipe(chapters: chapters)
-        let playback = EditorPlayback()
-        defer { playback.stop() }
-        let builder = try AppDependencies.mock().compositionBuilder
-        await playback.rebuild(recipe: recipe, builder: builder, at: 301_000)
-        #expect(playback.time == 301_000)
-        #expect(playback.message == "Trim 2.0s to fit the five-minute limit, including the 5Q ending.")
-        #expect(!playback.isPreparing)
-        playback.seek(to: 270_000)
-        #expect(playback.time == 270_000)
-        #expect(EditorPlayback.durationWarning(for: 300_001)?.hasPrefix("Trim 0.1s ") == true)
-        #expect(EditorPlayback.durationWarning(for: 300_000) == nil)
+    @Test("A long draft stays navigable through the full take and ending")
+    func longDraftScrubbing() throws {
+        let item = chapter(ClipEdit(source: source, trimEndMilliseconds: 780_000))
+        let strip = TimelineStrip(chapters: [item])
+        #expect(strip.duration == 784_500)
+        #expect(strip.segments[1].width <= 1_920)
+        for time in [0, 2_500, 12_345, 599_999, 600_001, 780_000, 782_500, strip.duration] {
+            #expect(strip.time(at: strip.offset(at: time)) == time)
+        }
+    }
+
+    @Test("Publish checks the finished video before saving a job and rechecks on retry")
+    func publishDurationLimit() async throws {
+        let dependencies = try AppDependencies.mock()
+        let publisher = PublishCoordinator(dependencies: dependencies)
+        var recipe = EditRecipe(chapters: [chapter(ClipEdit(source: source, trimEndMilliseconds: 595_501))])
+        #expect(recipe.validationErrors().isEmpty)
+        #expect(publisher.durationAlert == nil)
+        publisher.publish(recipe: recipe)
+        #expect(publisher.durationAlert?.contains("1 second") == true)
+        #expect(!publisher.isPreparing)
+        #expect(try dependencies.persistence.publishJobs().isEmpty)
+
+        try dependencies.persistence.save(recipe: recipe)
+        let job = try dependencies.persistence.createPublishJob(recipeID: recipe.id)
+        job.stage = .failed
+        try dependencies.persistence.saveChanges()
+        publisher.displayJob(for: recipe.id)
+        #expect(publisher.durationAlert == nil)
+        #expect(publisher.canRetry)
+        publisher.retry(job: job)
+        while publisher.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(publisher.durationAlert != nil)
+        #expect(job.stage == .failed)
+        #expect(job.attemptID == nil)
+
+        recipe.chapters[0].clip?.trimEndMilliseconds -= 1
+        #expect(recipe.renderedDurationMilliseconds == 600_000)
+        #expect(publisher.checkDuration(of: recipe))
+        #expect(publisher.durationAlert == nil)
     }
 }

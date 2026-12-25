@@ -109,11 +109,17 @@ extension AppDependencies {
         guard isMock, let path = ProcessInfo.processInfo.environment["FIVEQ_TEST_VIDEO"] else { return }
         let video = try await videoImporter.importVideo(from: URL(fileURLWithPath: path))
         let asker = ProfileSummary(id: UUID(), handle: "maya", displayName: "Maya")
-        let chapters = ["Where do you go to unwind?", "What sound takes you there?"].enumerated().map { index, question in
+        let fullSource = ProcessInfo.processInfo.arguments.contains("-fiveq-full-source-draft")
+        let questions = ["Where do you go to unwind?", "What sound takes you there?"]
+        let chapters = questions.prefix(fullSource ? 1 : questions.count).enumerated().map { index, question in
             EditChapter(
                 questionID: UUID(), questionText: question, asker: asker,
-                clip: ClipEdit(source: video.reference, trimStartMilliseconds: index * 3_000,
-                               trimEndMilliseconds: (index + 1) * 3_000, sourceDurationMilliseconds: 6_000)
+                clip: ClipEdit(
+                    source: video.reference,
+                    trimStartMilliseconds: index * 3_000,
+                    trimEndMilliseconds: fullSource ? video.durationMilliseconds : (index + 1) * 3_000,
+                    sourceDurationMilliseconds: video.durationMilliseconds
+                )
             )
         }
         try persistence.scoped(to: profileID).save(recipe: EditRecipe(chapters: chapters))

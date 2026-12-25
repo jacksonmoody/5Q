@@ -3,28 +3,46 @@ import FiveQDomain
 import Testing
 @testable import FiveQMedia
 
-@Test func chapterTimelineIncludesTitleAnswerAndTransitionAtSixtySecondBoundary() throws {
-    let chapter = makeChapter(answerDurationMilliseconds: 57_200, transition: .crossfade)
+@Test func tenMinutePublishLimitIncludesTitleTransitionAndEndCard() throws {
+    let chapter = makeChapter(answerDurationMilliseconds: 595_200, transition: .crossfade)
     let recipe = EditRecipe(chapters: [chapter])
 
     let timeline = try MediaTimelineBuilder.build(for: recipe)
 
-    #expect(timeline.durationMilliseconds == 62_000)
-    #expect(try MediaTimelineBuilder.build(for: recipe, includeEndCard: false).durationMilliseconds == 60_000)
+    #expect(!recipe.exceedsPublishDurationLimit)
+    #expect(timeline.durationMilliseconds == 600_000)
+    #expect(try MediaTimelineBuilder.build(for: recipe, includeEndCard: false).durationMilliseconds == 598_000)
     #expect(timeline.chapters[0].titleRange == MillisecondRange(start: 0, duration: 2_500))
-    #expect(timeline.chapters[0].answerRange == MillisecondRange(start: 2_500, duration: 57_200))
-    #expect(timeline.chapters[0].transitionRange == MillisecondRange(start: 59_700, duration: 300))
-    #expect(timeline.chapters[0].chapterDurationMilliseconds == 60_000)
+    #expect(timeline.chapters[0].answerRange == MillisecondRange(start: 2_500, duration: 595_200))
+    #expect(timeline.chapters[0].transitionRange == MillisecondRange(start: 597_700, duration: 300))
+    #expect(timeline.chapters[0].chapterDurationMilliseconds == 598_000)
 }
 
-@Test func chapterTimelineRejectsOneMillisecondBeyondCompleteChapterLimit() {
-    let chapter = makeChapter(answerDurationMilliseconds: 57_201, transition: .crossfade)
-    let recipe = EditRecipe(chapters: [chapter])
+@Test func longDraftCanPreviewItsEntireTimelineBeforeTrimmingForPublish() throws {
+    var recipe = EditRecipe(chapters: [
+        makeChapter(answerDurationMilliseconds: 900_000, transition: .crossfade),
+        makeChapter(answerDurationMilliseconds: 120_000)
+    ])
 
-    #expect(throws: MediaTimelineValidationError.chapterTooLong(
-        chapterID: chapter.id,
-        durationMilliseconds: 60_001
-    )) {
+    #expect(recipe.validationErrors().isEmpty)
+    #expect(recipe.exceedsPublishDurationLimit)
+    let timeline = try MediaTimelineBuilder.build(for: recipe)
+    #expect(timeline.chapters == recipe.timeline())
+    #expect(timeline.chapters[1].chapterStartMilliseconds == 902_800)
+    #expect(timeline.durationMilliseconds == 1_027_300)
+    #expect(try MediaTimelineBuilder.build(for: recipe, includeEndCard: false).durationMilliseconds == 1_025_300)
+
+    recipe.chapters[0].clip?.trimStartMilliseconds = 600_000
+    #expect(!recipe.exceedsPublishDurationLimit)
+    #expect(try MediaTimelineBuilder.build(for: recipe).durationMilliseconds == 427_300)
+}
+
+@Test func malformedSavedTrimCannotOverflowTheTimeline() {
+    let chapter = makeChapter(answerDurationMilliseconds: Int.max, transition: .crossfade)
+    let recipe = EditRecipe(chapters: [chapter])
+    #expect(recipe.exceedsPublishDurationLimit)
+    #expect(recipe.timeline().first?.transitionRange.end == Int.max)
+    #expect(throws: MediaTimelineValidationError.invalidTrim(chapter.id)) {
         try MediaTimelineBuilder.build(for: recipe)
     }
 }

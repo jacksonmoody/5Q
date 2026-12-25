@@ -234,10 +234,8 @@ public actor MediaCompositionBuilder {
 
         // End on a complete video frame. A fractional last frame changes
         // the MP4's average rate on short cuts. Round up to keep all audio.
-        let frameCount = (timeline.durationMilliseconds * MediaOutputContract.framesPerSecond + 999) / 1_000
-        let renderDuration = CMTime(
-            value: CMTimeValue(frameCount),
-            timescale: CMTimeScale(MediaOutputContract.framesPerSecond)
+        let renderDuration = CMTime.milliseconds(timeline.durationMilliseconds).convertScale(
+            CMTimeScale(MediaOutputContract.framesPerSecond), method: .roundAwayFromZero
         )
         // AVFoundation can discard empty time appended to the end of an
         // asset. Extend the last video frame alone, keeping audio at 1x.
@@ -331,7 +329,9 @@ public actor MediaCompositionBuilder {
     ) throws -> AVVideoComposition {
         let renderSize = CGSize(width: MediaOutputContract.width, height: MediaOutputContract.height)
         let canvas = CGRect(origin: .zero, size: renderSize)
-        let overlays = try Self.makeOverlays(recipe: recipe, timeline: timeline, canvas: canvas)
+        let overlays = try Self.makeOverlays(
+            recipe: recipe, timeline: timeline, canvas: canvas, renderDuration: renderDuration
+        )
         let instructions = try tracks.indices.map { index in
             let chapter = recipe.chapters[index]
             guard let clip = chapter.clip else {
@@ -389,7 +389,8 @@ public actor MediaCompositionBuilder {
     private static func makeOverlays(
         recipe: EditRecipe,
         timeline: CompositionTimeline,
-        canvas: CGRect
+        canvas: CGRect,
+        renderDuration: CMTime
     ) throws -> [FrameOverlay] {
         var overlays: [FrameOverlay] = []
         let dissolve = 300
@@ -427,10 +428,10 @@ public actor MediaCompositionBuilder {
         if let start = timeline.chapters.last?.transitionRange.end, start < timeline.durationMilliseconds {
             let end = timeline.durationMilliseconds
             let fade = 400
-            let fps = MediaOutputContract.framesPerSecond
             // Resolve to solid black on the last displayed frame, before the
             // exclusive end timestamp. Never dissolve back to the held answer.
-            let lastFrame = ((end * fps - 1) / 1_000) * 1_000 / fps
+            let lastFrameTime = CMTime(value: renderDuration.value - 1, timescale: renderDuration.timescale)
+            let lastFrame = Int(lastFrameTime.convertScale(1_000, method: .roundTowardZero).value)
             overlays.append(FrameOverlay(
                 image: try endCard(in: canvas),
                 range: start ..< end, fadeIn: fade, fadeOut: 0

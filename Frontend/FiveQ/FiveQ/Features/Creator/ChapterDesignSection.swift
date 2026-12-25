@@ -20,7 +20,6 @@ enum CardTool: String, CaseIterable {
 
 struct CardEditingTools: View {
     @Binding var chapter: EditChapter
-    let chapterLimit: Int
     let tool: CardTool
 
     var body: some View {
@@ -111,21 +110,12 @@ struct CardEditingTools: View {
         }
     }
 
-    private var availableTime: Int {
-        // Let an older draft shrink one step at a time until it fits.
-        max(chapterLimit, chapter.totalDurationMilliseconds) - (chapter.clip?.durationMilliseconds ?? 0)
-    }
-
-    @ViewBuilder private var duration: some View {
-        let maximum = min(FiveQLimits.maximumTitleCardDurationMilliseconds,
-                          availableTime - chapter.transitionDurationMilliseconds)
+    private var duration: some View {
         durationControl(
             $chapter.titleCardDurationMilliseconds,
-            minimum: FiveQLimits.minimumTitleCardDurationMilliseconds, maximum: maximum
+            minimum: FiveQLimits.minimumTitleCardDurationMilliseconds,
+            maximum: FiveQLimits.maximumTitleCardDurationMilliseconds
         )
-        if chapter.titleCardDurationMilliseconds + 100 > maximum && maximum < FiveQLimits.maximumTitleCardDurationMilliseconds {
-            timeLimitHint("Trim the answer for more time")
-        }
     }
 
     private func durationControl(
@@ -164,14 +154,6 @@ struct CardEditingTools: View {
                 .accessibilityIdentifier(id)
             adjust(true)
         }
-    }
-
-    private func timeLimitHint(_ text: String) -> some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(FiveQColor.secondary)
-            .frame(maxWidth: 144, alignment: .leading)
-            .lineLimit(2)
     }
 
     private func option(

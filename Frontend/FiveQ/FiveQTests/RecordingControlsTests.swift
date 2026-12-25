@@ -24,13 +24,15 @@ struct RecordingControlsTests {
             _ = try await service.flipCamera(ownerID: UUID())
         }
         await #expect(throws: CameraCaptureError.cameraUnavailable) {
-            try await service.startRecording(to: url, limitMilliseconds: 1_000) {
+            try await service.startRecording(to: url) {
                 Issue.record("Feedback fired before the camera started")
             }
         }
         await #expect(throws: CameraCaptureError.notRecording) {
             _ = try await service.stopRecording()
         }
+        let ended = await service.waitForRecordingEnd()
+        #expect(!ended)
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 }

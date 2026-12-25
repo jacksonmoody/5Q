@@ -22,6 +22,7 @@ final class PublishCoordinator {
         return (try? dependencies.persistence.canRetry(currentJob)) == true
     }
     private(set) var message: String?
+    var durationAlert: String?
 
     private let dependencies: AppDependencies
     private let repository: any PublishRepository
@@ -37,10 +38,24 @@ final class PublishCoordinator {
         let jobs = (try? dependencies.persistence.publishJobs().filter { $0.recipeID == recipeID }) ?? []
         currentJob = jobs.first(where: \.isInProgress) ?? jobs.first
         message = nil
+        durationAlert = nil
+    }
+
+    func checkDuration(of recipe: EditRecipe) -> Bool {
+        guard recipe.exceedsPublishDurationLimit else {
+            durationAlert = nil
+            return true
+        }
+        // Round up so trimming the displayed amount always leaves enough room.
+        let excess = recipe.renderedDurationMilliseconds - FiveQLimits.maximumReelDurationMilliseconds
+        let trim = Duration.seconds((excess + 999) / 1_000)
+            .formatted(.units(allowed: [.minutes, .seconds], width: .wide))
+        durationAlert = "Trim at least \(trim) to publish. The limit includes question cards and the 5Q ending."
+        return false
     }
 
     func publish(recipe: EditRecipe) {
-        guard !isLocked else { return }
+        guard !isLocked, checkDuration(of: recipe) else { return }
         message = nil
         activeTask = Task {
             defer { activeTask = nil }
@@ -94,6 +109,7 @@ final class PublishCoordinator {
                 message = "This draft changed. Publish it again to use the latest edit."
                 return
             }
+            guard checkDuration(of: recipe) else { return }
             await performPublish(job: job, recipe: recipe, existingAttemptID: job.attemptID)
         }
     }

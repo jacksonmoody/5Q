@@ -145,6 +145,13 @@ public actor MediaExporter {
         session.audioMix = built.audioMix
         session.shouldOptimizeForNetworkUse = true
         session.metadata = Self.exportMetadata(for: built)
+        // Leave ordinary exports on the preset's default settings. Give large
+        // exports a byte budget, then still verify both size and full duration.
+        let estimatedBytes = (try? await session.estimatedOutputFileLengthInBytes) ?? 0
+        try Task.checkCancellation()
+        if estimatedBytes <= 0 || estimatedBytes > FiveQLimits.maximumUploadBytes {
+            session.fileLengthLimit = FiveQLimits.maximumUploadBytes
+        }
         activeSession = session
         let progressSource = ExportProgressSource(session: session)
 

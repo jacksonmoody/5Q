@@ -27,8 +27,8 @@ public struct ProfileSummary: Codable, Hashable, Identifiable, Sendable {
 public enum FiveQLimits {
     public static let maximumQuestionsPerReel = 5
     public static let maximumQuestionLength = 180
-    public static let maximumChapterDurationMilliseconds = 60_000
-    public static let maximumReelDurationMilliseconds = 300_000
+    /// Publishing counts the entire rendered video, including its end card.
+    public static let maximumReelDurationMilliseconds = 600_000
     public static let endCardDurationMilliseconds = 2_000
     public static let minimumTitleCardDurationMilliseconds = 2_500
     public static let maximumTitleCardDurationMilliseconds = 5_000

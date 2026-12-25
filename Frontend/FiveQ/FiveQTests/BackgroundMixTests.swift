@@ -88,7 +88,7 @@ func backgroundMusicRecovery() async throws {
     #expect(recovered.audioMix.inputParameters.count == 1)
 }
 
-@Test("A five-minute reel loops a short source on just two tracks")
+@Test("A ten-minute reel loops a short source on just two tracks")
 func backgroundMusicMaximumDuration() async throws {
     let fixture = try MixFixture()
     let asset = AVURLAsset(url: fixture.file)
@@ -98,7 +98,7 @@ func backgroundMusicMaximumDuration() async throws {
     let selection = MusicSelection(trackID: UUID(), cueMilliseconds: 5_900)
     let recipe = EditRecipe(chapters: (0 ..< 5).map { index in
         var item = chapter(music: selection)
-        item.clip?.trimEndMilliseconds = index == 4 ? 55_000 : 57_000
+        item.clip?.trimEndMilliseconds = index == 4 ? 115_000 : 117_000
         return item
     })
     let timeline = try MediaTimelineBuilder.build(for: recipe)
@@ -107,8 +107,8 @@ func backgroundMusicMaximumDuration() async throws {
     let mix = try run.insert(source: source, range: range, into: composition)
     #expect(mix.count == 2)
     let duration = try await composition.load(.duration)
-    #expect(timeline.durationMilliseconds == 300_000)
-    #expect(duration.seconds == 298) // Keep the end card silent.
+    #expect(timeline.durationMilliseconds == 600_000)
+    #expect(duration.seconds == 598) // Keep the end card silent.
 }
 
 @Test("The exported soundtrack is audible across both cards and loops without changing duration")

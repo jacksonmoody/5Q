@@ -47,7 +47,6 @@ struct VideoEditorView: View {
 
     private var timeline: [ChapterTimeline] { recipe.timeline() }
     private var duration: Int { recipe.renderedDurationMilliseconds }
-    private var exceedsLimit: Bool { duration > FiveQLimits.maximumReelDurationMilliseconds }
     private var isEndCard: Bool {
         guard let last = timeline.last else { return false }
         return selectionTime >= last.transitionRange.end
@@ -117,6 +116,14 @@ struct VideoEditorView: View {
                 }
             }
             .sheet(isPresented: $showMix) { mixPanel }
+            .alert("Video exceeds 10 minutes", isPresented: Binding(
+                get: { model.publisher.durationAlert != nil },
+                set: { if !$0 { model.publisher.durationAlert = nil } }
+            )) {
+                Button("Keep Editing", role: .cancel) {}
+            } message: {
+                Text(model.publisher.durationAlert ?? "")
+            }
             .sheet(isPresented: $confirmPublish) {
                 EditorConfirmation(
                     title: "Publish to 5Q?",
@@ -201,6 +208,7 @@ struct VideoEditorView: View {
                 Button(model.publisher.stage == .succeeded ? "Published" : "Publish") {
                     stopDemo()
                     playback.pause()
+                    guard model.publisher.checkDuration(of: model.recipe) else { return }
                     confirmPublish = true
                 }
                 .editorPrimary()
@@ -302,7 +310,7 @@ struct VideoEditorView: View {
             }
             .accessibilityLabel("Preview")
             .accessibilityIdentifier("creator.preview")
-            .disabled(model.firstChapterNeedingRecordingID != nil || model.publisher.isPreparing || exceedsLimit)
+            .disabled(model.firstChapterNeedingRecordingID != nil || model.publisher.isPreparing)
             .padding(7)
         }
         .overlay(alignment: .bottom) {
@@ -467,7 +475,7 @@ struct VideoEditorView: View {
             }
             .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
             .accessibilityIdentifier("creator.editor.play")
-            .disabled(playback.isPreparing || exceedsLimit)
+            .disabled(playback.isPreparing)
         }
     }
 
@@ -536,8 +544,7 @@ struct VideoEditorView: View {
     @ViewBuilder private func options(_ selection: Tool) -> some View {
         switch selection {
         case let .card(option):
-            CardEditingTools(chapter: chapterBinding, chapterLimit: model.recipe.chapterLimit(for: chapter),
-                             tool: option)
+            CardEditingTools(chapter: chapterBinding, tool: option)
         case let .video(option):
             if let clip = Binding(chapterBinding.clip) {
                 switch option {
@@ -547,12 +554,10 @@ struct VideoEditorView: View {
                 case .crop:
                     CropChoices(clip: clip)
                 case .trim:
-                    let limit = max(clip.wrappedValue.durationMilliseconds, model.recipe.recordingLimit(for: chapter))
-                    ClipTrimControl(clip: clip.wrappedValue, maximum: limit,
-                                    mediaRoot: mediaRoot, sample: { frame in
-                                        if frame != nil, playback.isPlaying { playback.pause() }
-                                        if frame != nil || (request == nil && !playback.isPreparing) { sampleTime = frame }
-                                    }, commit: applyTrim)
+                    ClipTrimControl(clip: clip.wrappedValue, mediaRoot: mediaRoot, sample: { frame in
+                        if frame != nil, playback.isPlaying { playback.pause() }
+                        if frame != nil || (request == nil && !playback.isPreparing) { sampleTime = frame }
+                    }, commit: applyTrim)
                 case .cover:
                     coverTools
                 case .replace:
@@ -590,8 +595,7 @@ struct VideoEditorView: View {
                 let index = model.recipe.chapters.firstIndex { $0.id == chapter.id } ?? 0
                 cameraPrompt = CameraRecordingPrompt(
                     id: chapter.id, questionText: chapter.questionText, askerHandle: chapter.asker.handle,
-                    position: index + 1, total: model.recipe.chapters.count,
-                    limitMilliseconds: model.recipe.recordingLimit(for: chapter)
+                    position: index + 1, total: model.recipe.chapters.count
                 )
             } label: {
                 Label("Retake", systemImage: "video")
@@ -711,7 +715,6 @@ struct VideoEditorView: View {
     }
 
     private func togglePlayback() {
-        guard !exceedsLimit else { return }
         if demo != nil {
             stopDemo()
         } else {
@@ -733,10 +736,6 @@ struct VideoEditorView: View {
         guard !recipe.chapters.isEmpty, chapter.clip != nil else { playback.stop(); return }
         let at = request ?? playhead
         request = nil
-        if exceedsLimit {
-            demo = nil
-            sampleTime = nil
-        }
         initialized = true
         await playback.rebuild(recipe: recipe, builder: model.dependencies.compositionBuilder, at: at)
     }

@@ -24,8 +24,6 @@ public enum MediaTimelineValidationError: Error, Equatable, Sendable {
     case invalidCoverFrame(UUID)
     case invalidMusicCue(UUID)
     case invalidMixLevel(UUID)
-    case chapterTooLong(chapterID: UUID, durationMilliseconds: Int)
-    case reelTooLong(Int)
 }
 
 extension MediaTimelineValidationError: LocalizedError {
@@ -55,17 +53,13 @@ extension MediaTimelineValidationError: LocalizedError {
             "Choose a music start time of zero or later."
         case .invalidMixLevel:
             "Choose an audio level between 0% and 100%."
-        case .chapterTooLong:
-            "Allow up to 60 seconds per question, including the title, answer and transition."
-        case .reelTooLong:
-            "Trim the video to five minutes, including the two-second 5Q ending."
         }
     }
 }
 
 /// Produces the canonical client timeline used by preview, export, and the
-/// frozen publish manifest. Transition time is deliberately additive: the
-/// chapter limit covers title + answer + transition exactly as the API does.
+/// frozen publish manifest. Include all title, answer and transition time
+/// even when the editor still needs to trim the video before publishing.
 public enum MediaTimelineBuilder {
     public static func build(for recipe: EditRecipe, includeEndCard: Bool = true) throws -> CompositionTimeline {
         guard recipe.version == EditRecipe.currentVersion else {
@@ -133,14 +127,9 @@ public enum MediaTimelineBuilder {
                 start: answer.end,
                 duration: chapter.transitionDurationMilliseconds
             )
-            let duration = transition.end - cursor
-            guard duration <= FiveQLimits.maximumChapterDurationMilliseconds else {
-                throw MediaTimelineValidationError.chapterTooLong(
-                    chapterID: chapter.id,
-                    durationMilliseconds: duration
-                )
+            guard transition.end <= Int.max - FiveQLimits.endCardDurationMilliseconds else {
+                throw MediaTimelineValidationError.invalidTrim(chapter.id)
             }
-
             timelines.append(
                 ChapterTimeline(
                     chapterID: chapter.id,
@@ -154,9 +143,6 @@ public enum MediaTimelineBuilder {
         }
 
         let duration = cursor + (includeEndCard ? FiveQLimits.endCardDurationMilliseconds : 0)
-        guard duration <= FiveQLimits.maximumReelDurationMilliseconds else {
-            throw MediaTimelineValidationError.reelTooLong(duration)
-        }
         return CompositionTimeline(chapters: timelines, durationMilliseconds: duration)
     }
 

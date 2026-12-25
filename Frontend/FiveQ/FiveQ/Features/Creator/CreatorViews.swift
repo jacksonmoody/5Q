@@ -248,12 +248,10 @@ final class CreatorModel {
             if isTemporary { try? FileManager.default.removeItem(at: url) }
         }
         let imported = try await dependencies.videoImporter.importVideo(from: url)
-        let current = recipe
         let saved = updateChapter(id: chapterID) { chapter in
-            let allowed = current.recordingLimit(for: chapter)
             chapter.clip = ClipEdit(
                 source: imported.reference,
-                trimEndMilliseconds: min(imported.durationMilliseconds, allowed),
+                trimEndMilliseconds: imported.durationMilliseconds,
                 sourceDurationMilliseconds: imported.durationMilliseconds,
                 fitToFrame: imported.isLandscape ? true : nil,
                 backgroundColor: chapter.clip?.backgroundColor
@@ -275,7 +273,7 @@ final class CreatorModel {
     func publish() {
         let errors = recipe.validationErrors()
         guard errors.isEmpty else {
-            message = "Each question needs an answer clip. Keep the title, clip and transition within 60 seconds."
+            message = "Check each question and its answer clip before publishing."
             return
         }
         publisher.publish(recipe: recipe)
@@ -626,8 +624,7 @@ private struct AnswerRecordingView: View {
                         questionText: chapter.questionText,
                         askerHandle: chapter.asker.handle,
                         position: position,
-                        total: model.recipe.chapters.count,
-                        limitMilliseconds: model.recipe.recordingLimit(for: chapter)
+                        total: model.recipe.chapters.count
                     ),
                     notice: importMessage
                 ) { url in
@@ -823,35 +820,17 @@ struct TransferMovie: Transferable {
     }
 }
 
-extension EditRecipe {
-    func chapterLimit(for chapter: EditChapter) -> Int {
-        let otherTime = renderedDurationMilliseconds - chapter.totalDurationMilliseconds
-        return min(FiveQLimits.maximumChapterDurationMilliseconds,
-                   FiveQLimits.maximumReelDurationMilliseconds - otherTime)
-    }
-
-    func recordingLimit(for chapter: EditChapter) -> Int {
-        chapterLimit(for: chapter) - chapter.titleCardDurationMilliseconds - chapter.transitionDurationMilliseconds
-    }
-}
-
 struct CameraRecordingPrompt: Identifiable, Equatable {
     let id: UUID
     let questionText: String
     let askerHandle: String
     let position: Int
     let total: Int
-    let limitMilliseconds: Int
 }
 
 private struct RecordingQuestionPromptView: View {
     let prompt: CameraRecordingPrompt
     let isRecording: Bool
-    var elapsedMilliseconds: Int = 0
-
-    private var secondsLeft: Int {
-        max(0, prompt.limitMilliseconds - elapsedMilliseconds + 999) / 1_000
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: FiveQSpacing.small) {
@@ -860,9 +839,8 @@ private struct RecordingQuestionPromptView: View {
                     .font(.caption.weight(.semibold))
                 Spacer()
                 if isRecording {
-                    Label("Recording · \(secondsLeft)s left", systemImage: "record.circle.fill")
+                    Label("Recording", systemImage: "record.circle.fill")
                         .font(.caption.weight(.semibold))
-                        .monospacedDigit()
                         .foregroundStyle(.red)
                 }
             }
@@ -879,7 +857,7 @@ private struct RecordingQuestionPromptView: View {
         .accessibilityLabel(
             "Question \(prompt.position) of \(prompt.total). \(prompt.questionText), from \(prompt.askerHandle)"
         )
-        .accessibilityValue(isRecording ? "Recording, \(secondsLeft) seconds left" : "")
+        .accessibilityValue(isRecording ? "Recording" : "")
     }
 }
 
@@ -892,8 +870,7 @@ private struct RecordingQuestionPromptView: View {
                 questionText: "What is one thing you changed your mind about this year?",
                 askerHandle: "maria",
                 position: 2,
-                total: 4,
-                limitMilliseconds: 57_000
+                total: 4
             ),
             isRecording: true
         )
@@ -915,7 +892,6 @@ struct CameraRecorderView: View {
     @State private var importMessage: String?
     @State private var preview: CameraPreviewSource?
     @State private var isRecording = false
-    @State private var elapsedMilliseconds = 0
     @State private var cameraMessage: String?
     @State private var isPreparing = true
     @State private var isProcessing = false
@@ -955,11 +931,7 @@ struct CameraRecorderView: View {
             }
             .safeAreaInset(edge: .top) {
                 VStack(spacing: FiveQSpacing.small) {
-                    RecordingQuestionPromptView(
-                        prompt: prompt,
-                        isRecording: isRecording,
-                        elapsedMilliseconds: elapsedMilliseconds
-                    )
+                    RecordingQuestionPromptView(prompt: prompt, isRecording: isRecording)
                     if preview != nil, let message = notice ?? cameraMessage {
                         FiveQInlineNotice(
                             message: message,
@@ -978,16 +950,10 @@ struct CameraRecorderView: View {
             .sensoryFeedback(.impact(weight: .medium), trigger: feedbackCount)
             .task { await prepareCamera() }
             .task(id: isRecording) {
-                while isRecording, !Task.isCancelled {
-                    guard let elapsed = await service.recordingMilliseconds() else {
-                        guard !Task.isCancelled, isRecording, !isProcessing else { return }
-                        Task {
-                            if isRecording { await toggleRecording() }
-                        }
-                        return
-                    }
-                    elapsedMilliseconds = elapsed
-                    try? await Task.sleep(for: .milliseconds(250))
+                guard isRecording, await service.waitForRecordingEnd(), !Task.isCancelled else { return }
+                // Saving must outlive this observer when isRecording becomes false.
+                Task {
+                    if isRecording { await toggleRecording() }
                 }
             }
             .onChange(of: scenePhase) { _, phase in
@@ -1165,10 +1131,9 @@ struct CameraRecorderView: View {
             } else {
                 let destination = FileManager.default.temporaryDirectory
                     .appendingPathComponent("\(UUID().uuidString).mov")
-                try await service.startRecording(to: destination, limitMilliseconds: prompt.limitMilliseconds) {
+                try await service.startRecording(to: destination) {
                     await playFeedback(.start)
                 }
-                elapsedMilliseconds = 0
                 cameraMessage = nil
                 isRecording = true
             }

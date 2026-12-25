@@ -219,19 +219,17 @@ struct CropChoices: View {
 }
 
 extension ClipEdit {
-    func trimmed(start: Int, end: Int, maximum: Int, movingStart: Bool) -> ClipEdit {
+    func trimmed(start: Int, end: Int, movingStart: Bool) -> ClipEdit {
         if movingStart {
             var result = self
-            let lower = max(0, trimEndMilliseconds - maximum)
-            let upper = max(lower, trimEndMilliseconds - 100)
-            result.trimStartMilliseconds = min(upper, max(lower, start))
+            let upper = max(0, trimEndMilliseconds - 100)
+            result.trimStartMilliseconds = min(upper, max(0, start))
             return result
         }
         // Older drafts only know their current end. Keep that known extent
         // when shortening so the next drag can reveal the original frames.
         let sourceEnd = max(trimEndMilliseconds, sourceDurationMilliseconds ?? 0)
-        let upper = min(trimStartMilliseconds + maximum, sourceEnd)
-        let newEnd = min(upper, max(trimStartMilliseconds + 100, end))
+        let newEnd = min(sourceEnd, max(trimStartMilliseconds + 100, end))
         guard newEnd != trimEndMilliseconds else { return self }
         return ClipEdit(
             source: source, trimStartMilliseconds: trimStartMilliseconds, trimEndMilliseconds: newEnd,
@@ -262,7 +260,6 @@ struct TrimHandleLayout {
 
 struct ClipTrimControl: View {
     let clip: ClipEdit
-    let maximum: Int
     let mediaRoot: URL
     let sample: (Int?) -> Void
     let commit: (ClipEdit, Bool) -> Void
@@ -316,7 +313,7 @@ struct ClipTrimControl: View {
         let visibleLeft = start ? layout.left : layout.right + TrimHandleLayout.grip
         func edit(_ drag: DragGesture.Value) -> ClipEdit {
             let position = edgeTime + Int((drag.translation.width / scale).rounded())
-            return clip.trimmed(start: position, end: position, maximum: maximum, movingStart: start)
+            return clip.trimmed(start: position, end: position, movingStart: start)
         }
         return RoundedRectangle(cornerRadius: 6)
             .fill(FiveQColor.action)
@@ -341,7 +338,7 @@ struct ClipTrimControl: View {
             .accessibilityValue("\(Double(edgeTime) / 1_000, format: .number.precision(.fractionLength(1))) seconds")
             .accessibilityAdjustableAction { direction in
                 let newTime = edgeTime + (direction == .increment ? 100 : -100)
-                commit(clip.trimmed(start: newTime, end: newTime, maximum: maximum, movingStart: start), start)
+                commit(clip.trimmed(start: newTime, end: newTime, movingStart: start), start)
             }
             .offset(x: origin)
     }

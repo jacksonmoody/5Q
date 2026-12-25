@@ -475,7 +475,7 @@ import FoundationNetworking
 
 @Test func productDefaultsMatchTheProductionContract() {
     #expect(FiveQLimits.maximumQuestionsPerReel == 5)
-    #expect(FiveQLimits.maximumChapterDurationMilliseconds == 60_000)
+    #expect(FiveQLimits.maximumReelDurationMilliseconds == 600_000)
     #expect(FiveQSpacing.medium == 16)
 }
 
@@ -619,27 +619,19 @@ import FoundationNetworking
     #expect(encodedAccent["blue"] as? Int == Int(customAccent.blue))
 }
 
-@Test func shortenedClipCanReextendTowardItsSourceDuration() {
-    var clip = ClipEdit(
-        source: LocalMediaReference(relativePath: "imports/answer.mov"),
-        trimEndMilliseconds: 20_000,
-        sourceDurationMilliseconds: 90_000
-    )
-
-    #expect(clip.trimEndUpperBound(maximumClipDurationMilliseconds: 57_200) == 57_200)
-
-    clip.trimStartMilliseconds = 10_000
-    #expect(clip.trimEndUpperBound(maximumClipDurationMilliseconds: 57_200) == 67_200)
-}
-
-@Test func trimEndUpperBoundPreservesAnOverLimitCurrentValueForCorrection() {
+@Test func trimmedClipRetainsItsFullSourceForLaterEdits() throws {
     let clip = ClipEdit(
         source: LocalMediaReference(relativePath: "imports/answer.mov"),
-        trimEndMilliseconds: 58_000,
-        sourceDurationMilliseconds: 90_000
+        trimStartMilliseconds: 610_000,
+        trimEndMilliseconds: 880_000,
+        sourceDurationMilliseconds: 900_000
     )
 
-    #expect(clip.trimEndUpperBound(maximumClipDurationMilliseconds: 54_700) == 58_000)
+    var reopened = try JSONDecoder().decode(ClipEdit.self, from: JSONEncoder().encode(clip))
+    #expect(reopened.durationMilliseconds == 270_000)
+    reopened.trimStartMilliseconds = 0
+    reopened.trimEndMilliseconds = try #require(reopened.sourceDurationMilliseconds)
+    #expect(reopened.durationMilliseconds == 900_000)
 }
 
 private final class CognitoURLProtocolStub: URLProtocol, @unchecked Sendable {

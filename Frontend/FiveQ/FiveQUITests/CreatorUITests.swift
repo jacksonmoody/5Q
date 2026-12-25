@@ -1,6 +1,8 @@
 import XCTest
 
 #if DEBUG && targetEnvironment(simulator)
+@preconcurrency import AVFoundation
+
 @MainActor
 final class CreatorUITests: XCTestCase {
     func testCreateResumeAndDeleteDraftWithoutCamera() {
@@ -50,13 +52,15 @@ final class CreatorUITests: XCTestCase {
         }
     }
 
-    private func openEditor(appearance: String? = nil) throws -> XCUIApplication {
+    private func openEditor(appearance: String? = nil, fullSource: URL? = nil) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["FIVEQ_TEST_APPEARANCE"] = appearance
         app.launchArguments = ["-fiveq-social-tests", "-fiveq-creator-draft"]
-        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(Bundle(for: Self.self)
-            .url(forResource: "FiveQSample", withExtension: "mp4")).path
+        if fullSource != nil { app.launchArguments.append("-fiveq-full-source-draft") }
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(
+            fullSource ?? Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4")
+        ).path
         app.launch()
         tap(app.buttons["Answer"].firstMatch)
         let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
@@ -64,6 +68,68 @@ final class CreatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Edit Video"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["creator.publish"].isEnabled)
         return app
+    }
+
+    func testLongDraftWarnsOnlyOnPublishAndCanBeTrimmed() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await Self.makeTenMinuteVideo(at: file)
+
+        // The title card and ending push a ten-minute answer over the publishing limit.
+        let app = try openEditor(fullSource: file)
+        let warning = app.alerts["Video exceeds 10 minutes"]
+        let publish = app.buttons["creator.publish"]
+        XCTAssertFalse(warning.exists)
+        captureScreen("Ten minute answer", in: app)
+        tap(publish)
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Publish Video"].exists)
+        captureScreen("Publish duration alert", in: app)
+        tap(warning.buttons["Keep Editing"])
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+
+        trimStart(in: app)
+        tap(publish)
+        XCTAssertTrue(app.buttons["Publish Video"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.staticTexts["Publish to 5Q?"].exists)
+        XCTAssertFalse(warning.exists)
+        captureScreen("Confirmation after trim", in: app)
+        tap(app.buttons["Cancel"])
+    }
+
+    private nonisolated static func makeTenMinuteVideo(at file: URL) async throws {
+        let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+        // Compress just the short sample once, then loop both tracks without re-encoding ten minutes.
+        let compact = file.deletingPathExtension().appendingPathExtension("mp4")
+        defer { try? FileManager.default.removeItem(at: compact) }
+        let compress = try XCTUnwrap(AVAssetExportSession(
+            asset: AVURLAsset(url: sample), presetName: AVAssetExportPresetLowQuality
+        ))
+        try await compress.export(to: compact, as: .mp4)
+        let source = AVURLAsset(url: compact)
+        let movie = AVMutableComposition()
+        let length = CMTime(seconds: 600, preferredTimescale: 600)
+        for type in [AVMediaType.video, .audio] {
+            let tracks = try await source.loadTracks(withMediaType: type)
+            let input = try XCTUnwrap(tracks.first)
+            let range = try await input.load(.timeRange)
+            guard range.duration.isNumeric, range.duration > .zero else { throw CocoaError(.fileReadCorruptFile) }
+            let track = try XCTUnwrap(movie.addMutableTrack(
+                withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid
+            ))
+            var cursor = CMTime.zero
+            while cursor < length {
+                let part = CMTimeRange(start: range.start, duration: min(range.duration, length - cursor))
+                try track.insertTimeRange(part, of: input, at: cursor)
+                cursor = cursor + part.duration
+            }
+        }
+        let export = try XCTUnwrap(AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough))
+        try await export.export(to: file, as: .mov)
+        let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
+        let video = try XCTUnwrap(tracks.first)
+        let range = try await video.load(.timeRange)
+        XCTAssertEqual(range.duration.seconds, 600, accuracy: 0.1)
     }
 
     func testPreviewUsesNativeClose() throws {
@@ -216,11 +282,7 @@ final class CreatorUITests: XCTestCase {
         capture("Square crop")
         tap(app.buttons["creator.crop.Fill"])
         XCTAssertTrue(app.buttons["creator.crop.Fill"].isSelected)
-        tap(app.buttons["creator.tool.trim"])
-        let handle = app.descendants(matching: .any).matching(identifier: "creator.trim.start").firstMatch
-        XCTAssertTrue(handle.waitForExistence(timeout: 6))
-        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        from.press(forDuration: 0.25, thenDragTo: from.withOffset(CGVector(dx: 32, dy: 0)))
+        trimStart(in: app)
         capture("Trim handles")
         tap(app.buttons["creator.tool.cover"])
         let playhead = app.descendants(matching: .any).matching(identifier: "creator.timeline.scrub").firstMatch
@@ -308,6 +370,14 @@ final class CreatorUITests: XCTestCase {
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         XCTAssertTrue(music.waitForExistence(timeout: 5))
         tap(app.buttons["creator.close"])
+    }
+
+    private func trimStart(in app: XCUIApplication) {
+        tap(app.buttons["creator.tool.trim"])
+        let handle = app.descendants(matching: .any).matching(identifier: "creator.trim.start").firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 6))
+        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.25, thenDragTo: from.withOffset(CGVector(dx: 32, dy: 0)))
     }
 
     private func captureScreen(_ name: String, in app: XCUIApplication) {

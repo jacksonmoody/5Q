@@ -73,6 +73,7 @@ public actor CameraCaptureService: CameraCaptureServicing {
     private var cameraInput: AVCaptureDeviceInput?
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var activeDestination: URL?
+    private var recordingEnd: AsyncStream<Void>?
     private var isFinishingRecording = false
     private var activeSessionOwnerID: UUID?
     #if os(iOS)
@@ -167,13 +168,12 @@ public actor CameraCaptureService: CameraCaptureServicing {
     }
 
     public func startRecording(to destinationURL: URL) async throws {
-        try await startRecording(to: destinationURL, limitMilliseconds: nil)
+        try await startRecording(to: destinationURL, startFeedback: nil)
     }
 
     public func startRecording(
         to destinationURL: URL,
-        limitMilliseconds: Int?,
-        startFeedback: (@MainActor @Sendable () async -> Void)? = nil
+        startFeedback: (@MainActor @Sendable () async -> Void)?
     ) async throws {
         guard cameraInput != nil, session.isRunning,
               let connection = movieOutput.connection(with: .video), connection.isActive else {
@@ -203,12 +203,14 @@ public actor CameraCaptureService: CameraCaptureServicing {
             movieOutput.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
         }
         #endif
-        movieOutput.maxRecordedDuration = limitMilliseconds.map {
-            CMTime(value: Int64($0), timescale: 1_000)
-        } ?? .invalid
         activeDestination = destinationURL
+        let (end, signal) = AsyncStream<Void>.makeStream()
+        recordingEnd = end
         let started = await withCheckedContinuation { continuation in
-            recordingDelegate.begin(expectedURL: destinationURL, pauseForCue: startFeedback != nil, start: continuation)
+            recordingDelegate.begin(
+                expectedURL: destinationURL, pauseForCue: startFeedback != nil,
+                start: continuation, end: signal
+            )
             movieOutput.startRecording(to: destinationURL, recordingDelegate: recordingDelegate)
         }
         guard activeDestination == destinationURL else { throw CameraCaptureError.notRecording }
@@ -225,12 +227,13 @@ public actor CameraCaptureService: CameraCaptureServicing {
         }
     }
 
-    /// A duration limit or an interruption can finish the file before the
-    /// user taps Stop. In either case the caller still collects it via stopRecording.
-    public func recordingMilliseconds() -> Int? {
-        guard activeDestination != nil, !recordingDelegate.hasFinished else { return nil }
-        let time = movieOutput.recordedDuration
-        return time.isNumeric ? Int(time.convertScale(1_000, method: .roundTowardZero).value) : 0
+    /// Only an unclaimed finish (for example an interruption) needs the UI
+    /// to collect the file. Stop and Back claim the recording themselves.
+    public func waitForRecordingEnd() async -> Bool {
+        guard let destination = activeDestination, let recordingEnd else { return false }
+        var events = recordingEnd.makeAsyncIterator()
+        _ = await events.next()
+        return !Task.isCancelled && activeDestination == destination && recordingDelegate.hasFinished
     }
 
     public func stopRecording() async throws -> URL {
@@ -240,6 +243,7 @@ public actor CameraCaptureService: CameraCaptureServicing {
         // Claim the recording before suspending so view teardown can't
         // replace the delegate's pending stop continuation.
         activeDestination = nil
+        recordingEnd = nil
         isFinishingRecording = true
         defer { isFinishingRecording = false }
         do {
@@ -253,6 +257,7 @@ public actor CameraCaptureService: CameraCaptureServicing {
     public func cancelRecording() async {
         guard let destination = activeDestination else { return }
         activeDestination = nil
+        recordingEnd = nil
         isFinishingRecording = true
         defer { isFinishingRecording = false }
         _ = try? await recordingDelegate.stop(output: movieOutput, expectedURL: destination)
@@ -331,17 +336,22 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
     private var didStart = false
     private var pauseForCue = false
     private var start: CheckedContinuation<Bool, Never>?
+    private var end: AsyncStream<Void>.Continuation?
     private var completedResult: Result<URL, any Error>?
 
     var hasFinished: Bool {
         lock.withLock { completedResult != nil }
     }
 
-    func begin(expectedURL: URL, pauseForCue: Bool, start: CheckedContinuation<Bool, Never>) {
+    func begin(
+        expectedURL: URL, pauseForCue: Bool,
+        start: CheckedContinuation<Bool, Never>, end: AsyncStream<Void>.Continuation
+    ) {
         lock.lock()
         self.expectedURL = expectedURL
         self.pauseForCue = pauseForCue
         self.start = start
+        self.end = end
         didStart = false
         completedResult = nil
         lock.unlock()
@@ -425,10 +435,13 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
         let continuation = self.continuation
         let pendingStart = start
         start = nil
+        let pendingEnd = end
+        end = nil
         if continuation == nil { completedResult = result }
         self.continuation = nil
         lock.unlock()
 
+        pendingEnd?.finish()
         // An automatic finish may beat the pause callback. Keep a valid
         // short take available for collection, but never play a late start cue.
         if let pendingStart {

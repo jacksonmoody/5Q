@@ -130,7 +130,8 @@ struct TimelineStrip {
             case .endCard: "5Q end card, fixed"
             }
         }
-        var width: CGFloat { max(44, CGFloat(end - start) * 0.032) }
+        // Keep long takes navigable and each of the 64 thumbnails close to portrait width.
+        var width: CGFloat { min(1_920, max(44, CGFloat(end - start) * 0.032)) }
 
         func contains(time: Int, reelEnd: Int) -> Bool {
             time >= start && (time < end || (time == end && end == reelEnd))

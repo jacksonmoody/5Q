@@ -29,14 +29,6 @@ final class EditorPlayback: Identifiable {
         let request = revision
         duration = recipe.renderedDurationMilliseconds
         time = clamped(milliseconds)
-        if let warning = Self.durationWarning(for: duration) {
-            // Older drafts can fill the whole allowance before the ending.
-            // Keep the timeline available for trimming even without a valid movie.
-            player.replaceCurrentItem(with: nil)
-            isPreparing = false
-            message = warning
-            return
-        }
         message = nil
         isPreparing = true
         do {
@@ -69,14 +61,6 @@ final class EditorPlayback: Identifiable {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             message = (error as? LocalizedError)?.errorDescription ?? "The preview couldn’t be prepared."
         }
-    }
-
-    static func durationWarning(for milliseconds: Int) -> String? {
-        let excess = milliseconds - FiveQLimits.maximumReelDurationMilliseconds
-        guard excess > 0 else { return nil }
-        // Round upward so the displayed trim always frees enough time.
-        let seconds = Double((excess + 99) / 100) / 10
-        return String(format: "Trim %.1fs to fit the five-minute limit, including the 5Q ending.", seconds)
     }
 
     func seek(to milliseconds: Int) {

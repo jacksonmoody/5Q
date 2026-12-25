@@ -1,5 +1,12 @@
 import Foundation
 
+// A damaged saved trim must never wrap the playhead or make an oversized
+// video appear publishable while the editor is opening the draft.
+private func addingMilliseconds(_ start: Int, _ duration: Int) -> Int {
+    let (end, overflow) = start.addingReportingOverflow(duration)
+    return overflow ? Int.max : end
+}
+
 public enum TitleCardTheme: String, Codable, CaseIterable, Sendable {
     case light
     case dark
@@ -146,17 +153,8 @@ public struct ClipEdit: Codable, Hashable, Sendable {
     }
 
     public var durationMilliseconds: Int {
-        max(0, trimEndMilliseconds - trimStartMilliseconds)
-    }
-
-    /// Keeps the current value inside a Slider's range while allowing a
-    /// shortened clip to expand again up to its source or chapter limit.
-    public func trimEndUpperBound(maximumClipDurationMilliseconds: Int) -> Int {
-        let currentEnd = max(trimStartMilliseconds, trimEndMilliseconds)
-        let sourceEnd = max(currentEnd, sourceDurationMilliseconds ?? currentEnd)
-        let durationLimitedEnd = trimStartMilliseconds
-            + max(0, maximumClipDurationMilliseconds)
-        return max(currentEnd, min(sourceEnd, durationLimitedEnd))
+        guard trimStartMilliseconds >= 0, trimEndMilliseconds > trimStartMilliseconds else { return 0 }
+        return trimEndMilliseconds - trimStartMilliseconds
     }
 }
 
@@ -273,9 +271,8 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var totalDurationMilliseconds: Int {
-        titleCardDurationMilliseconds
-            + (clip?.durationMilliseconds ?? 0)
-            + transitionDurationMilliseconds
+        let answerEnd = addingMilliseconds(titleCardDurationMilliseconds, clip?.durationMilliseconds ?? 0)
+        return addingMilliseconds(answerEnd, transitionDurationMilliseconds)
     }
 }
 
@@ -305,7 +302,14 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
     /// The ending belongs to the movie, never to a question or its cover time.
     public var renderedDurationMilliseconds: Int {
         guard !chapters.isEmpty else { return 0 }
-        return chapters.reduce(FiveQLimits.endCardDurationMilliseconds) { $0 + $1.totalDurationMilliseconds }
+        return chapters.reduce(FiveQLimits.endCardDurationMilliseconds) {
+            addingMilliseconds($0, $1.totalDurationMilliseconds)
+        }
+    }
+
+    /// Long drafts can still be saved, previewed and trimmed before publishing.
+    public var exceedsPublishDurationLimit: Bool {
+        renderedDurationMilliseconds > FiveQLimits.maximumReelDurationMilliseconds
     }
 
     public func validationErrors() -> [EditRecipeValidationError] {
@@ -329,12 +333,6 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
             if !chapter.hasValidTransitionDuration {
                 errors.append(.invalidTransitionDuration(chapter.id))
             }
-            if chapter.totalDurationMilliseconds > FiveQLimits.maximumChapterDurationMilliseconds {
-                errors.append(.chapterTooLong(chapter.id))
-            }
-        }
-        if renderedDurationMilliseconds > FiveQLimits.maximumReelDurationMilliseconds {
-            errors.append(.reelTooLong)
         }
         return errors
     }
@@ -361,7 +359,7 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
                 answerRange: answer,
                 transitionRange: transition
             )
-            reelOffset += result.chapterDurationMilliseconds
+            reelOffset = transition.end
             return result
         }
     }
@@ -374,8 +372,6 @@ public enum EditRecipeValidationError: Error, Equatable, Sendable {
     case invalidCrop(UUID)
     case invalidTitleDuration(UUID)
     case invalidTransitionDuration(UUID)
-    case chapterTooLong(UUID)
-    case reelTooLong
 }
 
 public struct MillisecondRange: Codable, Hashable, Sendable {
@@ -387,7 +383,7 @@ public struct MillisecondRange: Codable, Hashable, Sendable {
         self.duration = max(0, duration)
     }
 
-    public var end: Int { start + duration }
+    public var end: Int { addingMilliseconds(start, duration) }
 }
 
 public struct ChapterTimeline: Codable, Hashable, Identifiable, Sendable {
@@ -399,7 +395,7 @@ public struct ChapterTimeline: Codable, Hashable, Identifiable, Sendable {
 
     public var id: UUID { chapterID }
     public var chapterDurationMilliseconds: Int {
-        titleRange.duration + answerRange.duration + transitionRange.duration
+        addingMilliseconds(addingMilliseconds(titleRange.duration, answerRange.duration), transitionRange.duration)
     }
 
     public init(

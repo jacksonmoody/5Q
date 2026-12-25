@@ -39,7 +39,7 @@ nonisolated final class TransitionDurationTests: XCTestCase {
         XCTAssertEqual(answer.transitionDurationMilliseconds, 300)
     }
 
-    func testDurationStepsAndChapterLimit() throws {
+    func testTransitionStepsRemainValidForLongAnswers() throws {
         for duration in [0, 50, 150, 2_100] {
             let answer = chapter(.crossfade, duration: duration)
             let recipe = EditRecipe(chapters: [answer])
@@ -49,33 +49,81 @@ nonisolated final class TransitionDurationTests: XCTestCase {
             }
         }
         var answer = chapter(.colorDip, duration: 100)
-        answer.clip?.trimEndMilliseconds = 57_400
-        let valid = EditRecipe(chapters: [answer])
-        XCTAssertTrue(valid.validationErrors().isEmpty)
-        XCTAssertEqual(try MediaTimelineBuilder.build(for: valid).durationMilliseconds, 62_000)
-        answer.transitionDurationMilliseconds += 100
-        let tooLong = EditRecipe(chapters: [answer])
-        XCTAssertEqual(tooLong.validationErrors(), [.chapterTooLong(answer.id)])
-        XCTAssertThrowsError(try MediaTimelineBuilder.build(for: tooLong))
+        answer.clip?.trimEndMilliseconds = 595_400
+        var recipe = EditRecipe(chapters: [answer])
+        XCTAssertFalse(recipe.exceedsPublishDurationLimit)
+        XCTAssertEqual(try MediaTimelineBuilder.build(for: recipe).durationMilliseconds, 600_000)
+        recipe.chapters[0].transitionDurationMilliseconds += 100
+        XCTAssertTrue(recipe.exceedsPublishDurationLimit)
+        XCTAssertTrue(recipe.validationErrors().isEmpty)
+        XCTAssertEqual(try MediaTimelineBuilder.build(for: recipe).durationMilliseconds, 600_100)
     }
 
     func testEndCardReservesTwoSecondsOncePerVideo() throws {
         var recipe = EditRecipe(chapters: (0 ..< 5).map { index in
             var item = chapter(.cut)
-            item.clip?.trimEndMilliseconds = index == 4 ? 55_500 : 57_500
+            item.clip?.trimEndMilliseconds = index == 4 ? 115_500 : 117_500
             return item
         })
         XCTAssertEqual(FiveQLimits.endCardDurationMilliseconds, 2_000)
         XCTAssertTrue(recipe.validationErrors().isEmpty)
         let timeline = try MediaTimelineBuilder.build(for: recipe)
         XCTAssertEqual(timeline.chapters, recipe.timeline())
-        XCTAssertEqual(timeline.chapters.last?.transitionRange.end, 298_000)
-        XCTAssertEqual(recipe.renderedDurationMilliseconds, 300_000)
+        XCTAssertEqual(timeline.chapters.last?.transitionRange.end, 598_000)
+        XCTAssertEqual(recipe.renderedDurationMilliseconds, 600_000)
         XCTAssertEqual(timeline.durationMilliseconds, recipe.renderedDurationMilliseconds)
+        XCTAssertFalse(recipe.exceedsPublishDurationLimit)
 
-        recipe.chapters[4].clip?.trimEndMilliseconds = 55_501
-        XCTAssertEqual(recipe.validationErrors(), [.reelTooLong])
-        XCTAssertThrowsError(try MediaTimelineBuilder.build(for: recipe))
+        recipe.chapters[4].clip?.trimEndMilliseconds = 115_501
+        XCTAssertTrue(recipe.exceedsPublishDurationLimit)
+        XCTAssertTrue(recipe.validationErrors().isEmpty)
+        XCTAssertEqual(try MediaTimelineBuilder.build(for: recipe).durationMilliseconds, 600_001)
+        XCTAssertEqual(try MediaTimelineBuilder.build(for: recipe, includeEndCard: false).durationMilliseconds, 598_001)
+    }
+
+    func testPreviewCanSeekPastTenMinutesAndTrimBackToPublish() async throws {
+        // A second copy at 10:00 keeps the fixture small and provides real
+        // picture and audio past the publish boundary without a long encode.
+        let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+        let source = AVURLAsset(url: sample)
+        let movie = AVMutableComposition()
+        for type in [AVMediaType.video, .audio] {
+            let tracks = try await source.loadTracks(withMediaType: type)
+            let input = try XCTUnwrap(tracks.first)
+            let output = try XCTUnwrap(movie.addMutableTrack(
+                withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid
+            ))
+            let start = try await input.load(.timeRange).start
+            let range = CMTimeRange(start: start, duration: CMTime(value: 5, timescale: 1))
+            try output.insertTimeRange(range, of: input, at: .zero)
+            try output.insertTimeRange(range, of: input, at: CMTime(value: 600, timescale: 1))
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let writer = try XCTUnwrap(AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough))
+        try await writer.export(to: file, as: .mov)
+
+        let builder = MediaCompositionBuilder(
+            mediaResolver: RootedLocalMediaResolver(rootDirectory: file.deletingLastPathComponent())
+        )
+        var item = chapter(.cut)
+        item.clip = ClipEdit(source: LocalMediaReference(relativePath: file.lastPathComponent),
+                             trimEndMilliseconds: 604_000, sourceDurationMilliseconds: 605_000)
+        var recipe = EditRecipe(chapters: [item])
+        XCTAssertTrue(recipe.exceedsPublishDurationLimit)
+        let preview = try await builder.build(recipe: recipe)
+        XCTAssertEqual(preview.timeline.durationMilliseconds, 608_500)
+        let generator = AVAssetImageGenerator(asset: preview.composition)
+        generator.videoComposition = preview.videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let lateFrame = try await pixels(generator, at: 603_500)
+        XCTAssertTrue(stride(from: 2, to: lateFrame.count, by: 4).contains { lateFrame[$0] > 60 })
+
+        recipe.chapters[0].clip?.trimStartMilliseconds = 600_000
+        XCTAssertFalse(recipe.exceedsPublishDurationLimit)
+        let trimmed = try await builder.build(recipe: recipe)
+        XCTAssertEqual(trimmed.timeline.durationMilliseconds, 8_500)
     }
 
     private func pixels(_ generator: AVAssetImageGenerator, at ms: Int64) async throws -> [UInt8] {

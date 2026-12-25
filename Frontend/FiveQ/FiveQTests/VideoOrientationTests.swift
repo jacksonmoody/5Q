@@ -47,12 +47,12 @@ nonisolated final class VideoOrientationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: imported) }
         XCTAssertEqual(clip.fitToFrame, true, "Use the display orientation when importing a rotated movie")
         clip.backgroundColor = .init(red: 18, green: 212, blue: 41)
-        let shorter = clip.trimmed(start: 0, end: 1_000, maximum: 60_000, movingStart: false)
+        let shorter = clip.trimmed(start: 0, end: 1_000, movingStart: false)
         XCTAssertTrue(model.saveEdits([answer.applyingTrim(shorter)]))
         let draft = try XCTUnwrap(try dependencies.persistence.recipe(id: model.recipe.id))
         let saved = try XCTUnwrap(draft.chapters.first?.clip)
         XCTAssertEqual(saved.trimEndMilliseconds, 1_000)
-        XCTAssertEqual(saved.trimmed(start: 0, end: clip.trimEndMilliseconds, maximum: 60_000, movingStart: false), clip)
+        XCTAssertEqual(saved.trimmed(start: 0, end: clip.trimEndMilliseconds, movingStart: false), clip)
         XCTAssertEqual(try Data(contentsOf: imported), bytes)
     }
 
