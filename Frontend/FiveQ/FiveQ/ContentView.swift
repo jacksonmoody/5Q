@@ -277,7 +277,6 @@ private struct MainTabView: View {
                 sourceChapterID: sourceChapterID,
                 repository: dependencies.repository
             )
-                .presentationDetents([.medium, .large])
         case .editProfile:
             EditProfileView(session: session)
         }
