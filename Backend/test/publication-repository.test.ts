@@ -96,6 +96,13 @@ test("a pre-update iOS manifest replays after normalization but other edits stil
   const result = await repository.createAttempt("subject", { chapters: [normalized] }, "attempt-key");
   assert.equal(result.id, attemptId);
   assert.equal(result.chapters[0]?.questionId, id);
+  assert.equal("endCardDurationMs" in result, false);
+  await assert.rejects(
+    repository.createAttempt("subject", {
+      chapters: [normalized], endCardDurationMs: 2_000,
+    }, "attempt-key"),
+    (error) => error instanceof DomainError && error.code === "idempotency_conflict",
+  );
   await assert.rejects(
     repository.createAttempt("subject", {
       chapters: [{ ...normalized, coverFrameMs: 2_000 }],
@@ -137,7 +144,7 @@ test("an expired validation claim is atomically reacquired with a new token", as
       return [{
         id: attemptId,
         creatorId,
-        manifest: JSON.stringify({ chapters: [chapter] }),
+        manifest: JSON.stringify({ chapters: [chapter], endCardDurationMs: 2_000 }),
         expectedByteLength: 123,
         checksumSha256: "a".repeat(64),
         incomingKey: `incoming/${attemptId}/upload.mp4`,
@@ -163,6 +170,7 @@ test("an expired validation claim is atomically reacquired with a new token", as
   });
 
   assert.ok(claimed);
+  assert.equal(claimed.manifest.endCardDurationMs, 2_000);
   assert.match(claimed.claimToken, /^[0-9a-f-]{36}$/u);
   const reclaim = database.calls.find(({ sql }) =>
     sql.includes("claim_count = claim_count + 1")
@@ -298,7 +306,7 @@ test("renewing a frozen upload uses the upload lease and never shortens it", asy
   assert.ok(leaseWrites.every(({ parameters }) => parameters["leaseSeconds"] === 7_200));
 });
 
-test("publication returns asker push recipients without writing Activity rows", async () => {
+test("publication includes the end card in reel duration and preserves question timing and push recipients", async () => {
   const askerId = "55555555-5555-4555-8555-555555555555";
   const claimToken = "66666666-6666-4666-8666-666666666666";
   const database = new ScriptedDatabase((sql) => {
@@ -335,7 +343,7 @@ test("publication returns asker push recipients without writing Activity rows", 
     claimToken,
     id: attemptId,
     creatorId,
-    manifest: { chapters: [chapter] },
+    manifest: { chapters: [chapter], endCardDurationMs: 2_000 },
     expectedByteLength: 123,
     checksumSha256: "a".repeat(64),
     incomingKey: `incoming/${attemptId}/upload.mp4`,
@@ -348,8 +356,8 @@ test("publication returns asker push recipients without writing Activity rows", 
     checksumSha256: "a".repeat(64),
     width: 1_080,
     height: 1_920,
-    durationMs: 7_500,
-    coverFrameMs: 1_000,
+    durationMs: 9_533,
+    coverFrameMs: 3_500,
   });
 
   assert.deepEqual(published, {
@@ -360,10 +368,20 @@ test("publication returns asker push recipients without writing Activity rows", 
     database.calls.some(({ sql }) => sql.includes("app.notifications")),
     false,
   );
-  const chapterInsert = database.calls.find(({ sql }) =>
+  const asset = database.calls.find(({ sql }) => sql.includes("INSERT INTO app.media_assets"));
+  const reel = database.calls.find(({ sql }) => sql.includes("INSERT INTO app.reels"));
+  assert.equal(asset?.parameters["durationMs"], 9_533);
+  assert.equal(reel?.parameters["durationMs"], 9_500);
+  assert.equal(reel?.parameters["coverFrameMs"], 3_500);
+  const chapterInserts = database.calls.filter(({ sql }) =>
     sql.includes("INSERT INTO app.reel_chapters")
   );
+  assert.equal(chapterInserts.length, 1);
+  const [chapterInsert] = chapterInserts;
   assert.ok(chapterInsert);
+  assert.equal(chapterInsert.parameters["timelineStartMs"], 0);
+  assert.equal(chapterInsert.parameters["totalDurationMs"], 7_500);
+  assert.equal(chapterInsert.parameters["coverFrameMs"], 1_000);
   assert.match(chapterInsert.sql, /transition_accent_red/u);
   assert.match(chapterInsert.sql, /transition_accent_green/u);
   assert.match(chapterInsert.sql, /transition_accent_blue/u);

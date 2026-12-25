@@ -199,11 +199,30 @@ export const chapterManifestSchema = z
     }
   });
 
+export const maximumReelDurationMs = 300_000;
+// Leave the field absent on legacy attempts so their idempotency hashes are stable.
+const endCardDurationSchema = z.literal(2_000).optional();
+
+export function manifestDurationMs(manifest: CreatePublishAttemptRequest): number {
+  return manifest.chapters.reduce(
+    (total, chapter) => total + chapter.totalDurationMs,
+    manifest.endCardDurationMs ?? 0,
+  );
+}
+
 export const createPublishAttemptRequestSchema = z
   .object({
     chapters: z.array(chapterManifestSchema).min(1).max(5),
+    endCardDurationMs: endCardDurationSchema,
   })
   .superRefine((request, context) => {
+    if (manifestDurationMs(request) > maximumReelDurationMs) {
+      context.addIssue({
+        code: "custom",
+        message: "The video must fit within five minutes including the end card",
+        path: ["chapters"],
+      });
+    }
     const positions = new Set(request.chapters.map((chapter) => chapter.position));
     const questions = new Set(request.chapters.map((chapter) => chapter.questionId));
     if (positions.size !== request.chapters.length) {
@@ -246,6 +265,7 @@ export const publishAttemptSchema = z.object({
   id: uuidSchema,
   state: publishAttemptStateSchema,
   chapters: z.array(chapterManifestSchema),
+  endCardDurationMs: endCardDurationSchema,
   leaseExpiresAt: timestampSchema,
   expectedByteLength: z.number().int().positive().nullable(),
   checksumSha256: checksumSha256Schema.nullable(),

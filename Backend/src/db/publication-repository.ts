@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   createPublishAttemptRequestSchema,
+  manifestDurationMs,
   publishAttemptSchema,
   type CreatePublishAttemptRequest,
   type CreateUploadRequest,
@@ -67,10 +68,9 @@ function first<RowType extends Row>(rows: RowType[]): RowType {
 }
 
 function attemptProjection(alias: string): string {
-  return `jsonb_build_object(
+  return `${alias}.manifest || jsonb_build_object(
     'id', ${alias}.id::text,
     'state', ${alias}.state,
-    'chapters', ${alias}.manifest -> 'chapters',
     'leaseExpiresAt', ${alias}.lease_expires_at,
     'expectedByteLength', ${alias}.expected_byte_length,
     'checksumSha256', ${alias}.checksum_sha256,
@@ -976,10 +976,6 @@ export class PublicationRepository {
 
       reelId = deterministicReelId(attempt.id);
       const mediaAssetId = randomUUID();
-      const totalDurationMs = attempt.manifest.chapters.reduce(
-        (total, chapter) => total + chapter.totalDurationMs,
-        0,
-      );
       await transaction.query(`
         INSERT INTO app.media_assets (
           id, owner_id, publish_attempt_id, source_object_version,
@@ -1019,7 +1015,7 @@ export class PublicationRepository {
         creatorId: attempt.creatorId,
         attemptId: attempt.id,
         mediaAssetId,
-        durationMs: totalDurationMs,
+        durationMs: manifestDurationMs(attempt.manifest),
         coverFrameMs: media.coverFrameMs,
       });
 

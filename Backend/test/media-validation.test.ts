@@ -3,10 +3,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { CreatePublishAttemptRequest } from "../src/contracts.js";
 import {
   isTransientMediaToolFailure,
   MediaValidationError,
   reelCoverFrameMs,
+  validateMediaDuration,
   verifyProgressiveMp4,
 } from "../src/media-validation.js";
 
@@ -73,8 +75,8 @@ test("progressive MP4 verification rejects truncated atom tables", async () => {
   });
 });
 
-test("reel cover time offsets the answer-relative frame by its title card", () => {
-  assert.equal(reelCoverFrameMs({ chapters: [{
+const legacy: CreatePublishAttemptRequest = {
+  chapters: [{
     position: 1,
     questionId: "11111111-1111-4111-8111-111111111111",
     titleCardDurationMs: 3_000,
@@ -85,5 +87,29 @@ test("reel cover time offsets the answer-relative frame by its title card", () =
     transition: "cut",
     transitionAccentColor: { red: 43, green: 120, blue: 183 },
     coverFrameMs: 1_250,
-  }] }), 4_250);
+  }],
+};
+const branded: CreatePublishAttemptRequest = { ...legacy, endCardDurationMs: 2_000 };
+
+test("the cover offsets the answer-relative frame by its title card only", () => {
+  assert.equal(reelCoverFrameMs(legacy), 4_250);
+  assert.equal(reelCoverFrameMs(branded), 4_250);
+});
+
+test("the media must match the frozen timeline, including exactly one declared end card", () => {
+  for (const durationMs of [10_000, 11_000, 12_000]) {
+    validateMediaDuration(durationMs, legacy);
+  }
+  for (const durationMs of [12_900, 13_000, 13_100]) {
+    validateMediaDuration(durationMs, branded);
+  }
+  for (const durationMs of [9_999, 12_001, 13_000]) {
+    assert.throws(() => validateMediaDuration(durationMs, legacy), { code: "timeline_mismatch" });
+  }
+  for (const durationMs of [11_000, 12_899, 13_101, 15_000]) {
+    assert.throws(() => validateMediaDuration(durationMs, branded), { code: "timeline_mismatch" });
+  }
+  for (const durationMs of [Number.NaN, 0, 300_001]) {
+    assert.throws(() => validateMediaDuration(durationMs, branded), { code: "invalid_duration" });
+  }
 });

@@ -7,6 +7,7 @@ import {
   createPublishAttemptRequestSchema,
   createQuestionRequestSchema,
   likeResponseSchema,
+  manifestDurationMs,
   profileSearchQuerySchema,
   questionStateSchema,
   shareResponseSchema,
@@ -111,6 +112,39 @@ test("publish manifests enforce the one-minute chapter cap and exact chapter sum
   assert.equal(createPublishAttemptRequestSchema.safeParse({
     chapters: [chapter({ answerDurationMs: 500, coverFrameMs: 501, totalDurationMs: 3_300 })],
   }).success, false);
+});
+
+test("the optional two-second end card counts toward five minutes without adding a question", () => {
+  const chapters = Array.from({ length: 5 }, (_, index) => chapter({
+    position: index + 1,
+    questionId: questionId.slice(0, -1) + index,
+    answerDurationMs: 57_200,
+    totalDurationMs: 60_000,
+  }));
+  const legacy = createPublishAttemptRequestSchema.parse({ chapters });
+  assert.deepEqual(legacy, { chapters });
+  assert.equal(manifestDurationMs(legacy), 300_000);
+  assert.equal(createPublishAttemptRequestSchema.safeParse({
+    chapters, endCardDurationMs: 2_000,
+  }).success, false);
+
+  const withCard = (extraMs: number) => ({
+    chapters: [
+      chapter({ ...chapters[0], answerDurationMs: 55_200 + extraMs, totalDurationMs: 58_000 + extraMs }),
+      ...chapters.slice(1),
+    ],
+    endCardDurationMs: 2_000,
+  });
+  const branded = createPublishAttemptRequestSchema.parse(withCard(0));
+  assert.equal(branded.chapters.length, 5);
+  assert.equal(branded.endCardDurationMs, 2_000);
+  assert.equal(manifestDurationMs(branded), 300_000);
+  assert.equal(createPublishAttemptRequestSchema.safeParse(withCard(1)).success, false);
+  for (const endCardDurationMs of [null, 0, 1_999, 2_001, "2000"]) {
+    assert.equal(createPublishAttemptRequestSchema.safeParse({
+      chapters: [chapter()], endCardDurationMs,
+    }).success, false);
+  }
 });
 
 test("publish manifests require integer RGB transition accent colors", () => {

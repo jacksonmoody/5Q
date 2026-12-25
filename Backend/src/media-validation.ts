@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { open } from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { CreatePublishAttemptRequest } from "./contracts.js";
+import { manifestDurationMs, maximumReelDurationMs, type CreatePublishAttemptRequest } from "./contracts.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -193,18 +193,21 @@ export async function probeMedia(
     throw new MediaValidationError("invalid_frame_rate", "Video must be 30 fps.");
   }
   const durationMs = Math.round(Number(parsed.format.duration) * 1_000);
-  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > 300_000) {
+  validateMediaDuration(durationMs, manifest);
+  return { width: video.width, height: video.height, durationMs };
+}
+
+export function validateMediaDuration(durationMs: number, manifest: CreatePublishAttemptRequest): void {
+  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > maximumReelDurationMs) {
     throw new MediaValidationError("invalid_duration", "The reel duration is invalid.");
   }
-  const frozenDurationMs = manifest.chapters.reduce(
-    (total, chapter) => total + chapter.totalDurationMs,
-    0,
-  );
-  if (Math.abs(durationMs - frozenDurationMs) > 1_000) {
+  // Preserve the original allowance for older exports. New renders enforce
+  // the same 100 ms of frame and container rounding as the iOS exporter.
+  const toleranceMs = manifest.endCardDurationMs === undefined ? 1_000 : 100;
+  if (Math.abs(durationMs - manifestDurationMs(manifest)) > toleranceMs) {
     throw new MediaValidationError(
       "timeline_mismatch",
-      "The media duration does not match the frozen chapter timeline.",
+      "The media duration does not match the frozen publish timeline.",
     );
   }
-  return { width: video.width, height: video.height, durationMs };
 }
