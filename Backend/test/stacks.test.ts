@@ -431,7 +431,7 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
   );
 });
 
-test("APNs endpoint permissions retain the configured application name", () => {
+test("APNs registration and both publishers cover the parent applications and their endpoints", () => {
   const app = new App();
   const stack = new StatelessStack(app, "StatelessWithPush", {
     env: environment,
@@ -451,7 +451,33 @@ test("APNs endpoint permissions retain the configured application name", () => {
     snsProductionPlatformApplicationArn:
       "arn:aws:sns:us-east-1:111111111111:app/APNS/fiveq-production",
   });
-  const rendered = JSON.stringify(Template.fromStack(stack).toJSON());
+  const template = Template.fromStack(stack);
+  const rendered = JSON.stringify(template.toJSON());
+  const apps = [
+    "arn:aws:sns:us-east-1:111111111111:app/APNS_SANDBOX/fiveq-sandbox",
+    "arn:aws:sns:us-east-1:111111111111:app/APNS/fiveq-production",
+  ];
+  const targets = [...apps, ...apps.map(arn => arn.replace(":app/", ":endpoint/") + "/*")];
+  const policies = Object.values(template.findResources("AWS::IAM::Policy"));
+  for (const [action, count] of Object.entries({
+    "sns:CreatePlatformEndpoint": 1,
+    "sns:GetEndpointAttributes": 1,
+    "sns:SetEndpointAttributes": 1,
+    "sns:DeleteEndpoint": 1,
+    "sns:Publish": 2,
+  })) {
+    const grants = policies.filter(policy =>
+      policy["Properties"].PolicyDocument.Statement.some((statement: {
+        Effect: string; Action: string | string[]; Resource: string | string[];
+      }) => {
+        if (statement.Effect !== "Allow" || ![statement.Action].flat().includes(action)) return false;
+        const expected = action === "sns:CreatePlatformEndpoint" ? apps : targets;
+        assert.deepEqual(new Set([statement.Resource].flat()), new Set(expected));
+        return true;
+      }),
+    );
+    assert.equal(grants.length, count, action);
+  }
 
   assert.match(
     rendered,

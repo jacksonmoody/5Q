@@ -439,6 +439,9 @@ export class StatelessStack extends Stack {
     const endpointResources = platformApplications.map(
       (applicationArn) => `${applicationArn.replace(":app/", ":endpoint/")}/*`,
     );
+    // SNS also authorizes mobile endpoint requests against their parent app.
+    // An endpoint-only grant lets creation succeed but blocks the subsequent read.
+    const pushResources = [...platformApplications, ...endpointResources];
     if (platformApplications.length > 0) {
       apiFunction.addToRolePolicy(new PolicyStatement({
         actions: ["sns:CreatePlatformEndpoint"],
@@ -451,7 +454,7 @@ export class StatelessStack extends Stack {
           "sns:DeleteEndpoint",
           "sns:Publish",
         ],
-        resources: endpointResources,
+        resources: pushResources,
       }));
       for (const resource of endpointResources) {
         acknowledgeGranular(
@@ -504,7 +507,7 @@ export class StatelessStack extends Stack {
     if (platformApplications.length > 0) {
       validatorFunction.addToRolePolicy(new PolicyStatement({
         actions: ["sns:Publish"],
-        resources: endpointResources,
+        resources: pushResources,
       }));
       for (const resource of endpointResources) {
         acknowledgeGranular(
