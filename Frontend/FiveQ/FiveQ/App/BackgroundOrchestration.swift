@@ -15,22 +15,45 @@ enum FiveQBackground {
     static let uploadSessionIdentifier = "\(bundleIdentifier).uploads"
 }
 
+/// A retry keeps the local job ID, but only its own launch may report progress.
+@MainActor
+final class PublishProgress {
+    let identifier = FiveQBackground.continuedPrefix + UUID().uuidString.lowercased()
+    private var systemProgress: Progress?
+    var completedUnitCount: Int64 = 0 {
+        didSet { systemProgress?.completedUnitCount = completedUnitCount }
+    }
+
+    func attach(_ progress: Progress, identifier: String) -> Bool {
+        guard identifier == self.identifier, systemProgress == nil else { return false }
+        systemProgress = progress
+        progress.totalUnitCount = 100
+        progress.completedUnitCount = completedUnitCount
+        return true
+    }
+}
+
 @MainActor
 final class ContinuedProcessingRegistry {
     static let shared = ContinuedProcessingRegistry()
 
-    private var progressByJob: [UUID: Progress] = [:]
-    private var taskByJob: [UUID: BGContinuedProcessingTask] = [:]
-    private var cancellationByJob: [UUID: @MainActor () -> Void] = [:]
+    private struct Registration {
+        let progress: PublishProgress
+        let onCancel: @MainActor () -> Void
+        var task: BGContinuedProcessingTask?
+    }
+
+    private var registrations: [UUID: Registration] = [:]
 
     @discardableResult
-    func submit(jobID: UUID, progress: Progress, onCancel: @escaping @MainActor () -> Void) -> Bool {
-        progressByJob[jobID] = progress
-        cancellationByJob[jobID] = onCancel
-        let identifier = FiveQBackground.continuedPrefix + UUID().uuidString.lowercased()
+    func submit(jobID: UUID, progress: PublishProgress, onCancel: @escaping @MainActor () -> Void) -> Bool {
+        guard registrations[jobID] == nil else { return false }
+        let identifier = progress.identifier
+        // The launch handler inherits MainActor isolation. A nil queue would
+        // invoke it on a background queue before the body can hop to MainActor.
         let registered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: identifier,
-            using: nil
+            using: .main
         ) { task in
             Task { @MainActor in
                 guard let continued = task as? BGContinuedProcessingTask else {
@@ -40,11 +63,8 @@ final class ContinuedProcessingRegistry {
                 Self.shared.attach(continued, jobID: jobID)
             }
         }
-        guard registered else {
-            progressByJob.removeValue(forKey: jobID)
-            cancellationByJob.removeValue(forKey: jobID)
-            return false
-        }
+        guard registered else { return false }
+        registrations[jobID] = Registration(progress: progress, onCancel: onCancel)
         let request = BGContinuedProcessingTaskRequest(
             identifier: identifier,
             title: "Publishing 5Q Video",
@@ -58,29 +78,34 @@ final class ContinuedProcessingRegistry {
         } catch {
             // Continued processing is an enhancement. A rejected submission
             // must not prevent an otherwise valid foreground export/upload.
-            progressByJob.removeValue(forKey: jobID)
-            cancellationByJob.removeValue(forKey: jobID)
+            registrations.removeValue(forKey: jobID)
             return false
         }
     }
 
     func complete(jobID: UUID, success: Bool) {
-        taskByJob.removeValue(forKey: jobID)?.setTaskCompleted(success: success)
-        progressByJob.removeValue(forKey: jobID)
-        cancellationByJob.removeValue(forKey: jobID)
+        guard let registration = registrations.removeValue(forKey: jobID) else { return }
+        if let task = registration.task {
+            task.expirationHandler = nil
+            task.setTaskCompleted(success: success)
+        } else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: registration.progress.identifier)
+        }
     }
 
     private func attach(_ task: BGContinuedProcessingTask, jobID: UUID) {
-        guard let progress = progressByJob[jobID] else {
+        let identifier = task.identifier
+        guard registrations[jobID]?.progress.attach(task.progress, identifier: identifier) == true else {
             task.setTaskCompleted(success: false)
             return
         }
-        taskByJob[jobID] = task
-        task.progress.addChild(progress, withPendingUnitCount: 100)
-        task.expirationHandler = { [weak self] in
+        registrations[jobID]?.task = task
+        task.expirationHandler = { @Sendable [weak self] in
             Task { @MainActor in
-                self?.cancellationByJob[jobID]?()
-                self?.complete(jobID: jobID, success: false)
+                guard let self, let current = self.registrations[jobID],
+                      current.progress.identifier == identifier else { return }
+                current.onCancel()
+                self.complete(jobID: jobID, success: false)
             }
         }
     }

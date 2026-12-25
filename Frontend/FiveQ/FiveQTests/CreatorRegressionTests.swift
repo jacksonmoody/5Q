@@ -6,6 +6,24 @@ import Testing
 @testable import FiveQ
 
 @MainActor
+@Test("A delayed launch cannot take over a retry's background publishing progress")
+func retryIgnoresDelayedPublishLaunch() {
+    let previous = PublishProgress()
+    let retry = PublishProgress()
+    let stale = Progress.discreteProgress(totalUnitCount: 0)
+    let current = Progress.discreteProgress(totalUnitCount: 0)
+    retry.completedUnitCount = 30
+    #expect(!retry.attach(stale, identifier: previous.identifier))
+    #expect(retry.attach(current, identifier: retry.identifier))
+    #expect(current.totalUnitCount == 100)
+    #expect(current.completedUnitCount == 30)
+    #expect(!retry.attach(stale, identifier: retry.identifier))
+    retry.completedUnitCount = 80
+    #expect(current.completedUnitCount == 80)
+    #expect(stale.completedUnitCount == 0)
+}
+
+@MainActor
 @Test("Opening a full-screen preview keeps the editor's mute selection")
 func creatorPreviewRetainsMute() {
     let playback = EditorPlayback()
@@ -33,6 +51,11 @@ func retryUsesConfirmedPublishState() async throws {
     for state in [PublishAttemptState.succeeded, .validating] {
         let fixture = try PublishRecoveryFixture(local: .failed, remote: state)
         fixture.coordinator.retry(job: fixture.job)
+        // A second tap can arrive before the first network request starts.
+        #expect(fixture.coordinator.isLocked)
+        #expect(!fixture.coordinator.canRetry)
+        fixture.coordinator.retry(job: fixture.job)
+        fixture.coordinator.publish(recipe: fixture.recipe)
         try await fixture.verifyReconciliation(expected: state == .succeeded ? .succeeded : .validating)
     }
 }

@@ -152,7 +152,7 @@ final class PublishCoordinator {
         var exportLeaseRenewalTask: Task<Void, Never>?
         defer { exportLeaseRenewalTask?.cancel() }
         message = nil
-        let progress = Progress(totalUnitCount: 100)
+        let progress = PublishProgress()
         do {
             _ = ContinuedProcessingRegistry.shared.submit(
                 jobID: job.id,
@@ -268,7 +268,7 @@ final class PublishCoordinator {
         job: PublishJobRecord,
         recipe: EditRecipe,
         attempt: PublishAttempt,
-        progress: Progress
+        progress: PublishProgress
     ) async throws -> (url: URL, byteLength: Int64, checksum: String) {
         if let relativePath = job.renderedRelativePath,
            let storedBytes = job.byteLength,
@@ -334,7 +334,8 @@ final class PublishCoordinator {
         if stage == .exporting { exportProgress = fraction }
     }
 
-    private func recordExportProgress(_ exportFraction: Double, progress: Progress) {
+    private func recordExportProgress(_ exportFraction: Double, progress: PublishProgress) {
+        guard exportFraction.isFinite else { return }
         let clamped = min(max(exportFraction, 0), 1)
         let overallFraction = 0.3 + (clamped * 0.5)
         progress.completedUnitCount = Int64((overallFraction * 100).rounded(.down))
