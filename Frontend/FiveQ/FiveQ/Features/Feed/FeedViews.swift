@@ -471,8 +471,8 @@ struct FeedView: View {
                     }
                 } else {
                     DiscoveryEmptyView(
-                        title: "Your feed starts here",
-                        message: "Follow people to see their latest answers"
+                        title: "Your feed is empty",
+                        message: "Follow more people to get the latest answers"
                     ) {
                         FiveQBrandMark(size: 84)
                             .accessibilityLabel("5Q")

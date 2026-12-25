@@ -45,6 +45,9 @@ final class SocialUITests: XCTestCase {
         let app = launch(discoveryAttempted: true)
         tap(app.buttons["Ask"].firstMatch)
         XCTAssertTrue(app.buttons["ask.following.camera_friend"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["Who will you ask?"].exists)
+        XCTAssertFalse(app.staticTexts["Ready to ask a question?"].exists)
+        XCTAssertFalse(app.staticTexts["Search someone's handle and follow them to get started."].exists)
         XCTAssertFalse(app.buttons["contacts.find"].exists)
         XCTAssertFalse(app.staticTexts["People You May Know"].exists)
         let screen = app.screenshot()
@@ -59,6 +62,8 @@ final class SocialUITests: XCTestCase {
         tap(app.buttons["Ask"].firstMatch)
         let following = app.buttons["ask.following.camera_friend"]
         XCTAssertTrue(following.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["contacts.find"].exists)
+        XCTAssertFalse(app.staticTexts["Ready to ask a question?"].exists)
         let search = app.searchFields.firstMatch
         tap(search)
         search.typeText("@camera")

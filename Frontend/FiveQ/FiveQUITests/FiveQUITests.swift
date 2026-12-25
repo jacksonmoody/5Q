@@ -59,11 +59,14 @@ final class FiveQUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Home"].firstMatch.waitForExistence(timeout: 5))
         let findPeople = app.buttons["home.findPeople"]
         XCTAssertTrue(findPeople.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertTrue(app.staticTexts["Follow people to see their latest answers"].exists)
+        XCTAssertTrue(app.staticTexts["Your feed is empty"].exists)
+        XCTAssertTrue(app.staticTexts["Follow more people to get the latest answers"].exists)
         capturePeople("EmptyHome", app)
         findPeople.tap()
         let invitation = app.buttons["contacts.find"]
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Ready to ask a question?"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Search someone's handle and follow them to get started."].exists)
         if skipped {
             XCTAssertTrue(invitation.wait(for: \.isHittable, toEqual: true, timeout: 5))
             XCTAssertEqual(invitation.label, "Connect Contacts")

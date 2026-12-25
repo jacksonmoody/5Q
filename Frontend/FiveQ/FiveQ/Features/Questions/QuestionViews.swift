@@ -98,20 +98,8 @@ struct AskView: View {
                     )
                 }
                 if normalizedQuery.isEmpty {
-                    if !following.profiles.isEmpty {
-                        Text("Who will you \(Text("ask?").foregroundStyle(FiveQColor.action))")
-                            .font(.system(.title, design: .rounded, weight: .bold))
-                            .foregroundStyle(FiveQColor.ink)
-                            .accessibilityAddTraits(.isHeader)
-                    }
                     followedPeople
-                    if following.hasLoaded && following.profiles.isEmpty && following.errorMessage == nil {
-                        searchHint
-                    }
-                    if PeopleSuggestionsModel.shouldShowInAsk(
-                        attemptedBeforeVisit: attemptedBeforeVisit,
-                        authorizationStatus: suggestions.authorizationStatus
-                    ) {
+                    if showsContactDiscovery {
                         PeopleSuggestionsCard(
                             model: suggestions,
                             displayedProfileIDs: Set(following.profiles.map(\.id))
@@ -172,6 +160,16 @@ struct AskView: View {
         .fiveQScreenBackground()
     }
 
+    private var showsContactDiscovery: Bool {
+        // Let someone finish picking contacts after following their first match.
+        guard following.hasLoaded, following.errorMessage == nil,
+              following.profiles.isEmpty || suggestions.hasAttemptedDiscovery else { return false }
+        return PeopleSuggestionsModel.shouldShowInAsk(
+            attemptedBeforeVisit: attemptedBeforeVisit,
+            authorizationStatus: suggestions.authorizationStatus
+        )
+    }
+
     @ViewBuilder
     private var followedPeople: some View {
         if following.isLoading && following.profiles.isEmpty {
@@ -184,6 +182,8 @@ struct AskView: View {
             .padding(.vertical, FiveQSpacing.xLarge)
         } else if let message = following.errorMessage, following.profiles.isEmpty {
             retryRow(message: message) { await following.reload() }
+        } else if following.hasLoaded && following.profiles.isEmpty {
+            searchHint
         } else {
             ForEach(following.profiles) { profile in
                 Button {
@@ -310,10 +310,11 @@ struct AskView: View {
                 .background(FiveQColor.wash, in: .circle)
 
             VStack(alignment: .leading, spacing: FiveQSpacing.xSmall) {
-                Text("Who will you ask?")
+                Text("Ready to ask a question?")
                     .font(.system(.title3, design: .rounded, weight: .bold))
                     .foregroundStyle(FiveQColor.ink)
-                Text("Find someone by handle and follow them to ask a question.")
+                    .accessibilityAddTraits(.isHeader)
+                Text("Search someone's handle and follow them to get started.")
                     .font(.subheadline)
                     .foregroundStyle(FiveQColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
