@@ -3,17 +3,16 @@ import FiveQDomain
 import Foundation
 
 extension MusicSelection {
-    // Leave the sliders independent. When two full-scale signals could clip,
-    // attenuate them by the same factor to preserve the selected balance.
-    private var divisor: Double { max(1, originalAudioVolume + musicVolume) }
-    var answerGain: Float { Float(originalAudioVolume / divisor) }
-    var backgroundGain: Float { Float(musicVolume / divisor) }
-
-    // The bundled recording can play at unity while no answer is audible.
-    // Respect an explicit mute and keep legacy catalog mixes as saved.
-    fileprivate var titleGain: Float {
-        source == .bundled && musicVolume > 0 ? 1 : backgroundGain
+    // The editor's two sliders control separate tracks during the answer.
+    // Preserve the original normalized mix for older catalog drafts.
+    private var legacyDivisor: Double {
+        source == .bundled ? 1 : max(1, originalAudioVolume + musicVolume)
     }
+    var answerGain: Float { Float(originalAudioVolume / legacyDivisor) }
+    var backgroundGain: Float { Float(musicVolume / legacyDivisor) }
+
+    // Zero on “Music during answers” still plays music on the question card.
+    var titleGain: Float { source == .bundled ? 1 : backgroundGain }
 }
 
 /// Adjacent chapters sharing a track and cue are one continuous playback.
@@ -48,7 +47,7 @@ struct BackgroundMusicRun {
                 let boundary = span.transitionRange.end
                 index += 1
                 let next = index < chapters.count ? chapters[index].music : nil
-                let nextAudible = (next?.musicVolume ?? 0) > 0
+                let nextAudible = (next?.titleGain ?? 0) > 0
 
                 points.append((riseEnd, music.titleGain))
                 if music.titleGain != music.backgroundGain {
@@ -66,7 +65,7 @@ struct BackgroundMusicRun {
                 } else if sameCue(next) {
                     // Keep the cue running. Recover during the transition where
                     // possible, otherwise use the beginning of the next card.
-                    let lead = music.musicVolume > 0 && next?.source == .bundled
+                    let lead = next?.source == .bundled
                         ? min(fade, span.transitionRange.duration) : 0
                     let riseStart = boundary - lead
                     points.append((riseStart, music.backgroundGain))

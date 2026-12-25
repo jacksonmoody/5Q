@@ -29,9 +29,12 @@ nonisolated final class TitleMusicMixTests: XCTestCase {
         XCTAssertEqual(run.gain(at: 0), 0)
         XCTAssertEqual(run.gain(at: 300), 1)
         XCTAssertEqual(run.gain(at: 2_700), 1)
-        XCTAssertEqual(run.gain(at: 2_850), 0.6, accuracy: 0.001)
+        XCTAssertEqual(run.gain(at: 2_850), 0.625, accuracy: 0.001)
         XCTAssertEqual(run.gain(at: 3_000), first.backgroundGain)
-        XCTAssertEqual(first.answerGain, 0.8, accuracy: 0.001)
+        XCTAssertEqual(first.answerGain, 1)
+        XCTAssertEqual(next.answerGain, 1)
+        XCTAssertEqual(first.backgroundGain, 0.25)
+        XCTAssertEqual(next.backgroundGain, 0.5)
         XCTAssertEqual(run.gain(at: 4_000), first.backgroundGain)
         XCTAssertEqual(run.gain(at: 4_300), 1) // Restored during the transition.
         XCTAssertEqual(run.gain(at: 7_300), next.backgroundGain)
@@ -53,12 +56,30 @@ nonisolated final class TitleMusicMixTests: XCTestCase {
         }
         var muted = first
         muted.musicVolume = 0
-        XCTAssertTrue(try runs([chapter(muted), chapter(nil)]).isEmpty)
+        let cardOnly = try XCTUnwrap(runs([chapter(muted), chapter(nil)]).first)
+        XCTAssertEqual(cardOnly.gain(at: 1_000), 1)
+        XCTAssertEqual(cardOnly.gain(at: 3_500), 0)
+        XCTAssertEqual(cardOnly.gain(at: 5_000), 0)
         let continuous = try runs([chapter(first), chapter(muted), chapter(first)])
         XCTAssertEqual(continuous.count, 1)
         let run = try XCTUnwrap(continuous.first)
-        for time in [4_000, 5_500, 7_900, 8_000] { XCTAssertEqual(run.gain(at: time), 0) }
+        XCTAssertEqual(run.gain(at: 4_000), first.backgroundGain)
+        XCTAssertEqual(run.gain(at: 5_500), 1)
+        for time in [7_000, 7_900, 8_000] { XCTAssertEqual(run.gain(at: time), 0) }
         XCTAssertEqual(run.gain(at: 8_300), 1)
+    }
+
+    func testMusicSliderLeavesVoiceAndCardsAlone() throws {
+        let track = UUID()
+        for level in [0.0, 0.25, 0.75, 1.0] {
+            let mix = MusicSelection(trackID: track, source: .bundled, musicVolume: level, originalAudioVolume: 0.85)
+            let run = try XCTUnwrap(runs([chapter(mix, transition: .crossfade), chapter(mix)]).first)
+            XCTAssertEqual(mix.answerGain, 0.85)
+            XCTAssertEqual(run.gain(at: 1_500), 1)
+            XCTAssertEqual(run.gain(at: 3_500), Float(level))
+            XCTAssertEqual(run.gain(at: 4_300), 1)
+            XCTAssertEqual(run.gain(at: 7_500), Float(level))
+        }
     }
 
     func testPreviewAndExportPreserveTheBundledTrackAtBothLevels() async throws {
@@ -70,8 +91,10 @@ nonisolated final class TitleMusicMixTests: XCTestCase {
         )
         // Isolate the existing soundtrack so its gain can be measured against
         // the same passage in the original file, including after the first cut.
-        let mix = MusicSelection(trackID: track.id, source: .bundled, musicVolume: 0.25, originalAudioVolume: 0)
-        let preview = try await builder.build(recipe: EditRecipe(chapters: [chapter(mix), chapter(mix)]))
+        let chapters = [0.25, 0, 1].map { level in
+            chapter(MusicSelection(trackID: track.id, source: .bundled, musicVolume: level, originalAudioVolume: 0))
+        }
+        let preview = try await builder.build(recipe: EditRecipe(chapters: chapters))
         let parameters = try XCTUnwrap(preview.audioMix.inputParameters.last)
         var start: Float = 0
         var end: Float = 0
@@ -94,9 +117,9 @@ nonisolated final class TitleMusicMixTests: XCTestCase {
         try await extract.export(to: audioURL, as: .m4a)
         let original = try AVAudioFile(forReading: track.url)
         let rendered = try AVAudioFile(forReading: audioURL)
-        for (time, gain) in [(1.0, 1.0), (3.1, 0.25), (5.0, 1.0), (7.1, 0.25)] {
+        for (time, gain) in [(1.0, 1.0), (3.1, 0.25), (5.0, 1.0), (7.1, 0.0), (9.0, 1.0), (11.1, 1.0)] {
             let ratio = try rms(rendered, at: time) / rms(original, at: time)
-            XCTAssertEqual(ratio, gain, accuracy: gain * 0.25, "Unexpected music level at \(time)s")
+            XCTAssertEqual(ratio, gain, accuracy: max(gain * 0.12, 0.01), "Unexpected music level at \(time)s")
         }
     }
 

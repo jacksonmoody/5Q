@@ -196,7 +196,7 @@ public actor MediaCompositionBuilder {
                 let parameters = AVMutableAudioMixInputParameters(track: compositionAudio)
                 parameters.setVolume(chapter.music?.answerGain ?? 1, at: segment.insertionTime)
                 audioParameters.append(parameters)
-            } else if (chapter.music?.musicVolume ?? 0) == 0 {
+            } else if (chapter.music?.titleGain ?? 0) == 0 {
                 throw MediaCompositionError.sourceHasNoAudio(chapter.id)
             }
         }
