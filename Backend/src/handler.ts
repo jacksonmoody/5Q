@@ -660,11 +660,15 @@ export async function handleRequest(
       );
     }
     if (error instanceof ZodError) {
+      const manifestIssue = event.routeKey === "POST /v1/reel-publish-attempts"
+        ? error.issues.find((issue) =>
+          issue.code === "custom" && issue.path.length === 1 && issue.path[0] === "chapters")
+        : undefined;
       return errorResponse(
         422,
         requestId,
         "validation_failed",
-        "One or more request fields are invalid.",
+        manifestIssue?.message ?? "One or more request fields are invalid.",
         false,
         validationFieldErrors(error),
       );

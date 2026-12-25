@@ -109,7 +109,20 @@ test("the media must match the frozen timeline, including exactly one declared e
   for (const durationMs of [11_000, 12_899, 13_101, 15_000]) {
     assert.throws(() => validateMediaDuration(durationMs, branded), { code: "timeline_mismatch" });
   }
-  for (const durationMs of [Number.NaN, 0, 300_001]) {
+  for (const durationMs of [Number.NaN, 0, 600_001]) {
     assert.throws(() => validateMediaDuration(durationMs, branded), { code: "invalid_duration" });
   }
+});
+
+test("the exported MP4 may reach ten minutes but frame rounding cannot push it past the limit", () => {
+  const fullLength = {
+    ...branded,
+    chapters: branded.chapters.map((chapter) => ({
+      ...chapter, answerDurationMs: 595_000, totalDurationMs: 598_000,
+    })),
+  };
+  validateMediaDuration(600_000, fullLength);
+  assert.throws(() => validateMediaDuration(600_001, fullLength), {
+    code: "invalid_duration", message: /10 minutes/u,
+  });
 });

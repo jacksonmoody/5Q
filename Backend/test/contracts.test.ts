@@ -95,14 +95,19 @@ test("publish manifests accept 100 ms transition steps through 2 seconds and ins
   }
 });
 
-test("publish manifests enforce the one-minute chapter cap and exact chapter sums", () => {
-  const longest = { answerDurationMs: 55_500, transitionDurationMs: 2_000, totalDurationMs: 60_000 };
-  assert.equal(createPublishAttemptRequestSchema.safeParse({
-    chapters: [chapter(longest)],
-  }).success, true);
-  assert.equal(createPublishAttemptRequestSchema.safeParse({
-    chapters: [chapter({ ...longest, answerDurationMs: 55_501, totalDurationMs: 60_001 })],
-  }).success, false);
+test("one answer can use all the time remaining after its title, transition and ending", () => {
+  const video = (extraMs: number) => ({
+    chapters: [chapter({
+      answerDurationMs: 593_500 + extraMs, transitionDurationMs: 2_000,
+      totalDurationMs: 598_000 + extraMs, coverFrameMs: 593_499,
+    })],
+    endCardDurationMs: 2_000,
+  });
+  assert.equal(manifestDurationMs(createPublishAttemptRequestSchema.parse(video(0))), 600_000);
+  assert.equal(createPublishAttemptRequestSchema.safeParse(video(1)).success, false);
+});
+
+test("publish manifests enforce exact chapter sums and valid covers", () => {
   assert.equal(createPublishAttemptRequestSchema.safeParse({
     chapters: [chapter({ totalDurationMs: 7_801 })],
   }).success, false);
@@ -114,23 +119,23 @@ test("publish manifests enforce the one-minute chapter cap and exact chapter sum
   }).success, false);
 });
 
-test("the optional two-second end card counts toward five minutes without adding a question", () => {
+test("five answers share ten minutes including the optional two-second end card", () => {
   const chapters = Array.from({ length: 5 }, (_, index) => chapter({
     position: index + 1,
     questionId: questionId.slice(0, -1) + index,
-    answerDurationMs: 57_200,
-    totalDurationMs: 60_000,
+    answerDurationMs: 117_200,
+    totalDurationMs: 120_000,
   }));
   const legacy = createPublishAttemptRequestSchema.parse({ chapters });
   assert.deepEqual(legacy, { chapters });
-  assert.equal(manifestDurationMs(legacy), 300_000);
+  assert.equal(manifestDurationMs(legacy), 600_000);
   assert.equal(createPublishAttemptRequestSchema.safeParse({
     chapters, endCardDurationMs: 2_000,
   }).success, false);
 
   const withCard = (extraMs: number) => ({
     chapters: [
-      chapter({ ...chapters[0], answerDurationMs: 55_200 + extraMs, totalDurationMs: 58_000 + extraMs }),
+      chapter({ ...chapters[0], answerDurationMs: 115_200 + extraMs, totalDurationMs: 118_000 + extraMs }),
       ...chapters.slice(1),
     ],
     endCardDurationMs: 2_000,
@@ -138,7 +143,7 @@ test("the optional two-second end card counts toward five minutes without adding
   const branded = createPublishAttemptRequestSchema.parse(withCard(0));
   assert.equal(branded.chapters.length, 5);
   assert.equal(branded.endCardDurationMs, 2_000);
-  assert.equal(manifestDurationMs(branded), 300_000);
+  assert.equal(manifestDurationMs(branded), 600_000);
   assert.equal(createPublishAttemptRequestSchema.safeParse(withCard(1)).success, false);
   for (const endCardDurationMs of [null, 0, 1_999, 2_001, "2000"]) {
     assert.equal(createPublishAttemptRequestSchema.safeParse({

@@ -2,7 +2,12 @@ import { execFile } from "node:child_process";
 import { open } from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { manifestDurationMs, maximumReelDurationMs, type CreatePublishAttemptRequest } from "./contracts.js";
+import {
+  manifestDurationMs,
+  maximumReelDurationMs,
+  reelDurationLimitMessage,
+  type CreatePublishAttemptRequest,
+} from "./contracts.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -198,8 +203,11 @@ export async function probeMedia(
 }
 
 export function validateMediaDuration(durationMs: number, manifest: CreatePublishAttemptRequest): void {
-  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > maximumReelDurationMs) {
+  if (!Number.isFinite(durationMs) || durationMs < 1) {
     throw new MediaValidationError("invalid_duration", "The reel duration is invalid.");
+  }
+  if (durationMs > maximumReelDurationMs) {
+    throw new MediaValidationError("invalid_duration", reelDurationLimitMessage);
   }
   // Preserve the original allowance for older exports. New renders enforce
   // the same 100 ms of frame and container rounding as the iOS exporter.

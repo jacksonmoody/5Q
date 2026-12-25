@@ -67,6 +67,25 @@ test("health returns the versioned service contract", async () => {
   assert.equal(response.headers?.["x-request-id"], "request-123");
 });
 
+test("a publish request over ten minutes explains the total budget before reserving questions", async () => {
+  const request = authenticatedEvent("POST /v1/reel-publish-attempts", {
+    chapters: [{
+      questionId: "11111111-1111-4111-8111-111111111111", position: 1,
+      titleCardDurationMs: 2_500, answerDurationMs: 595_501, transitionDurationMs: 0,
+      totalDurationMs: 598_001, transition: "cut", theme: "light",
+      transitionAccentColor: { red: 0, green: 0, blue: 0 }, coverFrameMs: 0,
+    }],
+    endCardDurationMs: 2_000,
+  });
+  request.headers["Idempotency-Key"] = "duration-test";
+  const response = await handleRequest(request, { publication: {} } as HandlerDependencies);
+  assert.equal(response.statusCode, 422);
+  const { error } = apiErrorSchema.parse(JSON.parse(response.body ?? "{}"));
+  assert.equal(error.code, "validation_failed");
+  assert.match(error.message, /10 minutes.*5Q ending/u);
+  assert.deepEqual(error.fieldErrors["chapters"], [error.message]);
+});
+
 test("iOS reel IDs retain the published object's exact case through playback and retry", async () => {
   const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
   const mediaUrl = `https://media.example.com/published/${id}/sample.mp4`;

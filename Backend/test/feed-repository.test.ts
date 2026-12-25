@@ -425,7 +425,7 @@ test("completed shares replay once and reject cross-reel key reuse", async () =>
   assert.equal(shareCount, 1);
 });
 
-test("reel projection derives viewerHasLiked from the authenticated viewer", async () => {
+test("reel projection preserves long answers and derives viewerHasLiked from the viewer", async () => {
   const projectedReel = {
     id: reelId,
     author: {
@@ -447,9 +447,9 @@ test("reel projection derives viewerHasLiked from the authenticated viewer", asy
       },
       timelineStartMs: 0,
       titleDurationMs: 2_500,
-      answerDurationMs: 5_000,
+      answerDurationMs: 595_500,
       transitionDurationMs: 0,
-      totalDurationMs: 7_500,
+      totalDurationMs: 598_000,
       theme: "light",
       transition: "cut",
       transitionAccentColor: { red: 43, green: 120, blue: 183 },
@@ -458,7 +458,7 @@ test("reel projection derives viewerHasLiked from the authenticated viewer", asy
     }],
     media: {
       url: "https://media.example.com/published/video.mp4",
-      durationMs: 7_500,
+      durationMs: 600_000,
       coverFrameMs: 1_000,
     },
     likeCount: 1,
@@ -485,5 +485,8 @@ test("reel projection derives viewerHasLiked from the authenticated viewer", asy
   });
   const repository = new FeedRepository(database, config);
 
-  assert.equal((await repository.reel("subject", reelId)).viewerHasLiked, true);
+  const reel = await repository.reel("subject", reelId);
+  assert.equal(reel.viewerHasLiked, true);
+  assert.equal(reel.chapters[0]?.answerDurationMs, 595_500);
+  assert.equal(reel.media.durationMs, 600_000);
 });

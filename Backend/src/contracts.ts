@@ -161,9 +161,9 @@ export const chapterManifestSchema = z
     position: z.number().int().min(1).max(5),
     questionId: uuidSchema,
     titleCardDurationMs: z.number().int().min(2_500).max(5_000),
-    answerDurationMs: z.number().int().min(1).max(57_500),
+    answerDurationMs: z.number().int().positive(),
     transitionDurationMs: z.number().int().min(0).max(2_000).multipleOf(100),
-    totalDurationMs: z.number().int().min(1).max(60_000),
+    totalDurationMs: z.number().int().positive(),
     theme: z.enum(["light", "dark", "accent"]),
     transition: z.enum(["cut", "crossfade", "colorDip"]),
     transitionAccentColor: transitionAccentColorSchema,
@@ -199,7 +199,10 @@ export const chapterManifestSchema = z
     }
   });
 
-export const maximumReelDurationMs = 300_000;
+// Answers share a single time budget with the title cards, transitions and ending.
+export const maximumReelDurationMs = 600_000;
+export const reelDurationLimitMessage =
+  "Keep the video to 10 minutes or less, including title cards, transitions and the 5Q ending.";
 // Leave the field absent on legacy attempts so their idempotency hashes are stable.
 const endCardDurationSchema = z.literal(2_000).optional();
 
@@ -219,7 +222,7 @@ export const createPublishAttemptRequestSchema = z
     if (manifestDurationMs(request) > maximumReelDurationMs) {
       context.addIssue({
         code: "custom",
-        message: "The video must fit within five minutes including the end card",
+        message: reelDurationLimitMessage,
         path: ["chapters"],
       });
     }
@@ -261,11 +264,9 @@ export const publishAttemptStateSchema = z.enum([
   "expired",
 ]);
 
-export const publishAttemptSchema = z.object({
+export const publishAttemptSchema = createPublishAttemptRequestSchema.safeExtend({
   id: uuidSchema,
   state: publishAttemptStateSchema,
-  chapters: z.array(chapterManifestSchema),
-  endCardDurationMs: endCardDurationSchema,
   leaseExpiresAt: timestampSchema,
   expectedByteLength: z.number().int().positive().nullable(),
   checksumSha256: checksumSha256Schema.nullable(),
@@ -314,7 +315,7 @@ export const reelChapterSchema = z.object({
   titleDurationMs: z.number().int().min(2_500).max(5_000),
   answerDurationMs: z.number().int().nonnegative(),
   transitionDurationMs: z.number().int().nonnegative(),
-  totalDurationMs: z.number().int().min(1).max(60_000),
+  totalDurationMs: z.number().int().positive(),
   theme: z.enum(["light", "dark", "accent"]),
   transition: z.enum(["cut", "crossfade", "colorDip"]),
   transitionAccentColor: transitionAccentColorSchema,
