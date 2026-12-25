@@ -269,19 +269,21 @@ final class CreatorUITests: XCTestCase {
         XCTAssertFalse(app.buttons["preview.close"].exists)
         XCTAssertTrue(app.buttons["preview.cancel"].waitForNonExistence(timeout: 8))
         let close = app.buttons["Close Button"]
-        // AVKit can hide its controls between the initial snapshot and the tap.
-        for _ in 0..<3 {
-            if close.exists && close.isHittable { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
-            if close.wait(for: \.isHittable, toEqual: true, timeout: 2) { break }
-        }
-        XCTAssertTrue(close.isHittable)
+        let editor = app.buttons["creator.preview"]
+        // A tap can reveal controls instead of closing if AVKit hides them
+        // before the event arrives. Reuse the measured center in that case.
+        let reveal = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        if !close.exists { reveal.tap() }
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
         let target = close.frame
+        let closePoint = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.midX, dy: target.midY))
         captureScreen("Preview controls", in: app)
-        // Tap the captured frame before AVKit auto-hides the element.
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: target.midX, dy: target.midY)).tap()
-        XCTAssertTrue(app.buttons["creator.preview"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        for _ in 0..<3 {
+            closePoint.tap()
+            if editor.wait(for: \.isHittable, toEqual: true, timeout: 1.5) { return }
+        }
+        XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     func testPhoneEditorPanels() throws {
