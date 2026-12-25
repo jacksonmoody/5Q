@@ -5,9 +5,33 @@ import FiveQMedia
 import PhotosUI
 import SwiftUI
 
+// SwiftUI can redraw the outgoing GeometryReader after closeEditor() has
+// cleared the model. Keep each render's chapters and ranges together by value.
+struct VideoEditorTimeline {
+    let recipe: EditRecipe
+    let ranges: [ChapterTimeline]
+
+    init?(_ draft: EditRecipe) {
+        guard let first = draft.chapters.first else { return nil }
+        var visible = draft
+        let recorded = draft.chapters.filter { $0.clip != nil }
+        // Show the first prompt until a clip exists, then preview recorded answers only.
+        visible.chapters = recorded.isEmpty ? [first] : recorded
+        recipe = visible
+        ranges = visible.timeline()
+    }
+
+    func selection(at time: Int) -> (index: Int, chapter: EditChapter, range: ChapterTimeline) {
+        // Every chapter in this nonempty recipe has exactly one range.
+        let index = ranges.lastIndex { $0.chapterStartMilliseconds <= time } ?? 0
+        return (index, recipe.chapters[index], ranges[index])
+    }
+}
+
 @MainActor
 struct VideoEditorView: View {
     let model: CreatorModel
+    let snapshot: VideoEditorTimeline
     let close: () -> Void
     let preview: (EditorPlayback) -> Void
     let continueRecording: () -> Void
@@ -37,15 +61,8 @@ struct VideoEditorView: View {
         let restore: Int
     }
 
-    // Keep an incomplete recording session editable without trying to compose absent video.
-    private var recipe: EditRecipe {
-        var current = model.recipe
-        let recorded = current.chapters.filter { $0.clip != nil }
-        current.chapters = recorded.isEmpty ? Array(current.chapters.prefix(1)) : recorded
-        return current
-    }
-
-    private var timeline: [ChapterTimeline] { recipe.timeline() }
+    private var recipe: EditRecipe { snapshot.recipe }
+    private var timeline: [ChapterTimeline] { snapshot.ranges }
     private var duration: Int { recipe.renderedDurationMilliseconds }
     private var isEndCard: Bool {
         guard let last = timeline.last else { return false }
@@ -57,11 +74,9 @@ struct VideoEditorView: View {
     }
     private var playhead: Int { initialized ? playback.time : openingTime }
     private var selectionTime: Int { demo?.restore ?? playhead }
-    private var index: Int {
-        timeline.lastIndex { $0.chapterStartMilliseconds <= selectionTime } ?? 0
-    }
-    private var chapter: EditChapter { recipe.chapters[index] }
-    private var range: ChapterTimeline { timeline[index] }
+    private var index: Int { snapshot.selection(at: selectionTime).index }
+    private var chapter: EditChapter { snapshot.selection(at: selectionTime).chapter }
+    private var range: ChapterTimeline { snapshot.selection(at: selectionTime).range }
     private var isCard: Bool { selectionTime < range.answerRange.start }
     private var isLast: Bool { recipe.chapters.last?.id == chapter.id }
     private var mediaRoot: URL { model.dependencies.persistence.mediaRoot }
@@ -87,7 +102,7 @@ struct VideoEditorView: View {
             .fiveQScreenBackground()
             .toolbar(.hidden, for: .navigationBar, .tabBar)
             .task(id: previewKey) { if !showMix { await refreshPreview() } }
-            .onChange(of: model.recipe.chapters.compactMap(\.clip).count) { _, _ in
+            .onChange(of: recipe.chapters.compactMap(\.clip).count) { _, _ in
                 // A resumed recording can add multiple answers in one camera session.
                 tool = nil
             }
@@ -143,41 +158,37 @@ struct VideoEditorView: View {
             }
     }
 
-    @ViewBuilder private var editor: some View {
-        if recipe.chapters.isEmpty {
-            Button("Close", action: close)
-        } else {
-            VStack(spacing: 0) {
-                header
-                if chapter.clip == nil {
-                    missingClip
-                } else {
-                    GeometryReader { proxy in
-                        let wide = proxy.size.width >= 650 && proxy.size.width > proxy.size.height
-                        if wide {
-                            HStack(spacing: 0) {
-                                stage.frame(width: proxy.size.width * 0.42)
-                                inspector
-                                    .padding(.horizontal, 12)
-                                    .padding(.bottom, 6)
-                            }
-                        } else {
-                            VStack(spacing: 0) {
-                                stage
-                                controls
-                            }
+    private var editor: some View {
+        VStack(spacing: 0) {
+            header
+            if chapter.clip == nil {
+                missingClip
+            } else {
+                GeometryReader { proxy in
+                    let wide = proxy.size.width >= 650 && proxy.size.width > proxy.size.height
+                    if wide {
+                        HStack(spacing: 0) {
+                            stage.frame(width: proxy.size.width * 0.42)
+                            inspector
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 6)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            stage
+                            controls
                         }
                     }
                 }
             }
-            .disabled(importing)
-            .overlay { if importing { ProgressView("Importing…").padding().background(.regularMaterial, in: .rect(cornerRadius: 16)) } }
-            .overlay(alignment: .top) {
-                if let message = importMessage ?? model.message {
-                    Button { importMessage = nil; model.message = nil } label: {
-                        Label(message, systemImage: "xmark.circle.fill")
-                            .font(.footnote).padding().background(.ultraThickMaterial, in: .rect(cornerRadius: 16))
-                    }
+        }
+        .disabled(importing)
+        .overlay { if importing { ProgressView("Importing…").padding().background(.regularMaterial, in: .rect(cornerRadius: 16)) } }
+        .overlay(alignment: .top) {
+            if let message = importMessage ?? model.message {
+                Button { importMessage = nil; model.message = nil } label: {
+                    Label(message, systemImage: "xmark.circle.fill")
+                        .font(.footnote).padding().background(.ultraThickMaterial, in: .rect(cornerRadius: 16))
                 }
             }
         }
@@ -245,7 +256,7 @@ struct VideoEditorView: View {
     }
 
     private func reorder(by offset: Int) {
-        guard !isEndCard else { return }
+        guard model.recipe.id == recipe.id, !isEndCard else { return }
         stopDemo()
         playback.pause()
         let within = min(selectionTime - range.chapterStartMilliseconds, chapter.totalDurationMilliseconds - 1)
@@ -255,8 +266,9 @@ struct VideoEditorView: View {
               let current = items.firstIndex(where: { $0.id == chapter.id }),
               let destination = items.firstIndex(where: { $0.id == timeline[order].chapterID }) else { return }
         items.swapAt(current, destination)
-        let newStart = EditRecipe(chapters: items.filter { $0.clip != nil }).timeline()[order].chapterStartMilliseconds
-        request = newStart + within
+        let reordered = EditRecipe(chapters: items.filter { $0.clip != nil }).timeline()
+        guard let moved = reordered.first(where: { $0.chapterID == chapter.id }) else { return }
+        request = moved.chapterStartMilliseconds + within
         tool = nil
         save(items)
     }
@@ -689,6 +701,7 @@ struct VideoEditorView: View {
     }
 
     private func applyMix(_ mix: MusicSelection?) {
+        guard model.recipe.id == recipe.id else { return }
         model.applyMusicToAll(mix)
     }
 
@@ -733,7 +746,7 @@ struct VideoEditorView: View {
 
     private func refreshPreview() async {
         guard !Task.isCancelled else { return }
-        guard !recipe.chapters.isEmpty, chapter.clip != nil else { playback.stop(); return }
+        guard chapter.clip != nil else { playback.stop(); return }
         let at = request ?? playhead
         request = nil
         initialized = true

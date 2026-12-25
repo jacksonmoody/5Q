@@ -373,18 +373,20 @@ struct CreatorView: View {
 
     var body: some View {
         Group {
-            if !model.hasLoadedQuestions && model.loadError == nil && model.recipe.chapters.isEmpty {
-                FiveQDelayedProgress("Loading questions")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.recipe.chapters.isEmpty {
-                questionSelection
-            } else {
+            if let timeline = VideoEditorTimeline(model.recipe) {
                 VideoEditorView(
                     model: model,
+                    snapshot: timeline,
                     close: closeVideo,
                     preview: { previewPlayback = $0 },
                     continueRecording: startRecordingMissingAnswers
                 )
+                .id(timeline.recipe.id)
+            } else if !model.hasLoadedQuestions && model.loadError == nil {
+                FiveQDelayedProgress("Loading questions")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                questionSelection
             }
         }
         .background(FiveQColor.canvas)
@@ -948,7 +950,17 @@ struct CameraRecorderView: View {
                 recorderControls
             }
             .sensoryFeedback(.impact(weight: .medium), trigger: feedbackCount)
-            .task { await prepareCamera() }
+            .task {
+                #if DEBUG && targetEnvironment(simulator)
+                // Exercise the normal post-capture path without a hardware camera.
+                if let path = ProcessInfo.processInfo.environment["FIVEQ_TEST_CAPTURE_URL"] {
+                    let shouldDismiss = await completion(URL(fileURLWithPath: path))
+                    await finishIfNeeded(shouldDismiss)
+                    return
+                }
+                #endif
+                await prepareCamera()
+            }
             .task(id: isRecording) {
                 guard isRecording, await service.waitForRecordingEnd(), !Task.isCancelled else { return }
                 // Saving must outlive this observer when isRecording becomes false.

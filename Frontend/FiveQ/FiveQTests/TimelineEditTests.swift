@@ -177,6 +177,34 @@ struct TimelineEditTests {
         }
     }
 
+    @Test("The outgoing preview can still resolve its chapter after closing a new recording")
+    func closingRecordedDraftPreservesPreview() throws {
+        let dependencies = try AppDependencies.mock()
+        let model = CreatorModel(draftID: nil, dependencies: dependencies)
+        #expect(VideoEditorTimeline(model.recipe) == nil)
+        let first = chapter(nil)
+        let second = chapter(nil)
+        model.recipe = EditRecipe(chapters: [first, second])
+        let prompt = try #require(VideoEditorTimeline(model.recipe))
+        #expect(prompt.selection(at: 0).chapter.id == first.id)
+
+        let answer = ClipEdit(source: source, trimEndMilliseconds: 4_000)
+        try #require(model.updateChapter(id: first.id) { $0.clip = answer })
+        let partial = try #require(VideoEditorTimeline(model.recipe))
+        try #require(model.updateChapter(id: second.id) { $0.clip = answer })
+        let complete = try #require(VideoEditorTimeline(model.recipe))
+        let last = try #require(complete.ranges.last)
+        let playhead = last.answerRange.start + 100
+        model.closeEditor()
+
+        #expect(VideoEditorTimeline(model.recipe) == nil)
+        #expect(partial.selection(at: playhead).chapter.id == first.id)
+        #expect(complete.selection(at: playhead).range.chapterID == second.id)
+        #expect(complete.selection(at: complete.recipe.renderedDurationMilliseconds).chapter.id == second.id)
+        let stored = try dependencies.persistence.recipe(id: complete.recipe.id)
+        #expect(stored?.chapters == complete.recipe.chapters)
+    }
+
     @Test("A long draft stays navigable through the full take and ending")
     func longDraftScrubbing() throws {
         let item = chapter(ClipEdit(source: source, trimEndMilliseconds: 780_000))

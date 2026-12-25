@@ -39,6 +39,36 @@ final class CreatorUITests: XCTestCase {
         XCTAssertTrue(question.exists)
     }
 
+    func testCloseFreshAnswerAndReopenSavedVideo() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests"]
+        let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = sample.path
+        app.launchEnvironment["FIVEQ_TEST_CAPTURE_URL"] = sample.path
+        app.launch()
+        tap(app.buttons["Answer"].firstMatch)
+        let question = app.buttons["answer.question.6AD606D3-F175-4CE1-84DC-C3AD8F0348C1"]
+        tap(question)
+        tap(app.buttons["answer.record"])
+
+        // Closing from Answer resets the same model the outgoing editor was rendering.
+        let close = app.buttons["creator.close"]
+        XCTAssertTrue(app.buttons["creator.publish"].waitForExistence(timeout: 10))
+        tap(close)
+        let draft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'answer.draft.'")).firstMatch
+        XCTAssertTrue(draft.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(question.exists)
+        tap(draft)
+        XCTAssertTrue(app.buttons["creator.publish"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["creator.publish"].isEnabled)
+        tap(app.buttons["creator.editor.play"])
+        tap(close)
+        XCTAssertTrue(draft.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(app.state, .runningForeground)
+        captureScreen("Saved after closing", in: app)
+    }
+
     func testCustomizeAndPreviewSavedAnswers() throws {
         if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
             let initialAngle = hinge.angle
