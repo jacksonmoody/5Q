@@ -34,7 +34,7 @@ final class AppearanceUITests: XCTestCase {
             tap(app.navigationBars["Comments"].buttons["Done"])
 
             tap(app.buttons["Ask"].firstMatch)
-            let friend = app.buttons["ask.following.camera_friend"]
+            let friend = app.buttons["ask.compose.camera_friend"]
             // The contact invitation is optional and depends on the simulator’s access settings.
             XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
             try capture("Ask", in: app, dark: dark, ready: friend)

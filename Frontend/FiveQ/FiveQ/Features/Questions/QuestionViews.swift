@@ -68,18 +68,14 @@ private final class FollowingProfilesModel {
 
 @MainActor
 struct AskView: View {
-    let dependencies: AppDependencies
     let suggestions: PeopleSuggestionsModel
     @State private var search: ProfileSearchModel
     @State private var following: FollowingProfilesModel
     @State private var query = ""
     @State private var attemptedBeforeVisit: Bool
-    @State private var selectingProfileID: UUID?
-    @State private var selectionErrorMessage: String?
     @Environment(TabRouter.self) private var router
 
     init(dependencies: AppDependencies, suggestions: PeopleSuggestionsModel) {
-        self.dependencies = dependencies
         self.suggestions = suggestions
         // Keep this attempt's results visible until the user leaves Ask.
         _attemptedBeforeVisit = State(initialValue: suggestions.hasAttemptedDiscovery)
@@ -90,13 +86,6 @@ struct AskView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FiveQSpacing.medium) {
-                if let selectionErrorMessage {
-                    FiveQInlineNotice(
-                        message: selectionErrorMessage,
-                        systemImage: "wifi.exclamationmark",
-                        tint: FiveQColor.secondary
-                    )
-                }
                 if normalizedQuery.isEmpty {
                     followedPeople
                     if showsContactDiscovery {
@@ -104,7 +93,7 @@ struct AskView: View {
                             model: suggestions,
                             displayedProfileIDs: Set(following.profiles.map(\.id))
                         ) { profile in
-                            if selectingProfileID == nil { selectingProfileID = profile.id }
+                            router.navigate(to: .profile(profile.id))
                         }
                     }
                 } else {
@@ -136,15 +125,7 @@ struct AskView: View {
         .scrollDismissesKeyboard(.interactively)
         .task { await following.reload() }
         .task(id: normalizedQuery) { await search.search(query) }
-        .task(id: selectingProfileID) {
-            if let selectingProfileID { await select(selectingProfileID) }
-        }
-        .onChange(of: normalizedQuery) {
-            selectingProfileID = nil
-            selectionErrorMessage = nil
-        }
         .onDisappear {
-            selectingProfileID = nil
             attemptedBeforeVisit = suggestions.hasAttemptedDiscovery
         }
         .onChange(of: suggestions.followedProfileIDs) { _, _ in
@@ -186,27 +167,10 @@ struct AskView: View {
             searchHint
         } else {
             ForEach(following.profiles) { profile in
-                Button {
-                    router.sheet = .ask(recipient: profile, sourceChapterID: nil)
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: FiveQSpacing.small) {
-                            QuestionRecipient(profile: profile)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 0)
-                            askAction
-                        }
-                        HStack(spacing: FiveQSpacing.small) {
-                            QuestionRecipient(profile: profile)
-                            askAction.labelStyle(.iconOnly)
-                        }
-                    }
-                    .contentShape(.rect)
+                ViewThatFits(in: .horizontal) {
+                    recipientRow(profile)
+                    recipientRow(profile).labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .disabled(selectingProfileID != nil)
-                .accessibilityHint("Ask @\(profile.handle) a question")
-                .accessibilityIdentifier("ask.following.\(profile.handle)")
                 .task(id: following.isLoading) { await following.loadMoreIfNeeded(after: profile) }
             }
 
@@ -220,15 +184,34 @@ struct AskView: View {
         }
     }
 
-    private var askAction: some View {
-        Label("Ask", systemImage: "plus.bubble.fill")
-            .font(.system(.subheadline, design: .rounded, weight: .bold))
-            .foregroundStyle(FiveQColor.onAction)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 40)
-            .background(FiveQColor.action, in: .capsule)
-            .fixedSize()
-            .accessibilityHidden(true)
+    private func recipientRow(_ profile: ProfileSummary) -> some View {
+        HStack(spacing: FiveQSpacing.small) {
+            Button {
+                router.navigate(to: .profile(profile.id))
+            } label: {
+                QuestionRecipient(profile: profile)
+                    .contentShape(.rect)
+            }
+            .accessibilityHint("Opens profile")
+            .accessibilityIdentifier("ask.following.\(profile.handle)")
+
+            Button {
+                router.sheet = .ask(recipient: profile, sourceChapterID: nil)
+            } label: {
+                Label("Ask", systemImage: "plus.bubble.fill")
+                    .font(.system(.subheadline, design: .rounded, weight: .bold))
+                    .foregroundStyle(FiveQColor.onAction)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 40)
+                    .background(FiveQColor.action, in: .capsule)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+                    .fixedSize()
+            }
+            .accessibilityLabel("Ask @\(profile.handle) a question")
+            .accessibilityIdentifier("ask.compose.\(profile.handle)")
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -258,22 +241,19 @@ struct AskView: View {
         } else {
             ForEach(search.results) { profile in
                 Button {
-                    selectingProfileID = profile.id
+                    router.navigate(to: .profile(profile.id))
                 } label: {
                     HStack(spacing: FiveQSpacing.small) {
                         ProfileSummaryRow(profile: profile)
-                        if selectingProfileID == profile.id {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(FiveQColor.secondary)
-                        }
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(FiveQColor.secondary)
+                            .accessibilityHidden(true)
                     }
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(selectingProfileID != nil)
+                .accessibilityHint("Opens profile")
                 .accessibilityIdentifier("ask.result.\(profile.handle)")
                 .task { await search.loadMoreIfNeeded(after: profile) }
             }
@@ -321,25 +301,6 @@ struct AskView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func select(_ profileID: UUID) async {
-        selectionErrorMessage = nil
-        defer {
-            if selectingProfileID == profileID { selectingProfileID = nil }
-        }
-        do {
-            let detail = try await dependencies.repository.profile(id: profileID)
-            guard !Task.isCancelled, selectingProfileID == profileID else { return }
-            if detail.isFollowedByViewer {
-                router.sheet = .ask(recipient: detail.summary, sourceChapterID: nil)
-            } else {
-                router.navigate(to: .profile(profileID))
-            }
-        } catch {
-            guard !Task.isCancelled, selectingProfileID == profileID else { return }
-            selectionErrorMessage = "That profile is unavailable right now."
-        }
     }
 
     private var normalizedQuery: String {

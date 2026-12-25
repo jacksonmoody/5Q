@@ -57,6 +57,25 @@ final class SocialUITests: XCTestCase {
         add(attachment)
     }
 
+    func testFollowingProfileAndAskButton() {
+        let app = launch()
+        tap(app.buttons["Ask"].firstMatch)
+        tap(app.buttons["ask.following.camera_friend"])
+        let profileAsk = app.buttons["profile.ask"]
+        XCTAssertTrue(profileAsk.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertFalse(app.textViews["ask.question"].exists)
+        app.goBack()
+
+        let compose = app.buttons["ask.compose.camera_friend"]
+        XCTAssertTrue(compose.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        compose.tap()
+        let question = app.textViews["ask.question"]
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        tap(app.navigationBars["Ask a Question"].buttons["Cancel"])
+        XCTAssertTrue(question.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(compose.wait(for: \.isHittable, toEqual: true, timeout: 6))
+    }
+
     func testSearchAndAsk() {
         let app = launch()
         tap(app.buttons["Ask"].firstMatch)
@@ -69,21 +88,26 @@ final class SocialUITests: XCTestCase {
         search.typeText("@camera")
         XCTAssertEqual(search.value as? String, "@camera")
         tap(app.buttons["ask.result.camera_friend"])
+        let profileAsk = app.buttons["profile.ask"]
+        tap(profileAsk)
         let question = app.textViews["ask.question"]
         tap(question)
-        let send = app.buttons["ask.send"]
+        let send = app.navigationBars["Ask a Question"].buttons["ask.send"]
         XCTAssertFalse(send.isEnabled)
         question.typeText("What was the first film you made?")
-        XCTAssertTrue(send.isEnabled)
-        tap(send)
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(send.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        send.tap()
         XCTAssertTrue(question.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(profileAsk.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        app.goBack()
         XCTAssertTrue(app.buttons["ask.result.camera_friend"].waitForExistence(timeout: 6))
     }
 
     func testQuestionExamplesRotateUntilTypingAndRestartWhenCleared() throws {
         let app = launch()
         tap(app.buttons["Ask"].firstMatch)
-        tap(app.buttons["ask.following.camera_friend"])
+        tap(app.buttons["ask.compose.camera_friend"])
         let question = app.textViews["ask.question"]
         XCTAssertTrue(question.waitForExistence(timeout: 6))
         let send = app.buttons["ask.send"]

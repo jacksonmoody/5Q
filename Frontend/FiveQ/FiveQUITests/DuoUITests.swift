@@ -110,7 +110,7 @@ final class DuoUITests: XCTestCase {
         let ask = app.buttons["Ask"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 6))
         ask.tap()
-        let camera = app.buttons["ask.following.camera_friend"]
+        let camera = app.buttons["ask.compose.camera_friend"]
         XCTAssertTrue(camera.waitForExistence(timeout: 6))
         try capture("Inner Ask", app)
         camera.tap()
