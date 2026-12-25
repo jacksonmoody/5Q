@@ -4,6 +4,32 @@ import Foundation
 import Testing
 @testable import FiveQ
 
+@Test("Add follows the current preview and stays available through pause and completion")
+func musicPreviewActions() {
+    let track = BundledMusicTrack(id: UUID(), title: "New", genre: "Pop", url: URL(filePath: "/new.m4a"))
+    let other = UUID()
+    let idle = MusicPreview.idle
+    #expect(!idle.canAdd(track.id, selectedID: nil))
+    #expect(idle.actionLabel(for: track) == "Preview New")
+
+    let states: [(MusicPreview, String)] = [
+        (.playing(track.id), "Pause New"),
+        (.paused(track.id), "Resume New"),
+        (.finished(track.id), "Replay New")
+    ]
+    for (state, label) in states {
+        #expect(state.actionLabel(for: track) == label)
+        #expect(state.canAdd(track.id, selectedID: nil))
+        #expect(state.canAdd(track.id, selectedID: other))
+        #expect(!state.canAdd(track.id, selectedID: track.id))
+        #expect(!state.canAdd(other, selectedID: nil))
+    }
+
+    let switched = MusicPreview.playing(other)
+    #expect(!switched.canAdd(track.id, selectedID: nil))
+    #expect(switched.actionLabel(for: track) == "Preview New")
+}
+
 @Test("Changing bundled tracks preserves both levels and resets only the previous track's cue")
 func bundledSelection() {
     let track = BundledMusicTrack(id: UUID(), title: "New", genre: "Pop", url: URL(filePath: "/new.m4a"))

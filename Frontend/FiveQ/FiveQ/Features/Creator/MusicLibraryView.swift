@@ -138,6 +138,7 @@ struct MusicLibraryView: View {
     let selectedID: UUID?
     let choose: (BundledMusicTrack) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var audition = MusicAudition()
     @State private var genre: String?
@@ -158,7 +159,7 @@ struct MusicLibraryView: View {
                 .padding(.bottom, FiveQSpacing.xSmall)
                 List(tracks.filter { genre == nil || $0.genre == genre }) { track in
                     row(track)
-                        .fiveQListRow()
+                        .fiveQListRow(emphasis: audition.preview.trackID == track.id)
                 }
                 .id(genre)
                 .contentMargins(.top, FiveQSpacing.small, for: .scrollContent)
@@ -221,40 +222,87 @@ struct MusicLibraryView: View {
     }
 
     private func row(_ track: BundledMusicTrack) -> some View {
-        let playing = audition.playingID == track.id
+        let preview = audition.preview
+        let playing = preview == .playing(track.id)
         let selected = selectedID == track.id
-        return HStack(spacing: FiveQSpacing.medium) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: FiveQSpacing.small))
+            : AnyLayout(HStackLayout(spacing: FiveQSpacing.small))
+        return layout {
             Button {
                 audition.toggle(track)
             } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .foregroundStyle(playing ? FiveQColor.onAction : FiveQColor.action)
-                    .frame(width: 44, height: 44)
-                    .background(playing ? FiveQColor.action : FiveQColor.action.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playing ? "Pause \(track.title)" : "Preview \(track.title)")
-            .accessibilityIdentifier("music.play.\(track.id.uuidString.lowercased())")
-
-            Button {
-                audition.stop()
-                choose(track)
-                dismiss()
-            } label: {
-                HStack {
+                HStack(spacing: FiveQSpacing.medium) {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .foregroundStyle(playing ? FiveQColor.onAction : FiveQColor.action)
+                        .frame(width: 44, height: 44)
+                        .background(playing ? FiveQColor.action : FiveQColor.action.opacity(0.12), in: Circle())
                     TrackLabel(track: track)
-                    Spacer()
-                    Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
-                        .font(.title2)
-                        .foregroundStyle(FiveQColor.action)
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(FiveQColor.action)
+                    }
                 }
-                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Choose \(track.title), \(track.genre)")
+            .accessibilityLabel(preview.actionLabel(for: track))
+            .accessibilityValue(track.genre)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("music.choose.\(track.id.uuidString.lowercased())")
+            .accessibilityHint(selected || preview.trackID == track.id ? "" : "Preview to reveal the Add button.")
+            .accessibilityIdentifier("music.play.\(track.id.uuidString.lowercased())")
+
+            if preview.canAdd(track.id, selectedID: selectedID) {
+                Button {
+                    guard audition.preview.canAdd(track.id, selectedID: selectedID) else { return }
+                    audition.stop()
+                    choose(track)
+                    dismiss()
+                } label: {
+                    Text("Add")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FiveQColor.onAction)
+                        .padding(.horizontal, FiveQSpacing.medium)
+                        .padding(.vertical, FiveQSpacing.small)
+                        .background(FiveQColor.action, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("Add \(track.title)")
+                .accessibilityIdentifier("music.choose.\(track.id.uuidString.lowercased())")
+            }
+        }
+    }
+}
+
+nonisolated enum MusicPreview: Equatable {
+    case idle
+    case playing(UUID)
+    case paused(UUID)
+    case finished(UUID)
+
+    var trackID: UUID? {
+        switch self {
+        case .idle: nil
+        case let .playing(id), let .paused(id), let .finished(id): id
+        }
+    }
+
+    func canAdd(_ id: UUID, selectedID: UUID?) -> Bool {
+        id == trackID && id != selectedID
+    }
+
+    func actionLabel(for track: BundledMusicTrack) -> String {
+        guard trackID == track.id else { return "Preview \(track.title)" }
+        switch self {
+        case .playing: return "Pause \(track.title)"
+        case .paused: return "Resume \(track.title)"
+        case .finished: return "Replay \(track.title)"
+        case .idle: return "Preview \(track.title)"
         }
     }
 }
@@ -263,13 +311,13 @@ struct MusicLibraryView: View {
 @Observable
 private final class MusicAudition: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
-    private(set) var playingID: UUID?
+    private(set) var preview = MusicPreview.idle
     var failed = false
 
     func toggle(_ track: BundledMusicTrack) {
-        if playingID == track.id {
+        if preview == .playing(track.id) {
             player?.pause()
-            playingID = nil
+            preview = .paused(track.id)
             PlaybackAudioSession.end()
             return
         }
@@ -279,12 +327,13 @@ private final class MusicAudition: NSObject, AVAudioPlayerDelegate {
             next.delegate = self
             player = next
             try PlaybackAudioSession.prepare(muted: false)
-            playingID = track.id
             guard next.play() else {
+                PlaybackAudioSession.end()
                 stop()
                 failed = true
                 return
             }
+            preview = .playing(track.id)
         } catch {
             stop()
             failed = true
@@ -294,8 +343,8 @@ private final class MusicAudition: NSObject, AVAudioPlayerDelegate {
     func stop() {
         player?.stop()
         player = nil
-        if playingID != nil { PlaybackAudioSession.end() }
-        playingID = nil
+        if case .playing = preview { PlaybackAudioSession.end() }
+        preview = .idle
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -309,7 +358,9 @@ private final class MusicAudition: NSObject, AVAudioPlayerDelegate {
     private nonisolated func finished(_ id: ObjectIdentifier, failed: Bool) {
         Task { @MainActor [weak self] in
             guard let self, let current = self.player, ObjectIdentifier(current) == id else { return }
+            let trackID = preview.trackID
             stop()
+            if !failed, let trackID { preview = .finished(trackID) }
             self.failed = failed
         }
     }
