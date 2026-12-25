@@ -279,6 +279,30 @@ public struct FiveQEmptyStateView: View {
     }
 }
 
+/// Short requests finish without drawing a spinner. Removing the view cancels the delay.
+public struct FiveQDelayedProgress: View {
+    private let label: String
+    @State private var isVisible = false
+
+    public init(_ label: String) {
+        self.label = label
+    }
+
+    public var body: some View {
+        ZStack {
+            if isVisible {
+                ProgressView().accessibilityLabel(label)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            isVisible = true
+        }
+        .onDisappear { isVisible = false }
+    }
+}
+
 public struct FiveQLoadingView: View {
     private let message: String
 

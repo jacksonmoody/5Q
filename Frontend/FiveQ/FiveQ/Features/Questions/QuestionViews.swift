@@ -153,14 +153,10 @@ struct AskView: View {
 
     @ViewBuilder
     private var followedPeople: some View {
-        if following.isLoading && following.profiles.isEmpty {
-            HStack(spacing: FiveQSpacing.small) {
-                ProgressView()
-                Text("Loading people…")
-                    .foregroundStyle(FiveQColor.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, FiveQSpacing.xLarge)
+        if !following.hasLoaded && following.isLoading {
+            FiveQDelayedProgress("Loading people")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, FiveQSpacing.xLarge)
         } else if let message = following.errorMessage, following.profiles.isEmpty {
             retryRow(message: message) { await following.reload() }
         } else if following.hasLoaded && following.profiles.isEmpty {
@@ -175,7 +171,7 @@ struct AskView: View {
             }
 
             if following.isLoadingMore {
-                ProgressView()
+                FiveQDelayedProgress("Loading more people")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, FiveQSpacing.medium)
             } else if let message = following.errorMessage {
@@ -221,14 +217,11 @@ struct AskView: View {
             .foregroundStyle(FiveQColor.ink)
             .accessibilityAddTraits(.isHeader)
 
-        if search.isLoading {
-            HStack(spacing: FiveQSpacing.small) {
-                ProgressView()
-                Text("Searching profiles…")
-                    .foregroundStyle(FiveQColor.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, FiveQSpacing.xLarge)
+        if search.currentQuery != normalizedQuery || search.isLoading {
+            FiveQDelayedProgress("Searching profiles")
+                .id(normalizedQuery)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, FiveQSpacing.xLarge)
         } else if let message = search.errorMessage, search.results.isEmpty {
             retryRow(message: message) { await search.search(query) }
         } else if search.results.isEmpty {
@@ -259,7 +252,7 @@ struct AskView: View {
             }
 
             if search.isLoadingMore {
-                ProgressView()
+                FiveQDelayedProgress("Loading more search results")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, FiveQSpacing.medium)
             } else if let message = search.errorMessage, let last = search.results.last {

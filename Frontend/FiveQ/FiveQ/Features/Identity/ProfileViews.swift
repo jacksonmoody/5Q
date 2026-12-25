@@ -15,7 +15,7 @@ final class ProfileSearchModel {
 
     private let repository: any ProfileRepository
     private var nextCursor: String?
-    private var currentQuery = ""
+    private(set) var currentQuery = ""
     private var generation = 0
 
     init(repository: any ProfileRepository) { self.repository = repository }

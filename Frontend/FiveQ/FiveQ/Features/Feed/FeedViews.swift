@@ -13,6 +13,7 @@ final class FeedModel {
     var activeReelID: UUID?
     var player: AVPlayer?
     var isLoading = false
+    private(set) var hasLoaded = false
     var isLoadingMore = false
     private(set) var pendingLikeReelIDs: Set<UUID> = []
     private(set) var playbackError: String?
@@ -77,6 +78,7 @@ final class FeedModel {
                 page = next
             }
             reels = refreshed
+            hasLoaded = true
             nextCursor = page.nextCursor
             message = nil
             if let target = reels.first(where: { $0.id == reelID }) ?? reels.first {
@@ -451,10 +453,8 @@ struct FeedView: View {
 
     var body: some View {
         Group {
-            if model.isLoading && model.activeReelID == nil {
-                FiveQLoadingView(message: "Loading your feed…")
-            } else if model.reels.isEmpty {
-                if let message = model.message {
+            if model.reels.isEmpty {
+                if let message = model.message, !model.isLoading {
                     VStack(spacing: FiveQSpacing.small) {
                         FiveQEmptyStateView(
                             title: "Feed Unavailable",
@@ -469,7 +469,7 @@ struct FeedView: View {
                         }
                         .fiveQSecondaryAction()
                     }
-                } else {
+                } else if model.hasLoaded && model.message == nil {
                     DiscoveryEmptyView(
                         title: "Your feed is empty",
                         message: "Follow more people to get the latest answers"
@@ -483,6 +483,8 @@ struct FeedView: View {
                         }
                         .accessibilityIdentifier("home.findPeople")
                     }
+                } else {
+                    FiveQDelayedProgress("Loading your feed")
                 }
             } else {
                 ZStack(alignment: .top) {
@@ -692,7 +694,7 @@ private struct ReelPage: View {
                         if muted != isMuted { toggleSound() }
                     }
             } else if playbackError == nil {
-                ProgressView().tint(.white)
+                FiveQDelayedProgress("Loading video").tint(.white)
             }
             LinearGradient(
                 colors: [.clear, .black.opacity(0.85)],

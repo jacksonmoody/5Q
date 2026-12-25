@@ -53,7 +53,7 @@ struct ContentView: View {
                         .padding()
                         .disabled(session.isWorking)
                     } else {
-                        FiveQLoadingView(message: "")
+                        FiveQDelayedProgress("Restoring session")
                     }
                 case .signedOut(let context):
                     SignedOutFlowView(session: session, context: context)
@@ -81,7 +81,7 @@ struct ContentView: View {
                         )
                         .id(profile.id)
                     } else {
-                        FiveQLoadingView(message: "")
+                        FiveQDelayedProgress("Opening Home")
                     }
                 case .failedConfiguration(let message):
                     FiveQEmptyStateView(

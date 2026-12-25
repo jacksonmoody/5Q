@@ -187,6 +187,36 @@ func engagementCounts() async throws {
 }
 
 @MainActor
+@Test("Home distinguishes a pending first request from an empty feed and keeps empty content on refresh")
+func homeEmptyFeedRefresh() async throws {
+    let dependencies = try AppDependencies.mock()
+    let empty = try FiveQJSON.encoder().encode(CursorPage<Reel>(items: [], nextCursor: nil))
+    let api = SocialFlowAPI([.failure(.transport("Offline")), .success(empty), .success(empty)])
+    let repository = RESTRepository(api: api)
+    let model = FeedModel(
+        repository: repository, engagement: repository,
+        playback: dependencies.playback, soundPreference: dependencies.soundPreference
+    )
+    #expect(!model.hasLoaded)
+    await model.load()
+    #expect(!model.hasLoaded)
+    #expect(model.message != nil)
+    await model.load()
+    #expect(model.message == nil)
+    #expect(model.hasLoaded && model.reels.isEmpty)
+    model.stop()
+    await api.beforeNextResponse {
+        await MainActor.run {
+            #expect(model.isLoading)
+            #expect(model.hasLoaded && model.reels.isEmpty)
+        }
+    }
+    await model.load()
+    #expect(!model.isLoading)
+    #expect(model.hasLoaded)
+}
+
+@MainActor
 @Test("Starting playback on the last row does not discard an in-flight feed page")
 func feedPageWhileChangingPlayback() async throws {
     let dependencies = try AppDependencies.mock()
