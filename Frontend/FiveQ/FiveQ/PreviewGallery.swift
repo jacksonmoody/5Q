@@ -98,7 +98,7 @@ private struct AuthenticatedEditProfilePreview: View {
             if session.authenticatedProfile == nil {
                 FiveQLoadingView(message: "Loading profile…")
             } else {
-                EditProfileView(session: session)
+                EditProfileView(session: session, push: dependencies.push)
             }
         }
         .task {

@@ -436,7 +436,6 @@ struct MeView: View {
     @Environment(TabRouter.self) private var router
     @State private var model: ProfileDetailModel
     @State private var selectedReel: Reel?
-    @State private var isSigningOut = false
 
     init(session: SessionController, dependencies: AppDependencies) {
         self.session = session
@@ -522,26 +521,7 @@ struct MeView: View {
                 FiveQBrandMark(size: 22)
                     .accessibilityLabel("My Profile")
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(role: .destructive) {
-                    isSigningOut = true
-                    Task {
-                        await dependencies.push.setAuthenticated(false)
-                        await session.signOut()
-                    }
-                } label: {
-                    if isSigningOut {
-                        ProgressView().controlSize(.small).accessibilityLabel("Signing out")
-                    } else {
-                        Text("Sign Out")
-                            .font(.subheadline.weight(.medium))
-                    }
-                }
-                .accessibilityIdentifier("me.signOut")
-                .disabled(isSigningOut)
-            }
         }
-        .disabled(isSigningOut)
         .task(id: session.authenticatedProfile?.id) { await refresh() }
         .refreshable { await refresh() }
         .fullScreenCover(item: $selectedReel) { reel in
@@ -696,6 +676,7 @@ private struct ProfileConnectionCard: View {
 @MainActor
 struct EditProfileView: View {
     let session: SessionController
+    let push: PushRegistrationController
     @Environment(\.dismiss) private var dismiss
     @State private var handle: String
     @State private var displayName: String
@@ -703,10 +684,12 @@ struct EditProfileView: View {
     @FocusState private var focusedProfileField: ProfileEditorCard.Field?
     @State private var avatarJPEGData: Data?
     @State private var isLoadingPhoto = false
+    @State private var isSigningOut = false
     private let avatarURL: URL?
 
-    init(session: SessionController) {
+    init(session: SessionController, push: PushRegistrationController) {
         self.session = session
+        self.push = push
         let profile = session.authenticatedProfile
         avatarURL = profile?.avatarURL
         _handle = State(initialValue: profile?.handle ?? "")
@@ -727,7 +710,6 @@ struct EditProfileView: View {
                         avatarURL: avatarURL,
                         focusedField: $focusedProfileField
                     )
-                    .disabled(session.isWorking)
 
                     if let error = session.errorMessage {
                         FiveQInlineNotice(
@@ -759,8 +741,28 @@ struct EditProfileView: View {
                         .frame(maxWidth: .infinity, minHeight: 24)
                     }
                     .fiveQPrimaryAction()
-                    .disabled(!isProfileValid || session.isWorking || isLoadingPhoto)
+                    .disabled(!isProfileValid || isLoadingPhoto)
                     .accessibilityIdentifier("profile.save")
+
+                    Button {
+                        focusedProfileField = nil
+                        isSigningOut = true
+                        Task {
+                            await push.setAuthenticated(false)
+                            await session.signOut()
+                        }
+                    } label: {
+                        Group {
+                            if isSigningOut {
+                                ProgressView().controlSize(.small).accessibilityLabel("Signing out")
+                            } else {
+                                Text("Sign Out")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                    }
+                    .fiveQSecondaryAction()
+                    .accessibilityIdentifier("me.signOut")
                 }
                 .frame(maxWidth: 560)
                 .padding(.horizontal, 20)
@@ -774,11 +776,12 @@ struct EditProfileView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(session.isWorking)
+                    Button("Cancel") { dismiss() }
                 }
             }
         }
-        .interactiveDismissDisabled(session.isWorking)
+        .disabled(session.isWorking || isSigningOut)
+        .interactiveDismissDisabled(session.isWorking || isSigningOut)
     }
 
     private var isProfileValid: Bool {

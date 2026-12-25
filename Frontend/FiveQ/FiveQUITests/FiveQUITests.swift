@@ -34,7 +34,9 @@ final class FiveQUITests: XCTestCase {
         submit("confirmation.submit", in: app)
         signInWithSuggestedAddress(password: password, in: app)
 
+        let signOut = app.buttons["me.signOut"]
         XCTAssertFalse(app.buttons["onboarding.signOut"].exists)
+        XCTAssertFalse(signOut.exists)
         XCTAssertFalse(app.staticTexts["Create Your Profile"].exists)
         XCTAssertTrue(app.staticTexts["Your Name"].exists)
         assertAvatarPicker(in: app)
@@ -76,9 +78,15 @@ final class FiveQUITests: XCTestCase {
         }
         app.buttons["Me"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["@kai_morgan"].waitForExistence(timeout: 5))
+        XCTAssertFalse(signOut.exists)
+        capturePeople("Me", app)
 
         submit("me.editProfile", in: app)
         assertAvatarPicker(in: app)
+        revealSignOut(in: app)
+        let save = app.buttons["profile.save"]
+        XCTAssertTrue(save.isHittable)
+        XCTAssertGreaterThan(signOut.frame.minY, save.frame.maxY)
         capturePeople("EditProfile", app)
         let bio = app.descendants(matching: .any).matching(identifier: "profile.bio").firstMatch
         let introduction = "Weekend hiker and coffee enthusiast."
@@ -86,6 +94,9 @@ final class FiveQUITests: XCTestCase {
         submit("profile.save", in: app)
         XCTAssertTrue(app.buttons["me.editProfile"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[introduction].waitForExistence(timeout: 5))
+        XCTAssertTrue(signOut.waitForNonExistence(timeout: 5))
+        submit("me.editProfile", in: app)
+        revealSignOut(in: app)
         submit("me.signOut", in: app)
         XCTAssertTrue(app.buttons["welcome.enter"].waitForExistence(timeout: 5))
     }
@@ -129,6 +140,16 @@ final class FiveQUITests: XCTestCase {
         next.tap()
         submit("onboarding.finish", in: app)
         XCTAssertTrue(app.buttons["Home"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    private func revealSignOut(in app: XCUIApplication) {
+        let signOut = app.buttons["me.signOut"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        // The shorter Duo sheet can put the bottom action below the fold.
+        if !signOut.isHittable {
+            app.scrollViews.containing(.button, identifier: "profile.save").firstMatch.swipeUp()
+        }
+        XCTAssertTrue(signOut.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     private func assertAvatarPicker(in app: XCUIApplication) {

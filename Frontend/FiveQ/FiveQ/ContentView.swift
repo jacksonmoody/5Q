@@ -278,7 +278,7 @@ private struct MainTabView: View {
                 repository: dependencies.repository
             )
         case .editProfile:
-            EditProfileView(session: session)
+            EditProfileView(session: session, push: dependencies.push)
         }
     }
 
