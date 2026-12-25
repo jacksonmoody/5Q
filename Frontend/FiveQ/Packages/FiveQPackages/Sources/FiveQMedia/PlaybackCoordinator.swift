@@ -165,11 +165,10 @@ public enum PlaybackAudioSession {
             if session.category != .ambient {
                 try session.setCategory(.ambient, mode: .default)
             }
-        } else {
-            if session.category != .playback || session.mode != .moviePlayback {
-                try session.setCategory(.playback, mode: .moviePlayback)
-            }
-            try session.setActive(true)
+        } else if session.category != .playback || session.mode != .moviePlayback {
+            // AVPlayer activates the session when playback starts. Only
+            // configure the route here so a tap never waits for activation.
+            try session.setCategory(.playback, mode: .moviePlayback)
         }
         #endif
     }
@@ -178,7 +177,11 @@ public enum PlaybackAudioSession {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         guard session.category == .playback else { return }
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        if #available(iOS 27.0, *) {
+            session.deactivate(options: .notifyOthersOnDeactivation) { _, _ in }
+        } else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
         #endif
     }
 }

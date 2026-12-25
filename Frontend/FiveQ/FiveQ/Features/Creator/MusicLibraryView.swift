@@ -309,59 +309,74 @@ nonisolated enum MusicPreview: Equatable {
 
 @MainActor
 @Observable
-private final class MusicAudition: NSObject, AVAudioPlayerDelegate {
-    private var player: AVAudioPlayer?
+private final class MusicAudition {
+    private let player = AVPlayer()
+    @ObservationIgnored private var observations = Set<AnyCancellable>()
+    private var currentID: UUID?
     private(set) var preview = MusicPreview.idle
     var failed = false
 
     func toggle(_ track: BundledMusicTrack) {
-        if preview == .playing(track.id) {
-            player?.pause()
-            preview = .paused(track.id)
-            PlaybackAudioSession.end()
+        if currentID == track.id, preview != .paused(track.id) {
+            if preview == .playing(track.id) {
+                player.pause()
+                preview = .paused(track.id)
+                PlaybackAudioSession.end()
+            } else {
+                stop()
+            }
             return
         }
-        if player?.url != track.url { stop() }
+
+        if currentID != track.id {
+            stop()
+            let item = AVPlayerItem(url: track.url)
+            currentID = track.id
+            player.replaceCurrentItem(with: item)
+            observe(item, id: track.id)
+        }
         do {
-            let next = try player ?? AVAudioPlayer(contentsOf: track.url)
-            next.delegate = self
-            player = next
             try PlaybackAudioSession.prepare(muted: false)
-            guard next.play() else {
-                PlaybackAudioSession.end()
-                stop()
-                failed = true
-                return
-            }
-            preview = .playing(track.id)
+            player.play()
         } catch {
             stop()
             failed = true
         }
     }
 
+    private func observe(_ item: AVPlayerItem, id: UUID) {
+        // A stale notification from the previous track must never expose Add.
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                guard let self, player.currentItem === item,
+                      state == .playing, player.timeControlStatus == .playing else { return }
+                preview = .playing(id)
+            }.store(in: &observations)
+
+        let center = NotificationCenter.default
+        let failure = center.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .map { _ in true }
+        let finished = center.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+            .map { _ in false }
+        item.publisher(for: \.status)
+            .filter { $0 == .failed }
+            .map { _ in true }
+            .merge(with: failure, finished)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] didFail in
+                guard let self, player.currentItem === item else { return }
+                stop()
+                if didFail { failed = true } else { preview = .finished(id) }
+            }.store(in: &observations)
+    }
+
     func stop() {
-        player?.stop()
-        player = nil
-        if case .playing = preview { PlaybackAudioSession.end() }
+        observations.removeAll()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if currentID != nil { PlaybackAudioSession.end() }
+        currentID = nil
         preview = .idle
-    }
-
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        finished(ObjectIdentifier(player), failed: !flag)
-    }
-
-    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        finished(ObjectIdentifier(player), failed: true)
-    }
-
-    private nonisolated func finished(_ id: ObjectIdentifier, failed: Bool) {
-        Task { @MainActor [weak self] in
-            guard let self, let current = self.player, ObjectIdentifier(current) == id else { return }
-            let trackID = preview.trackID
-            stop()
-            if !failed, let trackID { preview = .finished(trackID) }
-            self.failed = failed
-        }
     }
 }
