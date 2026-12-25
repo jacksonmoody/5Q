@@ -266,6 +266,8 @@ public struct EditChapter: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    public var resolvedTitleAlignment: TitleCardAlignment { titleAlignment ?? .leading }
+
     public var resolvedTitleColor: TransitionAccentColor {
         titleColor ?? transitionAccentColor
     }

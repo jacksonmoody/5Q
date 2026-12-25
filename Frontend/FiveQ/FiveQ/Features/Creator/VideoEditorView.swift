@@ -364,7 +364,7 @@ struct VideoEditorView: View {
             VStack(spacing: 0) {
                 if isCard {
                     ForEach(CardTool.allCases, id: \.self) { choice in
-                        toolRow(choice.label(isLast: isLast), .card(choice))
+                        toolRow(choice.label, .card(choice))
                     }
                 } else {
                     ForEach(ClipTool.allCases, id: \.self) { choice in
@@ -372,7 +372,6 @@ struct VideoEditorView: View {
                             toolRow(choice.label, .video(choice))
                         }
                     }
-                    toolRow(isLast ? "Ending" : "Transition", .card(.transition))
                 }
             }
         }
@@ -498,7 +497,7 @@ struct VideoEditorView: View {
         HStack(spacing: 2) {
             if isCard {
                 ForEach(CardTool.allCases, id: \.self) { option in
-                    dockButton(.card(option), option.label(isLast: isLast), option.symbol, option.rawValue)
+                    dockButton(.card(option), option.label, option.symbol, option.rawValue)
                 }
             } else {
                 ForEach(ClipTool.allCases, id: \.self) { option in
@@ -506,7 +505,6 @@ struct VideoEditorView: View {
                         dockButton(.video(option), option.label, option.symbol, option.rawValue)
                     }
                 }
-                dockButton(.card(.transition), isLast ? "Ending" : "Transition", CardTool.transition.symbol, "transition")
             }
         }
         .padding(.horizontal, 5)
@@ -539,7 +537,7 @@ struct VideoEditorView: View {
         switch selection {
         case let .card(option):
             CardEditingTools(chapter: chapterBinding, chapterLimit: model.recipe.chapterLimit(for: chapter),
-                             isLast: isLast, tool: option)
+                             tool: option)
         case let .video(option):
             if let clip = Binding(chapterBinding.clip) {
                 switch option {
@@ -671,15 +669,8 @@ struct VideoEditorView: View {
         let answer = start + updated.titleCardDurationMilliseconds
         if updated.titleEntrance != old.titleEntrance {
             request = start
-            let end = updated.titleEntrance == .fade ? answer + 400 : start + 750
+            let end = answer + min(400, updated.clip?.durationMilliseconds ?? 0)
             demo = Demo(end: end, restore: start + updated.titleCardDurationMilliseconds / 2)
-        } else if updated.transition != old.transition ||
-                    updated.transitionDurationMilliseconds != old.transitionDurationMilliseconds ||
-                    updated.transitionAccentColor != old.transitionAccentColor {
-            let boundary = answer + (updated.clip?.durationMilliseconds ?? 0)
-            request = max(answer, boundary - 600)
-            let end = boundary + updated.transitionDurationMilliseconds
-            demo = Demo(end: isLast ? end : end + 600, restore: min(restore, boundary - 34))
         } else if updated.titleCardDurationMilliseconds != old.titleCardDurationMilliseconds {
             request = min(restore, answer - 34)
         }

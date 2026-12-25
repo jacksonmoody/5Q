@@ -391,76 +391,38 @@ public actor MediaCompositionBuilder {
         timeline: CompositionTimeline,
         canvas: CGRect
     ) throws -> [FrameOverlay] {
-        var titles: [FrameOverlay] = []
-        var transitions: [FrameOverlay] = []
-        for index in recipe.chapters.indices {
-            let chapter = recipe.chapters[index]
-            let item = timeline.chapters[index]
-            let priorTransition = index > 0 ? recipe.chapters[index - 1].transition : .cut
-            let timing = titleCardAnimationTiming(
-                priorTransition: priorTransition,
-                priorDurationMilliseconds: index > 0 ? timeline.chapters[index - 1].transitionRange.duration : 0,
-                titleRange: item.titleRange
-            )
+        var overlays: [FrameOverlay] = []
+        let dissolve = 300
+        for (index, chapter) in recipe.chapters.enumerated() {
+            let range = timeline.chapters[index].titleRange
             let title = CIImage(cgImage: try titleCardPreview(
                 chapter: chapter, position: index + 1, count: recipe.chapters.count
             ))
+            // Blend into the next question without shifting speech, cover times or
+            // chapter boundaries. Keep part of even a very short answer unobscured.
+            let lead: Int
+            if index == 0 {
+                lead = 0
+            } else {
+                let previous = timeline.chapters[index - 1]
+                lead = min(dissolve, previous.transitionRange.duration + previous.answerRange.duration / 2)
+            }
             let entrance = chapter.titleEntrance ?? .still
-            let animationDuration = 300
-            if entrance != .still {
-                // The chapter transition reveals the card's solid color first.
-                // Animate its type during the title, keeping the answer hidden.
+            let animated = entrance != .still
+            if animated {
+                // First bring in the card color. Animate its text against a solid
+                // background until the first frame of the answer is revealed.
                 let background = title.cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
                     .clampedToExtent().cropped(to: canvas)
-                titles.append(FrameOverlay(
-                    image: background,
-                    range: timing.beginMilliseconds ..< item.titleRange.start + animationDuration,
-                    fadeIn: timing.enterDurationMilliseconds,
-                    fadeOut: 0
+                overlays.append(FrameOverlay(
+                    image: background, range: (range.start - lead) ..< (range.start + dissolve),
+                    fadeIn: lead, fadeOut: 0
                 ))
             }
-            let titleStart = entrance == .still ? timing.beginMilliseconds : item.titleRange.start
-            titles.append(FrameOverlay(
-                image: title,
-                range: titleStart ..< item.titleRange.end,
-                fadeIn: entrance == .still ? timing.enterDurationMilliseconds : animationDuration,
-                // Reveal the held first frame before the answer and its audio start.
-                fadeOut: entrance == .fade ? animationDuration : 0,
-                slideIn: entrance == .slide
+            overlays.append(FrameOverlay(
+                image: title, range: (animated ? range.start : range.start - lead) ..< range.end,
+                fadeIn: animated ? dissolve : lead, fadeOut: dissolve, slide: entrance == .slide
             ))
-
-            let isLast = index == recipe.chapters.count - 1
-            if let color = transitionOverlayColor(for: chapter, isLastChapter: isLast) {
-                let image = CIImage(color: CIColor(
-                    red: CGFloat(color.redComponent),
-                    green: CGFloat(color.greenComponent),
-                    blue: CGFloat(color.blueComponent)
-                )).cropped(to: canvas)
-                let range = item.transitionRange
-                let fps = MediaOutputContract.framesPerSecond
-                let fadeIn: Int
-                let fadeOut: Int
-                if isLast {
-                    // A terminal fade reaches its target on the last rendered frame.
-                    fadeIn = range.duration - (1_000 + fps - 1) / fps
-                    fadeOut = 0
-                } else {
-                    // Hide the source switch at the exact midpoint and hold full
-                    // color through the nearest rendered frame, even in a 100 ms dip.
-                    let half = range.duration / 2
-                    let nearestFrame = ((range.start + half) * fps + 500) / 1_000
-                    let peak = nearestFrame * 1_000 / fps // Compositor truncates to ms.
-                    fadeIn = min(half, peak - range.start)
-                    fadeOut = min(half, range.end - peak)
-                }
-                transitions.append(FrameOverlay(
-                    image: image,
-                    // Keep the final transition's color behind the incoming logo.
-                    range: range.start ..< (isLast ? timeline.durationMilliseconds : range.end),
-                    fadeIn: fadeIn,
-                    fadeOut: fadeOut
-                ))
-            }
         }
         if let start = timeline.chapters.last?.transitionRange.end, start < timeline.durationMilliseconds {
             let end = timeline.durationMilliseconds
@@ -469,16 +431,16 @@ public actor MediaCompositionBuilder {
             // Resolve to solid black on the last displayed frame, before the
             // exclusive end timestamp. Never dissolve back to the held answer.
             let lastFrame = ((end * fps - 1) / 1_000) * 1_000 / fps
-            transitions.append(FrameOverlay(
+            overlays.append(FrameOverlay(
                 image: try endCard(in: canvas),
                 range: start ..< end, fadeIn: fade, fadeOut: 0
             ))
-            transitions.append(FrameOverlay(
+            overlays.append(FrameOverlay(
                 image: CIImage(color: .black).cropped(to: canvas),
                 range: end - fade ..< end, fadeIn: lastFrame - (end - fade), fadeOut: 0
             ))
         }
-        return titles + transitions
+        return overlays
     }
 
     /// Use the same transparent logo asset as the app's navigation bars.
@@ -535,7 +497,7 @@ public actor MediaCompositionBuilder {
         context.setFillColor(palette.background)
         context.fill(frame)
 
-        var alignment: CTTextAlignment = chapter.titleAlignment == .leading ? .natural : .center
+        var alignment: CTTextAlignment = chapter.resolvedTitleAlignment == .leading ? .natural : .center
         let style = withUnsafePointer(to: &alignment) { pointer in
             var setting = CTParagraphStyleSetting(
                 spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: pointer
@@ -596,58 +558,6 @@ public actor MediaCompositionBuilder {
 
         guard let image = context.makeImage() else { throw MediaCompositionError.cannotCreateVideoComposition }
         return image
-    }
-
-    struct TitleCardAnimationTiming: Equatable, Sendable {
-        let enterDurationMilliseconds: Int
-        let visibleDurationMilliseconds: Int
-        let beginMilliseconds: Int
-    }
-
-    static func titleCardAnimationTiming(
-        priorTransition: ChapterTransition,
-        priorDurationMilliseconds: Int,
-        titleRange: MillisecondRange
-    ) -> TitleCardAnimationTiming {
-        switch priorTransition {
-        case .cut:
-            return TitleCardAnimationTiming(
-                enterDurationMilliseconds: 0,
-                visibleDurationMilliseconds: titleRange.duration,
-                beginMilliseconds: titleRange.start
-            )
-        case .crossfade:
-            return TitleCardAnimationTiming(
-                enterDurationMilliseconds: priorDurationMilliseconds,
-                visibleDurationMilliseconds: titleRange.duration,
-                beginMilliseconds: titleRange.start - priorDurationMilliseconds
-            )
-        case .colorDip:
-            let leadIn = priorDurationMilliseconds / 2
-            return TitleCardAnimationTiming(
-                enterDurationMilliseconds: 0,
-                visibleDurationMilliseconds: titleRange.duration + leadIn,
-                beginMilliseconds: titleRange.start - leadIn
-            )
-        }
-    }
-
-    static func transitionOverlayColor(
-        for chapter: EditChapter,
-        isLastChapter: Bool
-    ) -> TransitionAccentColor? {
-        switch chapter.transition {
-        case .colorDip:
-            chapter.transitionAccentColor
-        case .crossfade where isLastChapter:
-            .black
-        case .cut, .crossfade:
-            nil
-        }
-    }
-
-    static func dipOpacityValues(revealsNextChapter: Bool) -> [Double] {
-        revealsNextChapter ? [0, 1, 0] : [0, 1, 1]
     }
 
     /// Reuse the export color pipeline for the selected trim edge and the filter thumbnails.
@@ -743,7 +653,7 @@ private struct FrameOverlay: Sendable {
     let range: Range<Int>
     let fadeIn: Int
     let fadeOut: Int
-    var slideIn = false
+    var slide = false
 
     func composite(over background: CIImage, at milliseconds: Int) -> CIImage {
         let elapsed = milliseconds - range.lowerBound
@@ -757,11 +667,11 @@ private struct FrameOverlay: Sendable {
             return image
         }
         var target = image
-        if slideIn && elapsed < fadeIn {
-            // Ease upward by 48 pixels. Extend the solid card edges so the
+        if slide {
+            // Rise on entry and return down on exit. Extend the edges so the
             // translation never exposes a sliver of the held video frame.
             let remainingFraction = CGFloat(1 - opacity)
-            let offset = -48 * remainingFraction * remainingFraction * remainingFraction
+            let offset = -72 * remainingFraction * remainingFraction
             target = image.clampedToExtent()
                 .transformed(by: CGAffineTransform(translationX: 0, y: offset))
                 .cropped(to: image.extent)

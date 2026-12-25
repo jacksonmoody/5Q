@@ -56,37 +56,6 @@ import Testing
     }
 }
 
-@Test func transitionOverlayColorUsesOnlyTheApplicableTransitionColor() {
-    let selectedAccent = TransitionAccentColor(red: 210, green: 45, blue: 130)
-    var colorDip = makeChapter(transition: .colorDip)
-    colorDip.transitionAccentColor = selectedAccent
-
-    let terminalCrossfade = makeChapter(transition: .crossfade)
-    let nonterminalCrossfade = makeChapter(transition: .crossfade)
-    let cut = makeChapter(transition: .cut)
-
-    #expect(MediaCompositionBuilder.transitionOverlayColor(
-        for: colorDip,
-        isLastChapter: false
-    ) == selectedAccent)
-    #expect(MediaCompositionBuilder.transitionOverlayColor(
-        for: terminalCrossfade,
-        isLastChapter: true
-    ) == .black)
-    #expect(MediaCompositionBuilder.transitionOverlayColor(
-        for: nonterminalCrossfade,
-        isLastChapter: false
-    ) == nil)
-    #expect(MediaCompositionBuilder.transitionOverlayColor(
-        for: cut,
-        isLastChapter: false
-    ) == nil)
-    #expect(MediaCompositionBuilder.transitionOverlayColor(
-        for: cut,
-        isLastChapter: true
-    ) == nil)
-}
-
 @Test func accentTitlePaletteUsesTheSelectedChapterAccent() throws {
     let selectedAccent = TransitionAccentColor(red: 244, green: 196, blue: 84)
     let palette = TitlePalette(theme: .accent, accentColor: selectedAccent)
@@ -99,35 +68,11 @@ import Testing
     #expect(primaryText[0] == 0)
 }
 
-@Test func colorDipRevealsTheIncomingTitleCardDuringItsSecondHalf() {
-    let titleRange = MillisecondRange(start: 13_300, duration: 3_000)
-    let timing = MediaCompositionBuilder.titleCardAnimationTiming(
-        priorTransition: .colorDip,
-        priorDurationMilliseconds: 300,
-        titleRange: titleRange
-    )
-
-    #expect(timing.enterDurationMilliseconds == 0)
-    #expect(timing.beginMilliseconds == 13_150)
-    #expect(timing.visibleDurationMilliseconds == 3_150)
-    #expect(MediaCompositionBuilder.dipOpacityValues(revealsNextChapter: true) == [0, 1, 0])
-    #expect(MediaCompositionBuilder.dipOpacityValues(revealsNextChapter: false) == [0, 1, 1])
-}
-
-@Test(arguments: [100, 900, 2_000])
-func incomingTitleTimingUsesTheOutgoingDuration(_ duration: Int) {
-    let title = MillisecondRange(start: 10_000, duration: 2_500)
-    let fade = MediaCompositionBuilder.titleCardAnimationTiming(
-        priorTransition: .crossfade, priorDurationMilliseconds: duration, titleRange: title
-    )
-    #expect(fade.enterDurationMilliseconds == duration)
-    #expect(fade.beginMilliseconds == title.start - duration)
-    let dip = MediaCompositionBuilder.titleCardAnimationTiming(
-        priorTransition: .colorDip, priorDurationMilliseconds: duration, titleRange: title
-    )
-    #expect(dip.enterDurationMilliseconds == 0)
-    #expect(dip.beginMilliseconds == title.start - duration / 2)
-    #expect(dip.visibleDurationMilliseconds == title.duration + duration / 2)
+@Test func titlesDefaultToLeadingUnlessAlignmentWasSet() {
+    var chapter = makeChapter(transition: .cut)
+    #expect(chapter.resolvedTitleAlignment == .leading)
+    chapter.titleAlignment = .center
+    #expect(chapter.resolvedTitleAlignment == .center)
 }
 
 @Test func mediaFileInspectorComputesChecksumAndRequiresFastStart() async throws {

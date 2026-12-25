@@ -3,13 +3,9 @@ import FiveQDomain
 import SwiftUI
 
 enum CardTool: String, CaseIterable {
-    case background, font, alignment, entrance, duration, transition
+    case background, font, alignment, entrance, duration
 
     var label: String { self == .entrance ? "Animation" : rawValue.capitalized }
-
-    func label(isLast: Bool) -> String {
-        self == .transition && isLast ? "Ending" : label
-    }
 
     var symbol: String {
         switch self {
@@ -18,7 +14,6 @@ enum CardTool: String, CaseIterable {
         case .alignment: "text.alignleft"
         case .entrance: "arrow.up.to.line"
         case .duration: "timer"
-        case .transition: "rectangle.2.swap"
         }
     }
 }
@@ -26,7 +21,6 @@ enum CardTool: String, CaseIterable {
 struct CardEditingTools: View {
     @Binding var chapter: EditChapter
     let chapterLimit: Int
-    let isLast: Bool
     let tool: CardTool
 
     var body: some View {
@@ -38,11 +32,7 @@ struct CardEditingTools: View {
                 case .alignment: alignments
                 case .entrance: entrances
                 case .duration: duration
-                case .transition: transitions
                 }
-            }
-            if tool == .transition, chapter.transition != .cut {
-                transitionSettings
             }
         }
         .buttonStyle(.plain)
@@ -99,7 +89,7 @@ struct CardEditingTools: View {
     @ViewBuilder private var alignments: some View {
         ForEach(TitleCardAlignment.allCases, id: \.self) { alignment in
             option(alignment.rawValue.capitalized, "creator.title.alignment.\(alignment.rawValue)",
-                   selected: (chapter.titleAlignment ?? .center) == alignment,
+                   selected: chapter.resolvedTitleAlignment == alignment,
                    symbol: alignment == .center ? "text.aligncenter" : "text.alignleft") {
                 chapter.titleAlignment = alignment
             }
@@ -130,7 +120,7 @@ struct CardEditingTools: View {
         let maximum = min(FiveQLimits.maximumTitleCardDurationMilliseconds,
                           availableTime - chapter.transitionDurationMilliseconds)
         durationControl(
-            $chapter.titleCardDurationMilliseconds, forTransition: false,
+            $chapter.titleCardDurationMilliseconds,
             minimum: FiveQLimits.minimumTitleCardDurationMilliseconds, maximum: maximum
         )
         if chapter.titleCardDurationMilliseconds + 100 > maximum && maximum < FiveQLimits.maximumTitleCardDurationMilliseconds {
@@ -138,49 +128,13 @@ struct CardEditingTools: View {
         }
     }
 
-    private var transitionLimit: Int {
-        let remaining = max(0, availableTime - chapter.titleCardDurationMilliseconds)
-        let step = FiveQLimits.transitionDurationStepMilliseconds
-        return min(FiveQLimits.maximumTransitionDurationMilliseconds, remaining / step * step)
-    }
-
-    private var transitionSettings: some View {
-        HStack(spacing: 6) {
-            if chapter.transition != .colorDip {
-                Text("Duration")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(FiveQColor.secondary)
-                    .lineLimit(1)
-            }
-            durationControl(
-                $chapter.transitionDurationMilliseconds, forTransition: true,
-                minimum: FiveQLimits.minimumTransitionDurationMilliseconds, maximum: transitionLimit
-            )
-            if chapter.transition == .colorDip {
-                Divider().frame(height: 28)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        EditorColorOptions($chapter.dipColor, selected: chapter.transitionAccentColor,
-                               label: isLast ? "Ending color" : "Transition color", id: "creator.transition.color")
-                    }
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
-        .frame(height: 56)
-    }
-
     private func durationControl(
-        _ time: Binding<Int>, forTransition: Bool, minimum: Int, maximum: Int
+        _ time: Binding<Int>, minimum: Int, maximum: Int
     ) -> some View {
         let value = time.wrappedValue
         let seconds = Double(value) / 1_000
-        let step = forTransition ? FiveQLimits.transitionDurationStepMilliseconds : 100
-        let name = forTransition ? "transition" : "title"
-        let id = "creator.\(name).duration"
+        let step = 100
+        let id = "creator.title.duration"
         func adjust(_ increase: Bool) -> some View {
             let next = value + (increase ? step : -step)
             let enabled = next >= minimum && next <= maximum
@@ -196,7 +150,7 @@ struct CardEditingTools: View {
             }
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.4)
-            .accessibilityLabel("\(increase ? "Increase" : "Decrease") \(name) duration")
+            .accessibilityLabel("\(increase ? "Increase" : "Decrease") title duration")
             .accessibilityIdentifier(id + (increase ? ".plus" : ".minus"))
         }
         return HStack(spacing: 0) {
@@ -204,35 +158,11 @@ struct CardEditingTools: View {
             Text("\(seconds, format: .number.precision(.fractionLength(1))) s")
                 .font(.headline.monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.7)
-                .frame(width: forTransition ? 58 : 76)
-                .accessibilityLabel(forTransition ? "Transition duration" : "Title duration")
+                .frame(width: 76)
+                .accessibilityLabel("Title duration")
                 .accessibilityValue("\(seconds, format: .number.precision(.fractionLength(1))) seconds")
                 .accessibilityIdentifier(id)
             adjust(true)
-        }
-    }
-
-    @ViewBuilder private var transitions: some View {
-        ForEach(ChapterTransition.allCases, id: \.self) { transition in
-            let title = switch transition {
-            case .cut: "Cut"
-            case .crossfade: isLast ? "Fade to Black" : "Crossfade"
-            case .colorDip: isLast ? "Fade to Color" : "Color Dip"
-            }
-            let enabled = transition == .cut || transitionLimit >= FiveQLimits.minimumTransitionDurationMilliseconds
-            option(title, "creator.transition.\(transition.rawValue)",
-                   selected: chapter.transition == transition,
-                   swatch: transition == .colorDip ? chapter.transitionAccentColor.color : nil) {
-                var change = chapter
-                change.transition = transition
-                change.transitionDurationMilliseconds = min(change.transitionDurationMilliseconds, transitionLimit)
-                chapter = change
-            }
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.4)
-        }
-        if transitionLimit < FiveQLimits.minimumTransitionDurationMilliseconds {
-            timeLimitHint("Trim the answer or shorten the title")
         }
     }
 
@@ -260,7 +190,7 @@ struct CardEditingTools: View {
                 Text(title).font(font).lineLimit(1).minimumScaleFactor(0.7)
                     .foregroundStyle(selected ? FiveQColor.action : FiveQColor.ink)
             }
-            .padding(.horizontal, tool == .transition ? 9 : 12)
+            .padding(.horizontal, 12)
             .frame(minWidth: 46, minHeight: 46, maxHeight: 46)
             .background(selected ? FiveQColor.wash : FiveQColor.canvas,
                         in: .rect(cornerRadius: 12))
@@ -349,14 +279,6 @@ private extension EditChapter {
         }
     }
 
-    var dipColor: Color {
-        get { transitionAccentColor.color }
-        set {
-            // Old drafts use the transition accent as the title's initial color.
-            titleColor = resolvedTitleColor
-            transitionAccentColor = TransitionAccentColor(newValue)
-        }
-    }
 }
 
 extension TransitionAccentColor {

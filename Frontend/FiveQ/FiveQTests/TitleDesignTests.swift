@@ -64,10 +64,13 @@ func titleDesignPreview() throws {
     let legacy = try cardPixels(chapter)
     #expect(legacy[0] > 190)
     chapter.titleColor = .black
+    let defaultCard = try cardPixels(chapter)
+    chapter.titleAlignment = .center
     let centered = try cardPixels(chapter)
     #expect(centered[0] < 10)
     chapter.titleAlignment = .leading
     let leading = try cardPixels(chapter)
+    #expect(defaultCard == leading)
     let firstTextColumn = { (pixels: [UInt8]) in
         (0 ..< 216).first { x in (170 ..< 214).contains { y in pixels[y * 216 + x] > 130 } }
     }
