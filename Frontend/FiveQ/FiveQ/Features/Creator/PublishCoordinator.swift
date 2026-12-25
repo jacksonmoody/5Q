@@ -50,7 +50,7 @@ final class PublishCoordinator {
         let excess = recipe.renderedDurationMilliseconds - FiveQLimits.maximumReelDurationMilliseconds
         let trim = Duration.seconds((excess + 999) / 1_000)
             .formatted(.units(allowed: [.minutes, .seconds], width: .wide))
-        durationAlert = "Trim at least \(trim) to publish. The limit includes question cards and the 5Q ending."
+        durationAlert = "Trim at least \(trim) to publish"
         return false
     }
 

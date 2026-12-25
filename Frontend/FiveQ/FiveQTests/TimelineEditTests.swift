@@ -224,7 +224,7 @@ struct TimelineEditTests {
         #expect(recipe.validationErrors().isEmpty)
         #expect(publisher.durationAlert == nil)
         publisher.publish(recipe: recipe)
-        #expect(publisher.durationAlert?.contains("1 second") == true)
+        #expect(publisher.durationAlert == "Trim at least 1 second to publish")
         #expect(!publisher.isPreparing)
         #expect(try dependencies.persistence.publishJobs().isEmpty)
 

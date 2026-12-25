@@ -131,7 +131,7 @@ struct VideoEditorView: View {
                 }
             }
             .sheet(isPresented: $showMix) { mixPanel }
-            .alert("Video exceeds 10 minutes", isPresented: Binding(
+            .alert("Video exceeds the limit", isPresented: Binding(
                 get: { model.publisher.durationAlert != nil },
                 set: { if !$0 { model.publisher.durationAlert = nil } }
             )) {

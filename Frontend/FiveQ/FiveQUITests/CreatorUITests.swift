@@ -107,12 +107,13 @@ final class CreatorUITests: XCTestCase {
 
         // The title card and ending push a ten-minute answer over the publishing limit.
         let app = try openEditor(fullSource: file)
-        let warning = app.alerts["Video exceeds 10 minutes"]
+        let warning = app.alerts["Video exceeds the limit"]
         let publish = app.buttons["creator.publish"]
         XCTAssertFalse(warning.exists)
         captureScreen("Ten minute answer", in: app)
         tap(publish)
         XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertTrue(warning.staticTexts["Trim at least 5 seconds to publish"].exists)
         XCTAssertFalse(app.buttons["Publish Video"].exists)
         captureScreen("Publish duration alert", in: app)
         tap(warning.buttons["Keep Editing"])
