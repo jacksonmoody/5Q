@@ -1,9 +1,83 @@
 @preconcurrency import AVFoundation
 import FiveQData
 import FiveQDomain
+import FiveQMedia
 import Foundation
 import Testing
 @testable import FiveQ
+
+private final class PublishSampleBundle {}
+
+@MainActor
+@Test("Publishing renders an MP4 and retry requests the same upload with the source offline")
+func publishRetryReusesRenderedMovie() async throws {
+    let dependencies = try AppDependencies.mock()
+    let root = dependencies.persistence.mediaRoot
+    let sample = try #require(Bundle(for: PublishSampleBundle.self).url(forResource: "FiveQSample", withExtension: "mp4"))
+    let imported = try await dependencies.videoImporter.importVideo(from: sample)
+    let source = root.appending(path: imported.reference.relativePath)
+    defer { try? FileManager.default.removeItem(at: source) }
+    let chapter = EditChapter(
+        questionID: UUID(), questionText: "Where do you go to unwind?",
+        asker: ProfileSummary(id: UUID(), handle: "maya", displayName: "Maya"),
+        clip: ClipEdit(source: imported.reference, trimEndMilliseconds: 1_000)
+    )
+    let recipe = EditRecipe(chapters: [chapter])
+    let attempt = PublishAttempt(
+        id: UUID(), state: .waitingForUpload,
+        chapters: [PublishChapterManifest(position: 1, chapter: chapter)],
+        endCardDurationMilliseconds: FiveQLimits.endCardDurationMilliseconds,
+        leaseExpiresAt: .now.addingTimeInterval(300), createdAt: .now, updatedAt: .now
+    )
+    let path = "/reel-publish-attempts/\(attempt.id.uuidString.lowercased())"
+    // Omit the upload response to simulate a failed request after export.
+    // No signed URL is supplied, so neither run can start a network transfer.
+    let api = try MockAPIClient(fixtures: [
+        MockAPIFixture(for: APIRequest(method: .post, path: "/reel-publish-attempts"), response: attempt),
+        MockAPIFixture(for: APIRequest(method: .get, path: path), response: attempt),
+        MockAPIFixture(for: APIRequest(method: .post, path: path + "/renew"), response: attempt)
+    ])
+    let coordinator = PublishCoordinator(dependencies: dependencies, repository: RESTRepository(api: api))
+    func waitForPreparation() async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(90))
+        while coordinator.isPreparing && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(!coordinator.isPreparing)
+    }
+
+    coordinator.publish(recipe: recipe)
+    try await waitForPreparation()
+    let job = try #require(coordinator.currentJob)
+    let movie = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
+    defer { try? FileManager.default.removeItem(at: movie) }
+    #expect(job.stage == .failed)
+    #expect(coordinator.canRetry)
+    #expect(job.attemptID == attempt.id)
+    let inspection = try await MediaFileInspector().inspectMP4(at: movie)
+    let duration = try await AVURLAsset(url: movie).load(.duration)
+    #expect(abs(duration.seconds * 1_000 - Double(recipe.renderedDurationMilliseconds)) < 100)
+    let upload = APIRequestKey(method: .post, path: path + "/upload")
+    let firstRequests = await api.recordedRequests()
+    try #require(firstRequests.last == upload)
+
+    // A second render is now impossible. Reopening must use the stored MP4.
+    try FileManager.default.removeItem(at: source)
+    coordinator.displayJob(for: recipe.id)
+    coordinator.retry(job: job)
+    try await waitForPreparation()
+    let requests = await api.recordedRequestDetails()
+    let uploads = requests.filter { $0.key == upload }
+    try #require(uploads.count == 2)
+    for request in uploads {
+        let body = try #require(request.body)
+        let payload = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        #expect(payload?["byteLength"] as? Int64 == inspection.byteCount)
+        #expect(payload?["checksumSha256"] as? String == inspection.sha256)
+    }
+    #expect(try dependencies.persistence.publishJobs().map(\.id) == [job.id])
+}
 
 @MainActor
 @Test("A delayed launch cannot take over a retry's background publishing progress")

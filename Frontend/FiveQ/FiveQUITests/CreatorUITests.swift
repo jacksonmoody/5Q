@@ -18,6 +18,7 @@ final class CreatorUITests: XCTestCase {
         let importButton = app.buttons["creator.import"]
         XCTAssertTrue(importButton.waitForExistence(timeout: 8))
         XCTAssertTrue(importButton.isEnabled)
+        XCTAssertEqual(app.buttons["creator.cancelCapture"].label, "Back")
         tap(app.buttons["creator.cancelCapture"])
         XCTAssertTrue(importButton.waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.buttons["Continue Recording"].waitForExistence(timeout: 6))
@@ -98,7 +99,7 @@ final class CreatorUITests: XCTestCase {
             capture(screen)
         }
         capture("editor")
-        for name in ["trim", "filter", "crop", "cover", "replace", "transition"] {
+        for name in ["trim", "filter", "crop", "cover", "replace"] {
             panel(name, name)
         }
         tap(app.buttons["creator.timeline.title.1"])
@@ -107,26 +108,14 @@ final class CreatorUITests: XCTestCase {
         for name in ["font", "alignment", "entrance", "duration"] {
             panel(name, name)
         }
-        panel("transition", "card-transition")
-        tap(app.buttons["creator.transition.colorDip"])
-        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
-        let duration = app.staticTexts["creator.transition.duration"]
-        XCTAssertTrue(duration.waitForExistence(timeout: 4))
-        XCTAssertEqual(duration.value as? String, "0.3 seconds")
-        tap(app.buttons["creator.transition.duration.plus"])
-        XCTAssertEqual(duration.value as? String, "0.4 seconds")
-        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
-        capture("color-dip")
+        XCTAssertFalse(app.buttons["creator.tool.transition"].exists)
         tap(app.buttons["creator.timeline.clip.1"])
         tap(app.buttons["creator.timeline.title.2"])
-        panel("transition", "ending")
-        tap(app.buttons["creator.transition.colorDip"])
-        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
-        XCTAssertEqual(duration.value as? String, "0.3 seconds")
-        tap(app.buttons["creator.transition.duration.minus"])
-        XCTAssertEqual(duration.value as? String, "0.2 seconds")
-        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 6))
-        capture("ending-color")
+        panel("alignment", "alignment-default")
+        XCTAssertTrue(app.buttons["creator.title.alignment.leading"].isSelected)
+        tap(app.buttons["creator.title.alignment.center"])
+        XCTAssertTrue(app.buttons["creator.title.alignment.center"].isSelected)
+        XCTAssertFalse(app.buttons["creator.tool.transition"].exists)
         tap(app.buttons["creator.timeline.clip.2"])
         tap(app.buttons["creator.tool.crop"])
         tap(app.buttons["creator.crop.Fit"])
@@ -139,8 +128,15 @@ final class CreatorUITests: XCTestCase {
         let music = app.buttons["creator.editor.music"]
         tap(music)
         tap(app.buttons["music.genre.Acoustic"])
+        let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.choose.'")).firstMatch
+        let preview = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.play.'")).firstMatch
+        XCTAssertFalse(add.exists)
+        tap(preview)
+        XCTAssertTrue(add.waitForExistence(timeout: 4))
         capture("library")
-        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.choose.'")).firstMatch)
+        tap(preview)
+        XCTAssertTrue(add.exists)
+        tap(add)
         tap(music)
         capture("mix")
         tap(app.buttons["creator.music.applyAll"])
@@ -230,14 +226,8 @@ final class CreatorUITests: XCTestCase {
             XCTAssertTrue(app.buttons["creator.filter.vivid"].isSelected)
             capture("Expanded video controls")
             tap(title)
-            let dip = app.buttons["creator.transition.colorDip"]
-            if !dip.isHittable {
-                app.buttons["creator.title.alignment.leading"].swipeUp(velocity: .slow)
-            }
-            tap(dip)
-        } else {
-            option("transition", "transition.colorDip")
         }
+        XCTAssertFalse(app.buttons["creator.tool.transition"].exists)
         tap(music)
         tap(app.buttons["music.genre.Acoustic"])
         let firstPlay = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'music.play.'")).firstMatch
