@@ -418,6 +418,7 @@ private struct ContactInvitation: View {
             .multilineTextAlignment(.center)
         } else {
             connectContactsButton
+                .padding(.top, FiveQSpacing.medium)
                 .accessibilityHint("Find people you know on 5Q")
         }
     }
