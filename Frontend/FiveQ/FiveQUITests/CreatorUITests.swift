@@ -100,10 +100,47 @@ final class CreatorUITests: XCTestCase {
         return app
     }
 
+    func testPublishingShowsOneBottomProgressStripAndCancels() async throws {
+        // Keep the local renderer busy until Cancel, before the mock upload handoff.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await Self.makeLoopedVideo(at: file, seconds: 180)
+        let app = try openEditor(fullSource: file)
+        defer { app.terminate() }
+        let publish = app.buttons["creator.publish"]
+        let confirm = app.buttons["Publish Video"]
+        let elements = app.descendants(matching: .any)
+        let statuses = elements.matching(identifier: "creator.publish.progress")
+        let cancel = app.buttons["creator.publish.cancel"]
+        XCTAssertEqual(statuses.count, 0)
+        tap(publish)
+        tap(confirm)
+
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(statuses.count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "creator.publish.cancel").count, 1)
+        let preview = elements.matching(identifier: "creator.editor.preview").firstMatch.frame
+        for frame in [statuses.firstMatch.frame, cancel.frame] {
+            XCTAssertGreaterThan(frame.midY, preview.midY)
+            XCTAssertLessThanOrEqual(frame.midY, preview.maxY)
+        }
+        XCTAssertFalse(publish.isEnabled)
+        captureScreen("Publishing at the bottom of the preview", in: app)
+        cancel.tap()
+
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(publish.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(statuses.firstMatch.label.contains("Canceled"))
+        // A canceled job starts a fresh publish. Retry is reserved for failed jobs.
+        tap(publish)
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        tap(app.buttons["Cancel"])
+    }
+
     func testLongDraftWarnsOnlyOnPublishAndCanBeTrimmed() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
         defer { try? FileManager.default.removeItem(at: file) }
-        try await Self.makeTenMinuteVideo(at: file)
+        try await Self.makeLoopedVideo(at: file, seconds: 600)
 
         // The title card and ending push a ten-minute answer over the publishing limit.
         let app = try openEditor(fullSource: file)
@@ -128,9 +165,9 @@ final class CreatorUITests: XCTestCase {
         tap(app.buttons["Cancel"])
     }
 
-    private nonisolated static func makeTenMinuteVideo(at file: URL) async throws {
+    private nonisolated static func makeLoopedVideo(at file: URL, seconds: Double) async throws {
         let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FiveQSample", withExtension: "mp4"))
-        // Compress just the short sample once, then loop both tracks without re-encoding ten minutes.
+        // Compress the short sample once, then loop both tracks without re-encoding the full clip.
         let compact = file.deletingPathExtension().appendingPathExtension("mp4")
         defer { try? FileManager.default.removeItem(at: compact) }
         let compress = try XCTUnwrap(AVAssetExportSession(
@@ -139,7 +176,7 @@ final class CreatorUITests: XCTestCase {
         try await compress.export(to: compact, as: .mp4)
         let source = AVURLAsset(url: compact)
         let movie = AVMutableComposition()
-        let length = CMTime(seconds: 600, preferredTimescale: 600)
+        let length = CMTime(seconds: seconds, preferredTimescale: 600)
         for type in [AVMediaType.video, .audio] {
             let tracks = try await source.loadTracks(withMediaType: type)
             let input = try XCTUnwrap(tracks.first)
@@ -160,7 +197,7 @@ final class CreatorUITests: XCTestCase {
         let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
         let video = try XCTUnwrap(tracks.first)
         let range = try await video.load(.timeRange)
-        XCTAssertEqual(range.duration.seconds, 600, accuracy: 0.1)
+        XCTAssertEqual(range.duration.seconds, seconds, accuracy: 0.1)
     }
 
     func testPreviewUsesNativeClose() throws {

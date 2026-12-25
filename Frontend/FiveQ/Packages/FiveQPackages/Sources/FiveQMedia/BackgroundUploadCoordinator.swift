@@ -80,12 +80,6 @@ public extension BackgroundMediaUploading {
     }
 }
 
-public protocol ContinuedMediaProcessingScheduling: Sendable {
-    /// App-target adapter for BGContinuedProcessingTask submission. Registration
-    /// still belongs in app launch, where the permitted identifier is declared.
-    func submit(identifier: String, title: String, subtitle: String) async throws
-}
-
 /// A stable, relaunchable, non-discretionary background upload session. Only a
 /// durable publish-job UUID is stored in taskDescription; presigned URLs and
 /// signed headers never enter logs or events.

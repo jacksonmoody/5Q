@@ -27,6 +27,7 @@ final class PublishCoordinator {
     private let dependencies: AppDependencies
     private let repository: any PublishRepository
     private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var activePreparation: PublishPreparation?
 
     init(dependencies: AppDependencies, repository: (any PublishRepository)? = nil) {
         self.dependencies = dependencies
@@ -119,7 +120,7 @@ final class PublishCoordinator {
         activeTask?.cancel()
         Task { await dependencies.mediaExporter.cancel() }
         Task { await dependencies.uploads.cancel(publishJobID: jobID) }
-        ContinuedProcessingRegistry.shared.complete(jobID: jobID, success: false)
+        activePreparation?.endBackgroundTime()
         currentJob?.stage = .canceled
         try? dependencies.persistence.saveChanges()
     }
@@ -161,21 +162,18 @@ final class PublishCoordinator {
         currentJob = job
         activeJobID = job.id
         job.isPreparing = true
+        let preparation = PublishPreparation()
+        activePreparation = preparation
         defer {
+            preparation.endBackgroundTime()
+            activePreparation = nil
             job.isPreparing = false
             activeJobID = nil
         }
         var exportLeaseRenewalTask: Task<Void, Never>?
         defer { exportLeaseRenewalTask?.cancel() }
         message = nil
-        let progress = PublishProgress()
         do {
-            _ = ContinuedProcessingRegistry.shared.submit(
-                jobID: job.id,
-                progress: progress,
-                onCancel: { [weak self] in self?.cancel() }
-            )
-
             let manifests = recipe.chapters.enumerated().map {
                 PublishChapterManifest(position: $0.offset + 1, chapter: $0.element)
             }
@@ -205,7 +203,6 @@ final class PublishCoordinator {
                 case .validating, .succeeded:
                     // Persist the authoritative response before another request can fail.
                     update(job: job, stage: existing.state == .succeeded ? .succeeded : .validating, fraction: 1)
-                    ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: true)
                     return
                 }
             } else {
@@ -219,7 +216,6 @@ final class PublishCoordinator {
 
             try Task.checkCancellation()
             update(job: job, stage: .exporting, fraction: 0.1)
-            progress.completedUnitCount = 10
             exportLeaseRenewalTask = Task { [publishing = repository] in
                 while !Task.isCancelled {
                     do {
@@ -238,7 +234,7 @@ final class PublishCoordinator {
                 job: job,
                 recipe: recipe,
                 attempt: attempt,
-                progress: progress
+                preparation: preparation
             )
             exportLeaseRenewalTask?.cancel()
             exportLeaseRenewalTask = nil
@@ -260,21 +256,17 @@ final class PublishCoordinator {
                 publishJobID: job.id
             )
             try Task.checkCancellation()
-            progress.completedUnitCount = 100
-            ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: true)
         } catch {
             if Task.isCancelled || error is CancellationError {
                 update(job: job, stage: .canceled, fraction: job.progressFraction)
                 if let attemptID = job.attemptID {
                     Task { _ = try? await repository.cancelAttempt(id: attemptID) }
                 }
-                ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: false)
                 return
             }
             update(job: job, stage: .failed, fraction: job.progressFraction)
             job.lastErrorCode = String(describing: error)
             try? dependencies.persistence.saveChanges()
-            ContinuedProcessingRegistry.shared.complete(jobID: job.id, success: false)
             message = (error as? LocalizedError)?.errorDescription
                 ?? "Publishing stopped. The saved draft can be retried."
         }
@@ -284,7 +276,7 @@ final class PublishCoordinator {
         job: PublishJobRecord,
         recipe: EditRecipe,
         attempt: PublishAttempt,
-        progress: PublishProgress
+        preparation: PublishPreparation
     ) async throws -> (url: URL, byteLength: Int64, checksum: String) {
         if let relativePath = job.renderedRelativePath,
            let storedBytes = job.byteLength,
@@ -305,7 +297,6 @@ final class PublishCoordinator {
             else {
                 throw PublishCoordinatorError.frozenRenderMismatch
             }
-            progress.completedUnitCount = 80
             update(job: job, stage: .readyToUpload, fraction: 0.8)
             return (existingURL, storedBytes, storedChecksum)
         }
@@ -317,7 +308,6 @@ final class PublishCoordinator {
         let built = try await dependencies.compositionBuilder.build(
             recipe: recipe, includeEndCard: attempt.endCardDurationMilliseconds != nil
         )
-        progress.completedUnitCount = 30
         exportProgress = 0.3
         let destination = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
         let export = try await dependencies.mediaExporter.export(
@@ -325,11 +315,10 @@ final class PublishCoordinator {
             to: destination,
             overwrite: true,
             progressHandler: { [weak self] fraction in
-                await self?.recordExportProgress(fraction, progress: progress)
+                await self?.recordExportProgress(fraction, preparation: preparation)
             }
         )
         try Task.checkCancellation()
-        progress.completedUnitCount = 80
         update(job: job, stage: .readyToUpload, fraction: 0.8)
         job.renderedRelativePath = destination.path.replacingOccurrences(
             of: dependencies.persistence.mediaRoot.path + "/",
@@ -350,12 +339,11 @@ final class PublishCoordinator {
         if stage == .exporting { exportProgress = fraction }
     }
 
-    private func recordExportProgress(_ exportFraction: Double, progress: PublishProgress) {
-        guard exportFraction.isFinite else { return }
+    private func recordExportProgress(_ exportFraction: Double, preparation: PublishPreparation) {
+        // Retrying reuses the job ID, so identify the export by its preparation.
+        guard activePreparation === preparation, stage == .exporting, exportFraction.isFinite else { return }
         let clamped = min(max(exportFraction, 0), 1)
-        let overallFraction = 0.3 + (clamped * 0.5)
-        progress.completedUnitCount = Int64((overallFraction * 100).rounded(.down))
-        exportProgress = overallFraction
+        exportProgress = 0.3 + clamped * 0.5
     }
 
 }

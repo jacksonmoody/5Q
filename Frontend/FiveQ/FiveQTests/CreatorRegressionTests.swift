@@ -4,6 +4,7 @@ import FiveQDomain
 import FiveQMedia
 import Foundation
 import Testing
+import UIKit
 @testable import FiveQ
 
 private final class PublishSampleBundle {}
@@ -80,21 +81,35 @@ func publishRetryReusesRenderedMovie() async throws {
 }
 
 @MainActor
-@Test("A delayed launch cannot take over a retry's background publishing progress")
-func retryIgnoresDelayedPublishLaunch() {
-    let previous = PublishProgress()
-    let retry = PublishProgress()
-    let stale = Progress.discreteProgress(totalUnitCount: 0)
-    let current = Progress.discreteProgress(totalUnitCount: 0)
-    retry.completedUnitCount = 30
-    #expect(!retry.attach(stale, identifier: previous.identifier))
-    #expect(retry.attach(current, identifier: retry.identifier))
-    #expect(current.totalUnitCount == 100)
-    #expect(current.completedUnitCount == 30)
-    #expect(!retry.attach(stale, identifier: retry.identifier))
-    retry.completedUnitCount = 80
-    #expect(current.completedUnitCount == 80)
-    #expect(stale.completedUnitCount == 0)
+@Test("Completion and expiration release only their own publish preparation once")
+func retryIgnoresDelayedPublishExpiration() {
+    var expirations: [@MainActor @Sendable () -> Void] = []
+    var ended: [Int] = []
+    func start() -> PublishPreparation {
+        PublishPreparation(begin: { expire in
+            expirations.append(expire)
+            return UIBackgroundTaskIdentifier(rawValue: expirations.count)
+        }, end: { ended.append($0.rawValue) })
+    }
+
+    let first = start()
+    first.endBackgroundTime()
+    let retry = start()
+    expirations[0]()
+    #expect(ended == [1])
+    expirations[1]()
+    #expect(ended == [1, 2])
+    retry.endBackgroundTime()
+    #expect(ended == [1, 2])
+}
+
+@MainActor
+@Test("A denied background request has no grant to release")
+func publishWithoutBackgroundTime() {
+    let preparation = PublishPreparation(begin: { _ in .invalid }, end: { _ in
+        Issue.record("Ended an invalid background task")
+    })
+    preparation.endBackgroundTime()
 }
 
 @MainActor
