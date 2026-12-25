@@ -4,6 +4,11 @@ import CoreImage
 import CoreText
 import Foundation
 import FiveQDomain
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 public extension NormalizedCrop {
     // Keep the values stored by existing drafts. These two presets represent
@@ -103,8 +108,8 @@ public actor MediaCompositionBuilder {
         let transform: CGAffineTransform
     }
 
-    public func build(recipe: EditRecipe) async throws -> BuiltMediaComposition {
-        let timeline = try MediaTimelineBuilder.build(for: recipe)
+    public func build(recipe: EditRecipe, includeEndCard: Bool = true) async throws -> BuiltMediaComposition {
+        let timeline = try MediaTimelineBuilder.build(for: recipe, includeEndCard: includeEndCard)
         let composition = AVMutableComposition()
         var videoTracks: [AnswerTrack] = []
         var audioParameters: [AVMutableAudioMixInputParameters] = []
@@ -154,7 +159,9 @@ public actor MediaCompositionBuilder {
                     at: .milliseconds(chapterTimeline.answerRange.start)
                 )
                 try appendHeldTransitionFrame(
-                    chapter: chapter,
+                    duration: index == recipe.chapters.count - 1
+                        ? timeline.durationMilliseconds - chapterTimeline.answerRange.end
+                        : chapterTimeline.transitionRange.duration,
                     timeline: chapterTimeline,
                     sourceVideo: sourceVideo,
                     compositionVideo: compositionVideo,
@@ -269,13 +276,13 @@ public actor MediaCompositionBuilder {
     }
 
     private func appendHeldTransitionFrame(
-        chapter: EditChapter,
+        duration: Int,
         timeline: ChapterTimeline,
         sourceVideo: AVAssetTrack,
         compositionVideo: AVMutableCompositionTrack,
         trimRange: CMTimeRange
     ) throws {
-        guard timeline.transitionRange.duration > 0 else { return }
+        guard duration > 0 else { return }
         let oneFrame = CMTime(
             value: 1,
             timescale: CMTimeScale(MediaOutputContract.framesPerSecond)
@@ -289,7 +296,7 @@ public actor MediaCompositionBuilder {
         try compositionVideo.insertTimeRange(frameRange, of: sourceVideo, at: insertionTime)
         compositionVideo.scaleTimeRange(
             CMTimeRange(start: insertionTime, duration: frameDuration),
-            toDuration: .milliseconds(timeline.transitionRange.duration)
+            toDuration: .milliseconds(duration)
         )
     }
 
@@ -448,13 +455,66 @@ public actor MediaCompositionBuilder {
                 }
                 transitions.append(FrameOverlay(
                     image: image,
-                    range: range.start ..< range.end,
+                    // Keep the final transition's color behind the incoming logo.
+                    range: range.start ..< (isLast ? timeline.durationMilliseconds : range.end),
                     fadeIn: fadeIn,
                     fadeOut: fadeOut
                 ))
             }
         }
+        if let start = timeline.chapters.last?.transitionRange.end, start < timeline.durationMilliseconds {
+            let end = timeline.durationMilliseconds
+            let fade = 400
+            let fps = MediaOutputContract.framesPerSecond
+            // Resolve to solid black on the last displayed frame, before the
+            // exclusive end timestamp. Never dissolve back to the held answer.
+            let lastFrame = ((end * fps - 1) / 1_000) * 1_000 / fps
+            transitions.append(FrameOverlay(
+                image: try endCard(in: canvas),
+                range: start ..< end, fadeIn: fade, fadeOut: 0
+            ))
+            transitions.append(FrameOverlay(
+                image: CIImage(color: .black).cropped(to: canvas),
+                range: end - fade ..< end, fadeIn: lastFrame - (end - fade), fadeOut: 0
+            ))
+        }
         return titles + transitions
+    }
+
+    /// Use the same transparent logo asset as the app's navigation bars.
+    private static func endCard(in frame: CGRect) throws -> CIImage {
+        #if canImport(UIKit)
+        let logo = UIImage(named: "logo")?.cgImage
+        #elseif canImport(AppKit)
+        let logo = NSImage(named: "logo")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #endif
+        guard let logo, let context = CGContext(
+            data: nil, width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { throw MediaCompositionError.cannotCreateVideoComposition }
+
+        context.setFillColor(CGColor(srgbRed: 40.0 / 255, green: 111.0 / 255, blue: 169.0 / 255, alpha: 1))
+        context.fill(frame)
+        let white = CGColor(gray: 1, alpha: 1)
+        let width: CGFloat = 448
+        let height = width * CGFloat(logo.height) / CGFloat(logo.width)
+        let mark = CGRect(x: frame.midX - width / 2, y: frame.midY + 52 - height / 2, width: width, height: height)
+        context.saveGState()
+        context.clip(to: mark, mask: logo)
+        context.setFillColor(white)
+        context.fill(mark)
+        context.restoreGState()
+
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "5q.io", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("AvenirNext-DemiBold" as CFString, 64, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): white,
+        ]))
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        context.textPosition = CGPoint(x: frame.midX - bounds.midX, y: mark.minY - 42 - bounds.maxY)
+        CTLineDraw(line, context)
+        guard let image = context.makeImage() else { throw MediaCompositionError.cannotCreateVideoComposition }
+        return CIImage(cgImage: image)
     }
 
     /// The editor and both AVFoundation paths use this same settled card.

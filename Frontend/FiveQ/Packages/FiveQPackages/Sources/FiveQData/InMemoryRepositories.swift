@@ -396,6 +396,7 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             id: UUID(),
             state: .waitingForUpload,
             chapters: chapters,
+            endCardDurationMilliseconds: FiveQLimits.endCardDurationMilliseconds,
             leaseExpiresAt: .now.addingTimeInterval(3_600),
             createdAt: .now,
             updatedAt: .now

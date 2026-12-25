@@ -217,8 +217,8 @@ func alignsFractionalAnswerDuration() async throws {
     let builder = MediaCompositionBuilder(mediaResolver: RootedLocalMediaResolver(rootDirectory: root))
     let preview = try await builder.build(recipe: EditRecipe(chapters: [chapter]))
     let duration = try await preview.composition.load(.duration)
-    #expect(preview.timeline.durationMilliseconds == 3_817)
-    #expect(duration == CMTime(value: 115, timescale: 30))
+    #expect(preview.timeline.durationMilliseconds == 5_817)
+    #expect(duration == CMTime(value: 175, timescale: 30))
     let result = try await MediaExporter().export(preview, to: root.appendingPathComponent("cut.mp4"))
     #expect(abs(result.technical.nominalFramesPerSecond - 30) <= 0.05)
 }

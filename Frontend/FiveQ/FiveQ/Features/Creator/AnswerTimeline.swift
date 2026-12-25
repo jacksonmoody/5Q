@@ -103,20 +103,37 @@ struct AnswerTimeline: View {
 /// minimum tap target, so both seeking and playback map through the same spans.
 struct TimelineStrip {
     struct Segment: Identifiable {
-        let chapter: EditChapter
-        let number: Int
-        let clip: ClipEdit?
+        enum Content {
+            case title(EditChapter, number: Int)
+            case answer(ClipEdit, number: Int)
+            case endCard
+        }
+
+        let content: Content
         let start: Int
         let end: Int
         let midpoint: Int
         let left: CGFloat
 
-        var id: String { "creator.timeline.\(clip == nil ? "title" : "clip").\(number)" }
-        var label: String { clip == nil ? "Title card \(number), \(chapter.questionText)" : "Video answer \(number)" }
+        var id: String {
+            switch content {
+            case let .title(_, number): "creator.timeline.title.\(number)"
+            case let .answer(_, number): "creator.timeline.clip.\(number)"
+            case .endCard: "creator.timeline.endCard"
+            }
+        }
+
+        var label: String {
+            switch content {
+            case let .title(chapter, number): "Title card \(number), \(chapter.questionText)"
+            case let .answer(_, number): "Video answer \(number)"
+            case .endCard: "5Q end card, fixed"
+            }
+        }
         var width: CGFloat { max(44, CGFloat(end - start) * 0.032) }
 
         func contains(time: Int, reelEnd: Int) -> Bool {
-            time >= start && (time < end || end == reelEnd)
+            time >= start && (time < end || (time == end && end == reelEnd))
         }
 
         func contains(offset: CGFloat) -> Bool {
@@ -128,23 +145,29 @@ struct TimelineStrip {
     var duration: Int { segments.last?.end ?? 0 }
 
     init(chapters: [EditChapter]) {
-        let timeline = EditRecipe(chapters: chapters).timeline()
+        let recipe = EditRecipe(chapters: chapters)
+        let timeline = recipe.timeline()
         var result = [Segment]()
+        func append(_ range: MillisecondRange, end: Int, content: Segment.Content) {
+            guard end > range.start else { return }
+            let left = result.last.map { $0.left + $0.width } ?? 0
+            result.append(Segment(
+                content: content, start: range.start, end: end,
+                midpoint: range.start + range.duration / 2, left: left
+            ))
+        }
         for (index, span) in timeline.enumerated() {
             let chapter = chapters[index]
             let hasClip = span.answerRange.duration > 0
-            func append(_ range: MillisecondRange, end: Int, clip: ClipEdit?) {
-                guard end > range.start else { return }
-                let left = result.last.map { $0.left + $0.width } ?? 0
-                result.append(Segment(
-                    chapter: chapter, number: index + 1, clip: clip,
-                    start: range.start, end: end, midpoint: range.start + range.duration / 2, left: left
-                ))
+            append(span.titleRange, end: hasClip ? span.titleRange.end : span.transitionRange.end,
+                   content: .title(chapter, number: index + 1))
+            if hasClip, let clip = chapter.clip {
+                append(span.answerRange, end: span.transitionRange.end, content: .answer(clip, number: index + 1))
             }
-            append(span.titleRange, end: hasClip ? span.titleRange.end : span.transitionRange.end, clip: nil)
-            if hasClip {
-                append(span.answerRange, end: span.transitionRange.end, clip: chapter.clip)
-            }
+        }
+        if let last = timeline.last, timeline.contains(where: { $0.answerRange.duration > 0 }) {
+            let ending = MillisecondRange(start: last.transitionRange.end, duration: FiveQLimits.endCardDurationMilliseconds)
+            append(ending, end: recipe.renderedDurationMilliseconds, content: .endCard)
         }
         segments = result
     }
@@ -175,11 +198,22 @@ private struct TimelineThumbnail: View {
         FiveQColor.divider
             .overlay {
                 if nearby || loaded {
-                    if let clip = segment.clip {
+                    switch segment.content {
+                    case let .title(chapter, number):
+                        TitleThumbnail(chapter: chapter, number: number, count: count)
+                            .id(chapter.id)
+                    case let .answer(clip, _):
                         ClipFilmstrip(clip: clip, mediaRoot: mediaRoot)
-                    } else {
-                        TitleThumbnail(chapter: segment.chapter, number: segment.number, count: count)
-                            .id(segment.chapter.id)
+                    case .endCard:
+                        Color(red: 40 / 255, green: 111 / 255, blue: 169 / 255)
+                            .overlay {
+                                Image("logo")
+                                    .renderingMode(.template)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                            }
                     }
                 }
             }

@@ -25,6 +25,7 @@ enum CardTool: String, CaseIterable {
 
 struct CardEditingTools: View {
     @Binding var chapter: EditChapter
+    let chapterLimit: Int
     let isLast: Bool
     let tool: CardTool
 
@@ -121,7 +122,8 @@ struct CardEditingTools: View {
     }
 
     private var availableTime: Int {
-        FiveQLimits.maximumChapterDurationMilliseconds - (chapter.clip?.durationMilliseconds ?? 0)
+        // Let an older draft shrink one step at a time until it fits.
+        max(chapterLimit, chapter.totalDurationMilliseconds) - (chapter.clip?.durationMilliseconds ?? 0)
     }
 
     @ViewBuilder private var duration: some View {

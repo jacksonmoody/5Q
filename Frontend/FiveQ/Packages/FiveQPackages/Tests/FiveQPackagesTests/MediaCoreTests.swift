@@ -9,7 +9,8 @@ import Testing
 
     let timeline = try MediaTimelineBuilder.build(for: recipe)
 
-    #expect(timeline.durationMilliseconds == 60_000)
+    #expect(timeline.durationMilliseconds == 62_000)
+    #expect(try MediaTimelineBuilder.build(for: recipe, includeEndCard: false).durationMilliseconds == 60_000)
     #expect(timeline.chapters[0].titleRange == MillisecondRange(start: 0, duration: 2_500))
     #expect(timeline.chapters[0].answerRange == MillisecondRange(start: 2_500, duration: 57_200))
     #expect(timeline.chapters[0].transitionRange == MillisecondRange(start: 59_700, duration: 300))

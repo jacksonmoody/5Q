@@ -46,7 +46,12 @@ struct VideoEditorView: View {
     }
 
     private var timeline: [ChapterTimeline] { recipe.timeline() }
-    private var duration: Int { timeline.last?.transitionRange.end ?? 0 }
+    private var duration: Int { recipe.renderedDurationMilliseconds }
+    private var exceedsLimit: Bool { duration > FiveQLimits.maximumReelDurationMilliseconds }
+    private var isEndCard: Bool {
+        guard let last = timeline.last else { return false }
+        return selectionTime >= last.transitionRange.end
+    }
     private var openingTime: Int {
         let row = timeline.first
         return (row?.answerRange.start ?? 0) + min(400, (row?.answerRange.duration ?? 0) / 2)
@@ -184,7 +189,7 @@ struct VideoEditorView: View {
             .accessibilityLabel("Close and save draft")
             .disabled(model.publisher.isPreparing)
 
-            if timeline.count > 1 { answerMenu }
+            if timeline.count > 1 { answerMenu.disabled(isEndCard) }
             Spacer()
             if model.firstChapterNeedingRecordingID != nil {
                 if chapter.clip != nil {
@@ -232,6 +237,7 @@ struct VideoEditorView: View {
     }
 
     private func reorder(by offset: Int) {
+        guard !isEndCard else { return }
         stopDemo()
         playback.pause()
         let within = min(selectionTime - range.chapterStartMilliseconds, chapter.totalDurationMilliseconds - 1)
@@ -251,6 +257,11 @@ struct VideoEditorView: View {
         stopDemo()
         playback.pause()
         continueRecording()
+    }
+
+    private var previewLabel: String {
+        if isEndCard { return "5Q end card" }
+        return isCard ? "Title card. \(chapter.questionText)" : "Answer preview"
     }
 
     private var stage: some View {
@@ -274,7 +285,7 @@ struct VideoEditorView: View {
         .contentShape(.rect)
         .onTapGesture { togglePlayback() }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isCard ? "Title card. \(chapter.questionText)" : "Answer preview")
+        .accessibilityLabel(playback.message ?? previewLabel)
         .accessibilityIdentifier("creator.editor.preview")
         .accessibilityAction { togglePlayback() }
         .overlay(alignment: .topTrailing) {
@@ -291,7 +302,7 @@ struct VideoEditorView: View {
             }
             .accessibilityLabel("Preview")
             .accessibilityIdentifier("creator.preview")
-            .disabled(model.firstChapterNeedingRecordingID != nil || model.publisher.isPreparing)
+            .disabled(model.firstChapterNeedingRecordingID != nil || model.publisher.isPreparing || exceedsLimit)
             .padding(7)
         }
         .overlay(alignment: .bottom) {
@@ -303,53 +314,73 @@ struct VideoEditorView: View {
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("Answer \(index + 1) of \(recipe.chapters.count)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(FiveQColor.action)
-                Text(chapter.questionText)
-                    .font(.subheadline)
-                    .foregroundStyle(FiveQColor.ink)
-                    .lineLimit(1)
+                if isEndCard {
+                    endCardLabel
+                } else {
+                    Text("Answer \(index + 1) of \(recipe.chapters.count)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FiveQColor.action)
+                    Text(chapter.questionText)
+                        .font(.subheadline)
+                        .foregroundStyle(FiveQColor.ink)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 8)
             transport
             AnswerTimeline(chapters: recipe.chapters, mediaRoot: mediaRoot, time: playhead,
                            onScrub: { move(to: $0, selecting: false) },
                            onSelect: { move(to: $0, selecting: true) }, expanded: true)
-            HStack {
-                Label(isCard ? "Title Card" : "Video", systemImage: isCard ? "textformat" : "video")
-                    .font(.headline)
-                Spacer()
-                let milliseconds = isCard ? range.titleRange.duration : range.answerRange.duration
-                Text("\(Double(milliseconds) / 1000, format: .number.precision(.fractionLength(1))) s")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(FiveQColor.secondary)
+            if isEndCard {
+                Spacer(minLength: 0)
+            } else {
+                inspectorTools
             }
-            .padding(.horizontal, 8)
-            ScrollView {
-                VStack(spacing: 0) {
-                    if isCard {
-                        ForEach(CardTool.allCases, id: \.self) { choice in
-                            toolRow(choice.label(isLast: isLast), .card(choice))
-                        }
-                    } else {
-                        ForEach(ClipTool.allCases, id: \.self) { choice in
-                            if choice != .cover || model.recipe.chapters.first?.id == chapter.id {
-                                toolRow(choice.label, .video(choice))
-                            }
-                        }
-                        toolRow(isLast ? "Ending" : "Transition", .card(.transition))
-                    }
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .background(FiveQColor.surface, in: .rect(cornerRadius: 18))
-            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(FiveQColor.divider) }
-            .clipShape(.rect(cornerRadius: 18))
-            .id(isCard)
         }
         .padding(.top, 8)
         .disabled(model.publisher.isLocked)
+    }
+
+    private var endCardLabel: some View {
+        let seconds = FiveQLimits.endCardDurationMilliseconds / 1_000
+        return Label("5Q end card · \(seconds) s", systemImage: "lock.fill")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(FiveQColor.secondary)
+            .accessibilityIdentifier("creator.editor.endCard")
+    }
+
+    @ViewBuilder private var inspectorTools: some View {
+        HStack {
+            Label(isCard ? "Title Card" : "Video", systemImage: isCard ? "textformat" : "video")
+                .font(.headline)
+            Spacer()
+            let milliseconds = isCard ? range.titleRange.duration : range.answerRange.duration
+            Text("\(Double(milliseconds) / 1000, format: .number.precision(.fractionLength(1))) s")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(FiveQColor.secondary)
+        }
+        .padding(.horizontal, 8)
+        ScrollView {
+            VStack(spacing: 0) {
+                if isCard {
+                    ForEach(CardTool.allCases, id: \.self) { choice in
+                        toolRow(choice.label(isLast: isLast), .card(choice))
+                    }
+                } else {
+                    ForEach(ClipTool.allCases, id: \.self) { choice in
+                        if choice != .cover || model.recipe.chapters.first?.id == chapter.id {
+                            toolRow(choice.label, .video(choice))
+                        }
+                    }
+                    toolRow(isLast ? "Ending" : "Transition", .card(.transition))
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(FiveQColor.surface, in: .rect(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(FiveQColor.divider) }
+        .clipShape(.rect(cornerRadius: 18))
+        .id(isCard)
     }
 
     private func toolRow(_ label: String, _ selection: Tool) -> some View {
@@ -376,7 +407,7 @@ struct VideoEditorView: View {
             AnswerTimeline(chapters: recipe.chapters, mediaRoot: mediaRoot, time: playhead,
                            onScrub: { move(to: $0, selecting: false) },
                            onSelect: { move(to: $0, selecting: true) })
-            if let tool {
+            if let tool, !isEndCard {
                 options(tool)
                     .frame(maxWidth: .infinity, minHeight: 72)
                     .fixedSize(horizontal: false, vertical: true)
@@ -385,7 +416,11 @@ struct VideoEditorView: View {
                     .padding(.horizontal, 8)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            dock
+            if isEndCard {
+                endCardLabel.frame(minHeight: 68)
+            } else {
+                dock
+            }
         }
         .disabled(model.publisher.isLocked)
     }
@@ -412,6 +447,7 @@ struct VideoEditorView: View {
                     .frame(minHeight: 44)
             }
             .accessibilityIdentifier("creator.editor.music")
+            .disabled(isEndCard)
             Spacer(minLength: 46)
             Text("\(clock(playhead)) / \(clock(duration))")
                 .monospacedDigit().font(.caption)
@@ -432,7 +468,7 @@ struct VideoEditorView: View {
             }
             .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
             .accessibilityIdentifier("creator.editor.play")
-            .disabled(playback.isPreparing)
+            .disabled(playback.isPreparing || exceedsLimit)
         }
     }
 
@@ -502,7 +538,8 @@ struct VideoEditorView: View {
     @ViewBuilder private func options(_ selection: Tool) -> some View {
         switch selection {
         case let .card(option):
-            CardEditingTools(chapter: chapterBinding, isLast: isLast, tool: option)
+            CardEditingTools(chapter: chapterBinding, chapterLimit: model.recipe.chapterLimit(for: chapter),
+                             isLast: isLast, tool: option)
         case let .video(option):
             if let clip = Binding(chapterBinding.clip) {
                 switch option {
@@ -512,7 +549,8 @@ struct VideoEditorView: View {
                 case .crop:
                     CropChoices(clip: clip)
                 case .trim:
-                    ClipTrimControl(clip: clip.wrappedValue, maximum: chapter.recordingLimitMilliseconds,
+                    let limit = max(clip.wrappedValue.durationMilliseconds, model.recipe.recordingLimit(for: chapter))
+                    ClipTrimControl(clip: clip.wrappedValue, maximum: limit,
                                     mediaRoot: mediaRoot, sample: { frame in
                                         if frame != nil, playback.isPlaying { playback.pause() }
                                         if frame != nil || (request == nil && !playback.isPreparing) { sampleTime = frame }
@@ -555,7 +593,7 @@ struct VideoEditorView: View {
                 cameraPrompt = CameraRecordingPrompt(
                     id: chapter.id, questionText: chapter.questionText, askerHandle: chapter.asker.handle,
                     position: index + 1, total: model.recipe.chapters.count,
-                    limitMilliseconds: chapter.recordingLimitMilliseconds
+                    limitMilliseconds: model.recipe.recordingLimit(for: chapter)
                 )
             } label: {
                 Label("Retake", systemImage: "video")
@@ -674,13 +712,15 @@ struct VideoEditorView: View {
         sampleTime = nil
         demo = nil
         let next = timeline.last { $0.chapterStartMilliseconds <= time }
-        if selecting || next?.chapterID != chapter.id || (time < (next?.answerRange.start ?? 0)) != isCard {
+        if selecting || time >= (next?.transitionRange.end ?? 0) ||
+            next?.chapterID != chapter.id || (time < (next?.answerRange.start ?? 0)) != isCard {
             tool = nil
         }
         playback.seek(to: time)
     }
 
     private func togglePlayback() {
+        guard !exceedsLimit else { return }
         if demo != nil {
             stopDemo()
         } else {
@@ -702,6 +742,10 @@ struct VideoEditorView: View {
         guard !recipe.chapters.isEmpty, chapter.clip != nil else { playback.stop(); return }
         let at = request ?? playhead
         request = nil
+        if exceedsLimit {
+            demo = nil
+            sampleTime = nil
+        }
         initialized = true
         await playback.rebuild(recipe: recipe, builder: model.dependencies.compositionBuilder, at: at)
     }

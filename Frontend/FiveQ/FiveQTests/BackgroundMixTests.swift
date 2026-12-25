@@ -96,9 +96,9 @@ func backgroundMusicMaximumDuration() async throws {
     let source = try #require(tracks.first)
     let range = try await source.load(.timeRange)
     let selection = MusicSelection(trackID: UUID(), cueMilliseconds: 5_900)
-    let recipe = EditRecipe(chapters: (0 ..< 5).map { _ in
+    let recipe = EditRecipe(chapters: (0 ..< 5).map { index in
         var item = chapter(music: selection)
-        item.clip?.trimEndMilliseconds = 57_000
+        item.clip?.trimEndMilliseconds = index == 4 ? 55_000 : 57_000
         return item
     })
     let timeline = try MediaTimelineBuilder.build(for: recipe)
@@ -107,7 +107,8 @@ func backgroundMusicMaximumDuration() async throws {
     let mix = try run.insert(source: source, range: range, into: composition)
     #expect(mix.count == 2)
     let duration = try await composition.load(.duration)
-    #expect(duration.seconds == 300)
+    #expect(timeline.durationMilliseconds == 300_000)
+    #expect(duration.seconds == 298) // Keep the end card silent.
 }
 
 @Test("The exported soundtrack is audible across both cards and loops without changing duration")
@@ -118,7 +119,7 @@ func backgroundMusicRoundTrip() async throws {
     let recipe = EditRecipe(chapters: [chapter(music: selection), chapter(music: selection)])
     let preview = try await builder.build(recipe: recipe)
     let duration = try await preview.composition.load(.duration)
-    #expect(duration.seconds == 8)
+    #expect(duration.seconds == 10)
     let tracks = try await preview.composition.loadTracks(withMediaType: .audio)
     var passages: [CMTimeMapping] = []
     for track in tracks {
@@ -131,7 +132,7 @@ func backgroundMusicRoundTrip() async throws {
     #expect(passages[0].target.start == .zero)
     #expect(passages[0].target.end.seconds > 4.9)
     #expect(passages[1].target.start < passages[0].target.end)
-    #expect(passages[1].target.end == duration)
+    #expect(passages[1].target.end.seconds == 8)
 
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -139,7 +140,7 @@ func backgroundMusicRoundTrip() async throws {
     let result = try await MediaExporter().export(preview, to: root.appendingPathComponent("mix.mp4"))
     let rendered = AVURLAsset(url: result.fileURL)
     let renderedDuration = try await rendered.load(.duration)
-    #expect(abs(renderedDuration.seconds - 8) < 0.05)
+    #expect(abs(renderedDuration.seconds - 10) < 0.05)
     let extraction = try #require(AVAssetExportSession(asset: rendered, presetName: AVAssetExportPresetAppleM4A))
     let audioURL = root.appendingPathComponent("mix.m4a")
     try await extraction.export(to: audioURL, as: .m4a)

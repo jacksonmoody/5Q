@@ -132,7 +132,7 @@ nonisolated final class CreatorCustomizationTests: XCTestCase {
         }
 
         let preview = try await dependencies.compositionBuilder.build(recipe: recipe)
-        XCTAssertEqual(preview.timeline.durationMilliseconds, 11_600)
+        XCTAssertEqual(preview.timeline.durationMilliseconds, 13_600)
         // Both answer inputs must survive alongside the continuous soundtrack.
         XCTAssertGreaterThanOrEqual(preview.audioMix.inputParameters.count, 3)
         let destination = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mp4")

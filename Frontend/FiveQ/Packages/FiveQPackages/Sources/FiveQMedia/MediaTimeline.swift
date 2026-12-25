@@ -57,8 +57,8 @@ extension MediaTimelineValidationError: LocalizedError {
             "Choose an audio level between 0% and 100%."
         case .chapterTooLong:
             "Allow up to 60 seconds per question, including the title, answer and transition."
-        case let .reelTooLong(duration):
-            "The video is \(duration) ms; it may not exceed 300000 ms."
+        case .reelTooLong:
+            "Trim the video to five minutes, including the two-second 5Q ending."
         }
     }
 }
@@ -67,7 +67,7 @@ extension MediaTimelineValidationError: LocalizedError {
 /// frozen publish manifest. Transition time is deliberately additive: the
 /// chapter limit covers title + answer + transition exactly as the API does.
 public enum MediaTimelineBuilder {
-    public static func build(for recipe: EditRecipe) throws -> CompositionTimeline {
+    public static func build(for recipe: EditRecipe, includeEndCard: Bool = true) throws -> CompositionTimeline {
         guard recipe.version == EditRecipe.currentVersion else {
             throw MediaTimelineValidationError.unsupportedRecipeVersion(recipe.version)
         }
@@ -153,10 +153,11 @@ public enum MediaTimelineBuilder {
             cursor = transition.end
         }
 
-        guard cursor <= FiveQLimits.maximumReelDurationMilliseconds else {
-            throw MediaTimelineValidationError.reelTooLong(cursor)
+        let duration = cursor + (includeEndCard ? FiveQLimits.endCardDurationMilliseconds : 0)
+        guard duration <= FiveQLimits.maximumReelDurationMilliseconds else {
+            throw MediaTimelineValidationError.reelTooLong(duration)
         }
-        return CompositionTimeline(chapters: timelines, durationMilliseconds: cursor)
+        return CompositionTimeline(chapters: timelines, durationMilliseconds: duration)
     }
 
     private static func isSafeRelativePath(_ path: String) -> Bool {

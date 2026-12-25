@@ -169,27 +169,23 @@ final class PublishCoordinator {
                 switch existing.state {
                 case .failed, .expired:
                     attempt = try await repository.retryAttempt(id: existingAttemptID)
-                case .canceled:
+                case .waitingForUpload where existing.leaseExpiresAt > .now:
+                    attempt = try await repository.renewAttempt(id: existingAttemptID)
+                case .canceled, .waitingForUpload:
+                    // A server may still report a lapsed lease as waiting.
                     attempt = try await repository.createAttempt(
                         chapters: manifests,
                         idempotencyKey: UUID()
                     )
+                    // A legacy render lacks the ending required by a new attempt.
+                    // Invalidate it in the same save that installs the replacement.
+                    if existing.endCardDurationMilliseconds != attempt.endCardDurationMilliseconds {
+                        job.renderedRelativePath = nil
+                        job.byteLength = nil
+                        job.checksumSHA256 = nil
+                    }
                     job.attemptID = attempt.id
                     try dependencies.persistence.saveChanges()
-                case .waitingForUpload:
-                    if existing.leaseExpiresAt <= .now {
-                        // Some servers materialize expiry lazily. A fresh
-                        // attempt can safely reacquire leases that are already
-                        // expired without depending on that transition.
-                        attempt = try await repository.createAttempt(
-                            chapters: manifests,
-                            idempotencyKey: UUID()
-                        )
-                        job.attemptID = attempt.id
-                        try dependencies.persistence.saveChanges()
-                    } else {
-                        attempt = try await repository.renewAttempt(id: existingAttemptID)
-                    }
                 case .validating, .succeeded:
                     // Persist the authoritative response before another request can fail.
                     update(job: job, stage: existing.state == .succeeded ? .succeeded : .validating, fraction: 1)
@@ -301,7 +297,10 @@ final class PublishCoordinator {
         guard attempt.expectedByteLength == nil, attempt.checksumSHA256 == nil else {
             throw PublishCoordinatorError.missingFrozenRender
         }
-        let built = try await dependencies.compositionBuilder.build(recipe: recipe)
+        // Retried pre-update attempts must still match their frozen chapter-only manifest.
+        let built = try await dependencies.compositionBuilder.build(
+            recipe: recipe, includeEndCard: attempt.endCardDurationMilliseconds != nil
+        )
         progress.completedUnitCount = 30
         exportProgress = 0.3
         let destination = try await dependencies.mediaFiles.renderedURL(jobID: job.id)

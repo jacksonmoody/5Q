@@ -19,6 +19,20 @@ struct TimelineEditTests {
         )
     }
 
+    @Test("Recording, retakes and card controls share the remaining five-minute budget")
+    func recordingWithEnding() {
+        let full = ClipEdit(source: source, trimEndMilliseconds: 57_500)
+        var draft = EditRecipe(chapters: (0..<4).map { _ in chapter(full) } + [chapter(nil, transition: .crossfade)])
+        #expect(draft.chapterLimit(for: draft.chapters[4]) == 58_000)
+        #expect(draft.recordingLimit(for: draft.chapters[4]) == 55_200)
+        draft.chapters[4].clip = ClipEdit(source: source, trimEndMilliseconds: 55_200)
+        #expect(draft.renderedDurationMilliseconds == 300_000)
+        #expect(draft.recordingLimit(for: draft.chapters[4]) == 55_200)
+        draft.chapters[0].clip?.trimEndMilliseconds -= 1_000
+        #expect(draft.recordingLimit(for: draft.chapters[4]) == 56_200)
+        #expect(draft.chapterLimit(for: draft.chapters[0]) == 60_000)
+    }
+
     @Test("Each trim edge respects the other handle, source bounds, title and transition")
     func trimBounds() {
         let clip = ClipEdit(
@@ -27,7 +41,7 @@ struct TimelineEditTests {
         )
         var item = chapter(clip, transition: .crossfade)
         item.titleCardDurationMilliseconds = 5_000
-        let maximum = item.recordingLimitMilliseconds
+        let maximum = EditRecipe(chapters: [item]).recordingLimit(for: item)
         #expect(maximum == 54_700)
         let earlier = clip.trimmed(start: -100, end: 0, maximum: maximum, movingStart: true)
         let later = clip.trimmed(start: 0, end: 110_000, maximum: maximum, movingStart: false)
@@ -138,15 +152,18 @@ struct TimelineEditTests {
         let first = chapter(ClipEdit(source: source, trimEndMilliseconds: 100), transition: .colorDip)
         let second = chapter(ClipEdit(source: source, trimEndMilliseconds: 3_000))
         let strip = TimelineStrip(chapters: [first, second])
-        try #require(strip.segments.count == 4)
+        try #require(strip.segments.count == 5)
         #expect(strip.segments.map(\.id) == [
             "creator.timeline.title.1", "creator.timeline.clip.1",
-            "creator.timeline.title.2", "creator.timeline.clip.2"
+            "creator.timeline.title.2", "creator.timeline.clip.2", "creator.timeline.endCard"
         ])
-        #expect(strip.segments.map(\.midpoint) == [1_250, 2_550, 4_150, 6_900])
+        #expect(strip.segments.map(\.midpoint) == [1_250, 2_550, 4_150, 6_900, 9_400])
         #expect(strip.segments[1].width >= 44)
-        #expect(strip.duration == 8_400)
-        for (time, index) in [(0, 0), (2_499, 0), (2_500, 1), (2_899, 1), (2_900, 2), (5_400, 3), (8_400, 3)] {
+        #expect(strip.duration == 10_400)
+        for (time, index) in [
+            (0, 0), (2_499, 0), (2_500, 1), (2_899, 1), (2_900, 2), (5_400, 3),
+            (8_399, 3), (8_400, 4), (9_400, 4), (10_399, 4), (10_400, 4)
+        ] {
             let active = strip.segments.filter { $0.contains(time: time, reelEnd: strip.duration) }
             #expect(active.map(\.id) == [strip.segments[index].id])
             #expect(strip.time(at: strip.offset(at: time)) == time)
@@ -161,13 +178,16 @@ struct TimelineEditTests {
         let missing = TimelineStrip(chapters: [chapter(nil, transition: .crossfade)])
         #expect(missing.segments.map(\.id) == ["creator.timeline.title.1"])
         #expect(missing.duration == 2_800)
-        let chapters = (0 ..< 5).map { _ in
-            chapter(ClipEdit(source: source, trimEndMilliseconds: 57_200), transition: .crossfade)
+        let chapters = (0 ..< 5).map { index in
+            chapter(ClipEdit(source: source, trimEndMilliseconds: index == 4 ? 55_200 : 57_200), transition: .crossfade)
         }
         let strip = TimelineStrip(chapters: chapters)
         let export = try MediaTimelineBuilder.build(for: EditRecipe(chapters: chapters))
         #expect(strip.duration == 300_000)
         #expect(strip.duration == export.durationMilliseconds)
+        #expect(strip.segments.last?.start == 298_000)
+        #expect(strip.segments.last?.start == export.chapters.last?.transitionRange.end)
+        #expect(strip.segments.count == export.chapters.count * 2 + 1)
         #expect(strip.time(at: -500) == 0)
         #expect(strip.time(at: strip.offset(at: strip.duration) + 500) == strip.duration)
         for span in export.chapters {
@@ -175,5 +195,22 @@ struct TimelineEditTests {
                 #expect(strip.time(at: strip.offset(at: time)) == time)
             }
         }
+    }
+
+    @Test("An old five-minute draft can be scrubbed and trimmed until its 5Q ending fits")
+    func trimForEnding() async throws {
+        let chapters = (0 ..< 5).map { _ in chapter(ClipEdit(source: source, trimEndMilliseconds: 57_500)) }
+        let recipe = EditRecipe(chapters: chapters)
+        let playback = EditorPlayback()
+        defer { playback.stop() }
+        let builder = try AppDependencies.mock().compositionBuilder
+        await playback.rebuild(recipe: recipe, builder: builder, at: 301_000)
+        #expect(playback.time == 301_000)
+        #expect(playback.message == "Trim 2.0s to fit the five-minute limit, including the 5Q ending.")
+        #expect(!playback.isPreparing)
+        playback.seek(to: 270_000)
+        #expect(playback.time == 270_000)
+        #expect(EditorPlayback.durationWarning(for: 300_001)?.hasPrefix("Trim 0.1s ") == true)
+        #expect(EditorPlayback.durationWarning(for: 300_000) == nil)
     }
 }

@@ -36,7 +36,7 @@ func editorPlaybackTimeline() async throws {
     #expect(item.videoComposition != nil)
     #expect(playback.time == 3_200)
     playback.seek(to: 10_000)
-    #expect(playback.time == 5_000)
+    #expect(playback.time == 7_000)
     playback.seek(to: -1)
     #expect(playback.time == 0)
     playback.seek(to: 3_600)

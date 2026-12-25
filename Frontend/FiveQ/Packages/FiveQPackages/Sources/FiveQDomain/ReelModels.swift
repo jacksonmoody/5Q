@@ -13,6 +13,7 @@ public struct PublishAttempt: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let state: PublishAttemptState
     public let chapters: [PublishChapterManifest]
+    public let endCardDurationMilliseconds: Int?
     public let leaseExpiresAt: Date
     public let expectedByteLength: Int64?
     public let checksumSHA256: String?
@@ -25,6 +26,7 @@ public struct PublishAttempt: Codable, Equatable, Identifiable, Sendable {
         id: UUID,
         state: PublishAttemptState,
         chapters: [PublishChapterManifest],
+        endCardDurationMilliseconds: Int? = nil,
         leaseExpiresAt: Date,
         expectedByteLength: Int64? = nil,
         checksumSHA256: String? = nil,
@@ -36,6 +38,7 @@ public struct PublishAttempt: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.state = state
         self.chapters = chapters
+        self.endCardDurationMilliseconds = endCardDurationMilliseconds
         self.leaseExpiresAt = leaseExpiresAt
         self.expectedByteLength = expectedByteLength
         self.checksumSHA256 = checksumSHA256
@@ -47,6 +50,7 @@ public struct PublishAttempt: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, state, chapters, leaseExpiresAt, expectedByteLength, errorCode, createdAt, updatedAt
+        case endCardDurationMilliseconds = "endCardDurationMs"
         case checksumSHA256 = "checksumSha256"
         case reelID = "reelId"
     }

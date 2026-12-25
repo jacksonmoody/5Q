@@ -29,6 +29,7 @@ public enum FiveQLimits {
     public static let maximumQuestionLength = 180
     public static let maximumChapterDurationMilliseconds = 60_000
     public static let maximumReelDurationMilliseconds = 300_000
+    public static let endCardDurationMilliseconds = 2_000
     public static let minimumTitleCardDurationMilliseconds = 2_500
     public static let maximumTitleCardDurationMilliseconds = 5_000
     public static let minimumTransitionDurationMilliseconds = 100

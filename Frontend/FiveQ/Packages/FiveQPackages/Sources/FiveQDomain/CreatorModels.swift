@@ -300,6 +300,12 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// The ending belongs to the movie, never to a question or its cover time.
+    public var renderedDurationMilliseconds: Int {
+        guard !chapters.isEmpty else { return 0 }
+        return chapters.reduce(FiveQLimits.endCardDurationMilliseconds) { $0 + $1.totalDurationMilliseconds }
+    }
+
     public func validationErrors() -> [EditRecipeValidationError] {
         var errors: [EditRecipeValidationError] = []
         if chapters.isEmpty || chapters.count > FiveQLimits.maximumQuestionsPerReel {
@@ -325,9 +331,7 @@ public struct EditRecipe: Codable, Hashable, Identifiable, Sendable {
                 errors.append(.chapterTooLong(chapter.id))
             }
         }
-        if chapters.reduce(0, { $0 + $1.totalDurationMilliseconds })
-            > FiveQLimits.maximumReelDurationMilliseconds
-        {
+        if renderedDurationMilliseconds > FiveQLimits.maximumReelDurationMilliseconds {
             errors.append(.reelTooLong)
         }
         return errors

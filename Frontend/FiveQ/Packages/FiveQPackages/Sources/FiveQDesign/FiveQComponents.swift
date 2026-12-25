@@ -104,11 +104,17 @@ public struct FiveQAvatar: View {
     private let imageURL: URL?
     private let name: String
     private let size: CGFloat
+    private let placeholderColor: Color?
 
-    public init(imageURL: URL?, name: String, size: CGFloat) {
+    public init(imageURL: URL?, name: String, size: CGFloat, placeholderColor: Color? = nil) {
         self.imageURL = imageURL
         self.name = name
         self.size = size
+        self.placeholderColor = placeholderColor
+    }
+
+    private var placeholderBackground: Color {
+        placeholderColor?.opacity(0.07) ?? FiveQColor.wash
     }
 
     public var body: some View {
@@ -123,9 +129,9 @@ public struct FiveQAvatar: View {
                     case .empty:
                         ProgressView()
                             .controlSize(size < 40 ? .mini : .small)
-                            .tint(FiveQColor.action)
+                            .tint(placeholderColor ?? FiveQColor.action)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(FiveQColor.wash)
+                            .background(placeholderBackground)
                     case .failure:
                         fallback
                     @unknown default:
@@ -147,11 +153,11 @@ public struct FiveQAvatar: View {
 
     private var fallback: some View {
         ZStack {
-            FiveQColor.wash
+            placeholderBackground
 
             Text(initials)
                 .font(.system(size: size * 0.34, weight: .semibold, design: .rounded))
-                .foregroundStyle(FiveQColor.actionPressed)
+                .foregroundStyle(placeholderColor ?? FiveQColor.actionPressed)
                 .minimumScaleFactor(0.6)
         }
     }

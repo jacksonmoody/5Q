@@ -46,6 +46,32 @@ func canceledPublishChecksRemoteOutcome() async throws {
 }
 
 @MainActor
+@Test("Replacing a legacy attempt drops its cached movie before rendering the 5Q ending")
+func replacementDiscardsLegacyRender() async throws {
+    let replacementID = UUID()
+    let fixture = try PublishRecoveryFixture(local: .failed, remote: .canceled, replacementID: replacementID)
+    let job = fixture.job
+    job.renderedRelativePath = "renders/legacy.mp4"
+    job.byteLength = 15_000
+    job.checksumSHA256 = "legacy"
+    try fixture.persistence.saveChanges()
+    fixture.coordinator.retry(job: job)
+    try await fixture.waitForPreparation()
+
+    // The source movie is deliberately absent. A later retry must start from
+    // the new attempt without picking up the old file even if this render fails.
+    #expect(job.attemptID == replacementID)
+    #expect(job.stage == .failed)
+    #expect(job.renderedRelativePath == nil)
+    #expect(job.byteLength == nil)
+    #expect(job.checksumSHA256 == nil)
+    let requests = await fixture.api.recordedRequestDetails()
+    let body = try #require(requests.last?.body)
+    let manifest = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+    #expect(manifest?["endCardDurationMs"] as? Int == FiveQLimits.endCardDurationMilliseconds)
+}
+
+@MainActor
 private struct PublishRecoveryFixture {
     let recipe: EditRecipe
     let job: PublishJobRecord
@@ -54,7 +80,7 @@ private struct PublishRecoveryFixture {
     let api: MockAPIClient
     let statusRequest: APIRequestKey
 
-    init(local: PublishJobStage, remote: PublishAttemptState) throws {
+    init(local: PublishJobStage, remote: PublishAttemptState, replacementID: UUID? = nil) throws {
         let dependencies = try AppDependencies.mock()
         persistence = dependencies.persistence
         let chapter = EditChapter(
@@ -78,18 +104,32 @@ private struct PublishRecoveryFixture {
             chapters: [PublishChapterManifest(position: 1, chapter: chapter)],
             leaseExpiresAt: .now.addingTimeInterval(60), createdAt: .now, updatedAt: .now
         )
-        api = try MockAPIClient(fixtures: [MockAPIFixture(for: request, response: attempt)])
+        var fixtures = try [MockAPIFixture(for: request, response: attempt)]
+        if let replacementID {
+            let create = APIRequest<PublishAttempt>(method: .post, path: "/reel-publish-attempts")
+            let replacement = PublishAttempt(
+                id: replacementID, state: .waitingForUpload, chapters: attempt.chapters,
+                endCardDurationMilliseconds: FiveQLimits.endCardDurationMilliseconds,
+                leaseExpiresAt: .now.addingTimeInterval(60), createdAt: .now, updatedAt: .now
+            )
+            fixtures.append(try MockAPIFixture(for: create, response: replacement))
+        }
+        api = MockAPIClient(fixtures: fixtures)
         statusRequest = request.key
         coordinator = PublishCoordinator(dependencies: dependencies, repository: RESTRepository(api: api))
         coordinator.displayJob(for: recipe.id)
     }
 
-    func verifyReconciliation(expected: PublishJobStage) async throws {
+    func waitForPreparation() async throws {
         for _ in 0 ..< 500 {
             if !coordinator.isPreparing { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!coordinator.isPreparing)
+    }
+
+    func verifyReconciliation(expected: PublishJobStage) async throws {
+        try await waitForPreparation()
         #expect(coordinator.stage == expected)
         #expect(coordinator.progressFraction == 1)
         #expect(coordinator.isLocked)

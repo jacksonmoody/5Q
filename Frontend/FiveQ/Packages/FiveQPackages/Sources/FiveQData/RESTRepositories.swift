@@ -428,6 +428,7 @@ private struct CommentInput: Encodable, Sendable {
 
 private struct PublishAttemptInput: Encodable, Sendable {
     let chapters: [PublishChapterManifest]
+    let endCardDurationMs = FiveQLimits.endCardDurationMilliseconds
 }
 
 private struct UploadInput: Encodable, Sendable {

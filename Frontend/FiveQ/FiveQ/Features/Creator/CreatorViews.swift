@@ -247,8 +247,9 @@ final class CreatorModel {
             if isTemporary { try? FileManager.default.removeItem(at: url) }
         }
         let imported = try await dependencies.videoImporter.importVideo(from: url)
+        let current = recipe
         let saved = updateChapter(id: chapterID) { chapter in
-            let allowed = chapter.recordingLimitMilliseconds
+            let allowed = current.recordingLimit(for: chapter)
             chapter.clip = ClipEdit(
                 source: imported.reference,
                 trimEndMilliseconds: min(imported.durationMilliseconds, allowed),
@@ -319,7 +320,8 @@ struct AnswerQuestionLabel: View {
             FiveQAvatar(
                 imageURL: asker.avatarURL,
                 name: asker.displayName,
-                size: 38
+                size: 38,
+                placeholderColor: FiveQColor.ink
             )
             VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                 Text(text)
@@ -328,7 +330,7 @@ struct AnswerQuestionLabel: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text("@\(asker.handle)")
                     .font(.caption)
-                    .foregroundStyle(FiveQColor.secondary)
+                    .foregroundStyle(FiveQColor.ink)
             }
             Spacer()
             if isDeclining {
@@ -336,7 +338,7 @@ struct AnswerQuestionLabel: View {
             } else {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(isSelected ? FiveQColor.action : FiveQColor.secondary)
+                    .foregroundStyle(FiveQColor.ink)
             }
         }
     }
@@ -501,9 +503,10 @@ struct CreatorView: View {
                 Text("\(model.selectedQuestionIDs.count) of \(FiveQLimits.maximumQuestionsPerReel)")
                     .font(.caption.weight(.semibold))
                     .fixedSize()
-                    .foregroundStyle(FiveQColor.action)
+                    .foregroundStyle(FiveQColor.ink)
             }
             .padding(.vertical, FiveQSpacing.xSmall)
+            .fiveQListRow()
             ForEach(model.availableQuestions) { question in
                 let isSelected = model.selectedQuestionIDs.contains(question.id)
                 let isDeclining = model.decliningQuestionIDs.contains(question.id)
@@ -520,7 +523,7 @@ struct CreatorView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isDeclining)
-                .fiveQListRow(emphasis: isSelected)
+                .fiveQListRow()
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
                 .accessibilityIdentifier("answer.question.\(question.id.uuidString)")
                 .accessibilityHint("Double tap to \(isSelected ? "remove" : "add") this question.")
@@ -623,7 +626,7 @@ private struct AnswerRecordingView: View {
                         askerHandle: chapter.asker.handle,
                         position: position,
                         total: model.recipe.chapters.count,
-                        limitMilliseconds: chapter.recordingLimitMilliseconds
+                        limitMilliseconds: model.recipe.recordingLimit(for: chapter)
                     ),
                     notice: importMessage
                 ) { url in
@@ -820,10 +823,15 @@ struct TransferMovie: Transferable {
     }
 }
 
-extension EditChapter {
-    var recordingLimitMilliseconds: Int {
-        FiveQLimits.maximumChapterDurationMilliseconds
-            - titleCardDurationMilliseconds - transitionDurationMilliseconds
+extension EditRecipe {
+    func chapterLimit(for chapter: EditChapter) -> Int {
+        let otherTime = renderedDurationMilliseconds - chapter.totalDurationMilliseconds
+        return min(FiveQLimits.maximumChapterDurationMilliseconds,
+                   FiveQLimits.maximumReelDurationMilliseconds - otherTime)
+    }
+
+    func recordingLimit(for chapter: EditChapter) -> Int {
+        chapterLimit(for: chapter) - chapter.titleCardDurationMilliseconds - chapter.transitionDurationMilliseconds
     }
 }
 
