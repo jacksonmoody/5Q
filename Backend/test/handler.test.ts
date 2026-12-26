@@ -18,6 +18,7 @@ import {
   handleRequest,
   type HandlerDependencies,
 } from "../src/handler.js";
+import { DomainError } from "../src/errors.js";
 import { contactLookupToken, contactNameHash } from "../src/security.js";
 
 function event(routeKey: string): APIGatewayProxyEventV2 {
@@ -84,6 +85,73 @@ test("a publish request over ten minutes explains the total budget before reserv
   assert.equal(error.code, "validation_failed");
   assert.match(error.message, /10 minutes.*5Q ending/u);
   assert.deepEqual(error.fieldErrors["chapters"], [error.message]);
+});
+
+test("part signing uses the authenticated attempt, never a supplied key", async () => {
+  const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
+  const part = { index: 1, byteLength: 123, checksumSha256: "a".repeat(64) };
+  const route = "POST /v1/reel-publish-attempts/{id}/parts";
+  let authorized = false;
+  const dependencies = {
+    publication: {
+      authorizePart: async (subject: string, attempt: string, input: unknown) => {
+        assert.equal(subject, "cognito-subject");
+        assert.equal(attempt, id);
+        assert.deepEqual(input, part);
+        authorized = true;
+      },
+    },
+    uploadSigner: {
+      sign: async (key: string) => {
+        assert.ok(authorized);
+        assert.equal(key, `incoming/${id}/parts/1-${part.checksumSha256}.part`);
+        return { method: "PUT" };
+      },
+    },
+  } as unknown as HandlerDependencies;
+  const response = await handleRequest(engagementEvent(route, id.toUpperCase(), {
+    ...part, key: "published/other.mp4",
+  }), dependencies);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(JSON.parse(response.body!), { upload: { method: "PUT" } });
+});
+
+test("only a complete, frozen render wakes validation, including after a lost response", async () => {
+  const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
+  const route = "POST /v1/reel-publish-attempts/{id}/complete";
+  const file = { byteLength: 123, checksumSha256: "a".repeat(64) };
+  const request = { ...file, parts: [{ ...file, index: 0 }] };
+  const attempt = { id, state: "waitingForUpload", expectedByteLength: 123, checksumSha256: file.checksumSha256 };
+  let frozen = false;
+  let written = 0;
+  const dependencies = {
+    publication: {
+      freezeUpload: async (subject: string, attemptId: string, input: unknown) => {
+        assert.equal(subject, "cognito-subject");
+        assert.equal(attemptId, id);
+        if (frozen) throw new DomainError(409, "publish_attempt_not_waiting", "Already validating");
+        assert.deepEqual(input, request);
+        frozen = true;
+        return { attempt, incomingKey: "incoming/attempt/frozen.mp4" };
+      },
+      getAttempt: async () => ({ ...attempt, state: "validating" }),
+    },
+    uploadSigner: {
+      complete: async (key: string, body: unknown) => {
+        assert.ok(frozen);
+        assert.equal(key, "incoming/attempt/frozen.mp4");
+        assert.deepEqual(body, request);
+        written += 1;
+      },
+    },
+  } as unknown as HandlerDependencies;
+  const call = (fields = {}) => handleRequest(engagementEvent(route, id, { ...request, ...fields }), dependencies);
+  assert.equal((await call({ byteLength: 124 })).statusCode, 422);
+  assert.equal(frozen, false);
+  assert.deepEqual(JSON.parse((await call()).body!), { attempt });
+  assert.equal(JSON.parse((await call()).body!).attempt.state, "validating");
+  assert.equal((await call({ checksumSha256: "b".repeat(64) })).statusCode, 409);
+  assert.equal(written, 1);
 });
 
 test("iOS reel IDs retain the published object's exact case through playback and retry", async () => {

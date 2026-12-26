@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getSignedCookies } from "@aws-sdk/cloudfront-signer";
 import {
   CreatePlatformEndpointCommand,
@@ -11,10 +12,12 @@ import {
   DeleteObjectCommand,
   PutObjectCommand,
   S3Client,
+  S3ServiceException,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { avatarUploadTarget, ownedAvatarKey } from "./avatar.js";
 import type {
+  CompleteUploadRequest,
   CreateAvatarUploadRequest,
   CreateUploadRequest,
 } from "./contracts.js";
@@ -36,6 +39,28 @@ export class ChecksumBoundUploadSigner {
     >,
     private readonly client = new S3Client({}),
   ) {}
+
+  // Only the API can write this sidecar, and only after freezeUpload has
+  // reserved the final byte count. Its creation wakes the existing validator.
+  public async complete(incomingKey: string, request: CompleteUploadRequest): Promise<void> {
+    const body = Buffer.from(JSON.stringify(request));
+    try {
+      await this.client.send(new PutObjectCommand({
+        Bucket: this.config.mediaBucketName,
+        Key: `${incomingKey}.parts`,
+        Body: body,
+        ContentType: "application/json",
+        ChecksumSHA256: createHash("sha256").update(body).digest("base64"),
+        IfNoneMatch: "*",
+        ServerSideEncryption: "AES256",
+      }));
+    } catch (error) {
+      // The first completion may have succeeded even if its response was lost.
+      if (!(error instanceof S3ServiceException && error.$metadata.httpStatusCode === 412)) {
+        throw error;
+      }
+    }
+  }
 
   public async sign(
     key: string,

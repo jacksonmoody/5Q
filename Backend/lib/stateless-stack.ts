@@ -540,11 +540,13 @@ export class StatelessStack extends Stack {
       actions: ["s3:DeleteObjectVersion"],
       resources: [mediaBucket.arnForObjects("published/*")],
     }));
-    mediaBucket.addEventNotification(
-      EventType.OBJECT_CREATED,
-      new LambdaDestination(validatorFunction),
-      { prefix: "incoming/", suffix: ".mp4" },
-    );
+    for (const suffix of [".mp4", ".mp4.parts"]) {
+      mediaBucket.addEventNotification(
+        EventType.OBJECT_CREATED,
+        new LambdaDestination(validatorFunction),
+        { prefix: "incoming/", suffix },
+      );
+    }
     acknowledgeGranular(
       this,
       "AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]",
@@ -606,6 +608,8 @@ export class StatelessStack extends Stack {
     addRoute("/v1/reel-publish-attempts/{id}/retry", [HttpMethod.POST]);
     addRoute("/v1/reel-publish-attempts/{id}/cancel", [HttpMethod.POST]);
     addRoute("/v1/reel-publish-attempts/{id}/upload", [HttpMethod.POST]);
+    addRoute("/v1/reel-publish-attempts/{id}/parts", [HttpMethod.POST]);
+    addRoute("/v1/reel-publish-attempts/{id}/complete", [HttpMethod.POST]);
     addRoute("/v1/reels/{id}", [HttpMethod.GET]);
     addRoute("/v1/reels/{id}/like", [HttpMethod.PUT, HttpMethod.DELETE]);
     addRoute("/v1/reels/{id}/comments", [HttpMethod.GET, HttpMethod.POST]);

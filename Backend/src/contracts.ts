@@ -276,10 +276,43 @@ export const publishAttemptSchema = createPublishAttemptRequestSchema.safeExtend
   updatedAt: timestampSchema,
 });
 
+const maximumReelBytes = 500 * 1_024 * 1_024;
 export const createUploadRequestSchema = z.object({
-  byteLength: z.number().int().positive().max(500 * 1_024 * 1_024),
+  byteLength: z.number().int().positive().max(maximumReelBytes),
   checksumSha256: checksumSha256Schema,
 });
+
+// Start the transfer early. Larger subsequent chunks keep request overhead low.
+const firstPartBytes = 1_024 * 1_024;
+const subsequentPartBytes = 4 * firstPartBytes;
+const maximumPartCount = 1 + Math.ceil((maximumReelBytes - firstPartBytes) / subsequentPartBytes);
+
+export function uploadPartOffset(index: number): number {
+  return index === 0 ? 0 : firstPartBytes + (index - 1) * subsequentPartBytes;
+}
+
+export const uploadPartSchema = createUploadRequestSchema.extend({
+  index: z.number().int().min(0).max(maximumPartCount - 1),
+}).refine(({ index, byteLength }) =>
+  byteLength <= (index === 0 ? firstPartBytes : subsequentPartBytes)
+    && uploadPartOffset(index) + byteLength <= maximumReelBytes,
+{ message: "Invalid part size", path: ["byteLength"] });
+
+export const completeUploadRequestSchema = createUploadRequestSchema.extend({
+  parts: z.array(uploadPartSchema).min(1).max(maximumPartCount),
+}).refine(({ parts, byteLength }) =>
+  parts.every((part, index) => part.index === index
+    && uploadPartOffset(index) + part.byteLength === (
+      index === parts.length - 1 ? byteLength : uploadPartOffset(index + 1)
+    )),
+{ message: "Parts must cover the entire video in order with no gaps", path: ["parts"] });
+
+export type UploadPart = z.infer<typeof uploadPartSchema>;
+export type CompleteUploadRequest = z.infer<typeof completeUploadRequestSchema>;
+
+export function uploadPartKey(attemptId: string, part: UploadPart): string {
+  return `incoming/${attemptId}/parts/${part.index}-${part.checksumSha256}.part`;
+}
 
 export const createAvatarUploadRequestSchema = z.object({
   byteLength: z.number().int().positive().max(1 * 1_024 * 1_024),

@@ -5,6 +5,7 @@ import type {
 } from "aws-lambda";
 import { z, ZodError } from "zod";
 import {
+  completeUploadRequestSchema,
   contactMatchesRequestSchema,
   createAvatarUploadRequestSchema,
   createCommentRequestSchema,
@@ -19,6 +20,8 @@ import {
   pageQuerySchema,
   playbackSessionRequestSchema,
   profileSearchQuerySchema,
+  uploadPartKey,
+  uploadPartSchema,
   upsertProfileRequestSchema,
   uuidSchema,
 } from "./contracts.js";
@@ -80,6 +83,8 @@ const knownRoutes = new Set([
   "POST /v1/reel-publish-attempts/{id}/retry",
   "POST /v1/reel-publish-attempts/{id}/cancel",
   "POST /v1/reel-publish-attempts/{id}/upload",
+  "POST /v1/reel-publish-attempts/{id}/parts",
+  "POST /v1/reel-publish-attempts/{id}/complete",
   "GET /v1/reels/{id}",
   "PUT /v1/reels/{id}/like",
   "DELETE /v1/reels/{id}/like",
@@ -498,6 +503,33 @@ async function dispatch(
       statusCode: 200,
       value: await dependencies.publication.cancelAttempt(authenticatedSubject, pathId(event, "id")),
     };
+  }
+  if (route === "POST /v1/reel-publish-attempts/{id}/parts") {
+    const id = pathId(event, "id");
+    const part = uploadPartSchema.parse(body(event));
+    await dependencies.publication.authorizePart(authenticatedSubject, id, part);
+    const upload = await dependencies.uploadSigner.sign(uploadPartKey(id, part), part);
+    return { statusCode: 200, value: { upload } };
+  }
+  if (route === "POST /v1/reel-publish-attempts/{id}/complete") {
+    const id = pathId(event, "id");
+    const request = completeUploadRequestSchema.parse(body(event));
+    try {
+      const frozen = await dependencies.publication.freezeUpload(authenticatedSubject, id, request);
+      await dependencies.uploadSigner.complete(frozen.incomingKey, request);
+      return { statusCode: 200, value: { attempt: frozen.attempt } };
+    } catch (error) {
+      // A repeated completion can arrive after validation has already started.
+      if (error instanceof DomainError && error.code === "publish_attempt_not_waiting") {
+        const attempt = await dependencies.publication.getAttempt(authenticatedSubject, id);
+        if ((attempt.state === "validating" || attempt.state === "succeeded")
+          && attempt.checksumSha256 === request.checksumSha256
+          && attempt.expectedByteLength === request.byteLength) {
+          return { statusCode: 200, value: { attempt } };
+        }
+      }
+      throw error;
+    }
   }
   if (route === "POST /v1/reel-publish-attempts/{id}/upload") {
     const request = createUploadRequestSchema.parse(body(event));

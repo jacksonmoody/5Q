@@ -111,6 +111,49 @@ test("a pre-update iOS manifest replays after normalization but other edits stil
   );
 });
 
+test("part signing requires an active owner and a live waiting attempt within budget", async () => {
+  const database = new ScriptedDatabase((sql, parameters) => {
+    assert.match(sql, /p\.id = a\.creator_id/u);
+    assert.match(sql, /p\.cognito_sub = :subject AND p\.account_state = 'active'/u);
+    assert.match(sql, /a\.state = 'waitingForUpload' AND a\.lease_expires_at > now\(\)/u);
+    assert.equal(parameters["attemptId"], attemptId);
+    assert.equal(parameters["partEnd"], 1_048_576 + 123);
+    return parameters["subject"] === "owner" ? [{ id: attemptId }] : [];
+  });
+  const repository = new PublicationRepository(database, config);
+  const part = { index: 1, byteLength: 123, checksumSha256: "a".repeat(64) };
+  await repository.authorizePart("owner", attemptId, part);
+  await assert.rejects(repository.authorizePart("other", attemptId, part), {
+    code: "publish_attempt_not_waiting",
+  });
+  await assert.rejects(repository.authorizePart("owner", attemptId, { ...part, index: 126 }), {
+    code: "reel_too_large",
+  });
+});
+
+test("a completed part manifest and a fallback full upload cannot compete for validation", async () => {
+  const key = `incoming/${attemptId}/upload.mp4`;
+  const database = new ScriptedDatabase((sql, parameters) => {
+    if (sql.includes("INSERT INTO app.media_event_dedup")) {
+      assert.equal(parameters["objectKey"], key + ".parts");
+      return [{ id: eventId }];
+    }
+    if (sql.includes("FROM app.publish_attempts")) {
+      assert.equal(parameters["objectKey"], key);
+      return [{ state: "validating", incomingObjectVersion: "legacy-version" }];
+    }
+    assert.match(sql, /other_source_claimed/u);
+    return [];
+  });
+  const repository = new PublicationRepository(database, config);
+  assert.equal(await repository.claimValidationEvent({
+    bucketName: "fiveq-test-media",
+    objectKey: key + ".parts",
+    objectVersion: "manifest-version",
+    sequencer: "001",
+  }), null);
+});
+
 test("an unexpired validation claim is exclusive and asks Lambda to retry", async () => {
   const database = new ScriptedDatabase((sql) => {
     if (sql.includes("INSERT INTO app.media_event_dedup")) return [];

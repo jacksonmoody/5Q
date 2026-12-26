@@ -298,6 +298,9 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
     "GET /v1/profiles/{id}/following",
     "GET /v1/questions/answerable",
     "POST /v1/questions/{id}/decline",
+    "POST /v1/reel-publish-attempts/{id}/parts",
+    "POST /v1/reel-publish-attempts/{id}/complete",
+    "POST /v1/reel-publish-attempts/{id}/upload",
     "PUT /v1/reels/{id}/like",
     "DELETE /v1/reels/{id}/like",
     "GET /v1/reels/{id}/comments",
@@ -387,6 +390,10 @@ test("stateless stack uses a protected HTTP API and Node.js 24 arm64", () => {
     },
   });
   const renderedTemplate = JSON.stringify(template.toJSON());
+  for (const suffix of [".mp4", ".mp4.parts"]) {
+    assert.ok(renderedTemplate.includes(`"Value":"${suffix}"`));
+  }
+  assert.ok(!renderedTemplate.includes('"Value":".part"'));
   assert.match(renderedTemplate, /avatars\/\*/u);
   assert.match(renderedTemplate, /s3:PutObject/u);
   assert.match(renderedTemplate, /s3:DeleteObject/u);

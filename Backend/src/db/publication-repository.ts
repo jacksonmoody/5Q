@@ -3,9 +3,11 @@ import {
   createPublishAttemptRequestSchema,
   manifestDurationMs,
   publishAttemptSchema,
+  uploadPartOffset,
   type CreatePublishAttemptRequest,
   type CreateUploadRequest,
   type PublishAttempt,
+  type UploadPart,
 } from "../contracts.js";
 import { DomainError, ValidationClaimBusyError } from "../errors.js";
 import { deterministicReelId } from "../ids.js";
@@ -547,6 +549,28 @@ export class PublicationRepository {
     return this.attemptForCreator(creatorId, attemptId);
   }
 
+  // A read only lease check avoids locking the attempt or rewriting the
+  // question reservations on every chunk. Completion rechecks both under lock.
+  public async authorizePart(subject: string, attemptId: string, part: UploadPart): Promise<void> {
+    const end = uploadPartOffset(part.index) + part.byteLength;
+    if (end > this.config.maxReelBytes) {
+      throw new DomainError(413, "reel_too_large", "The part exceeds the video upload limit.");
+    }
+    const rows = await this.database.query<Row>(`
+      SELECT a.id::text AS "id"
+      FROM app.publish_attempts a
+      JOIN app.profiles p ON p.id = a.creator_id
+      WHERE a.id = CAST(:attemptId AS uuid)
+        AND p.cognito_sub = :subject AND p.account_state = 'active'
+        AND p.handle IS NOT NULL AND p.display_name IS NOT NULL
+        AND a.state = 'waitingForUpload' AND a.lease_expires_at > now()
+        AND (a.expected_byte_length IS NULL OR a.expected_byte_length >= :partEnd)
+    `, { attemptId, subject, partEnd: end }, { retryTransient: true });
+    if (rows.length === 0) {
+      throw new DomainError(409, "publish_attempt_not_waiting", "This attempt cannot accept upload parts.");
+    }
+  }
+
   public async freezeUpload(
     subject: string,
     attemptId: string,
@@ -716,11 +740,12 @@ export class PublicationRepository {
         SELECT id::text AS "id", creator_id::text AS "creatorId", manifest,
                expected_byte_length AS "expectedByteLength",
                checksum_sha256 AS "checksumSha256", incoming_key AS "incomingKey",
+               incoming_object_version AS "incomingObjectVersion",
                lease_expires_at AS "leaseExpiresAt", state
         FROM app.publish_attempts
         WHERE incoming_key = :objectKey
         FOR UPDATE
-      `, { objectKey: input.objectKey });
+      `, { objectKey: input.objectKey.replace(/\.mp4\.parts$/u, ".mp4") });
       const row = rows[0];
       if (row === undefined) {
         await transaction.query(`
@@ -730,6 +755,16 @@ export class PublicationRepository {
         return;
       }
       const state = requiredString(row, "state");
+      // A client recovering from a lost completion response can still send
+      // the legacy MP4. Only the first source may validate this attempt.
+      if (state === "validating" && nullableString(row, "incomingObjectVersion") !== input.objectVersion) {
+        await transaction.query(`
+          UPDATE app.media_event_dedup SET
+            outcome = 'failed', error_code = 'other_source_claimed', completed_at = now()
+          WHERE id = CAST(:eventId AS uuid)
+        `, { eventId });
+        return;
+      }
       const leaseExpiresAt = requiredString(row, "leaseExpiresAt");
       if (
         (state !== "waitingForUpload" && state !== "validating")

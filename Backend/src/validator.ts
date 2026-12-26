@@ -8,13 +8,14 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import type { S3Event, S3Handler, S3EventRecord } from "aws-lambda";
 import { PushNotifier } from "./aws-services.js";
 import { DataApiDatabase } from "./db/data-api.js";
 import { PublicationRepository } from "./db/publication-repository.js";
-import { FiveQRepository } from "./db/repository.js";
+import { FiveQRepository, type ValidatorAttempt } from "./db/repository.js";
 import { DomainError } from "./errors.js";
 import { deterministicReelId } from "./ids.js";
 import {
@@ -23,6 +24,7 @@ import {
   reelCoverFrameMs,
 } from "./media-validation.js";
 import { runtimeConfig } from "./runtime-config.js";
+import { assembleUpload } from "./staged-upload.js";
 
 const s3 = new S3Client({});
 
@@ -55,7 +57,7 @@ export function promotedVersionAction(reconciliation: {
 export function requirePromotedVersionId(versionId: string | undefined): string {
   if (versionId === undefined || versionId.length === 0) {
     throw new Error(
-      "CopyObject did not return an owned object version; retry without adopting the current key.",
+      "Promotion did not return an owned object version; retry without adopting the current key.",
     );
   }
   return versionId;
@@ -145,7 +147,28 @@ async function downloadExactVersion(
   objectKey: string,
   objectVersion: string,
   filePath: string,
+  attempt: ValidatorAttempt,
 ): Promise<void> {
+  const head = await s3.send(new HeadObjectCommand({
+    Bucket: bucketName,
+    Key: objectKey,
+    VersionId: objectVersion,
+    ChecksumMode: "ENABLED",
+  }));
+  const checksumHex = head.ChecksumSHA256 === undefined
+    ? null
+    : Buffer.from(head.ChecksumSHA256, "base64").toString("hex");
+  if (
+    head.ContentLength !== attempt.expectedByteLength
+    || checksumHex !== attempt.checksumSha256
+    || head.ContentType !== "video/mp4"
+    || head.ServerSideEncryption !== "AES256"
+  ) {
+    throw new MediaValidationError(
+      "object_manifest_mismatch",
+      "The uploaded object does not match the frozen upload manifest.",
+    );
+  }
   const output = await s3.send(new GetObjectCommand({
     Bucket: bucketName,
     Key: objectKey,
@@ -199,27 +222,12 @@ async function processRecord(
   let promotedKey: string | undefined;
   let promotedVersionId: string | undefined;
   try {
-    const head = await s3.send(new HeadObjectCommand({
-      Bucket: bucketName,
-      Key: objectKey,
-      VersionId: objectVersion,
-      ChecksumMode: "ENABLED",
-    }));
-    const checksumHex = head.ChecksumSHA256 === undefined
-      ? null
-      : Buffer.from(head.ChecksumSHA256, "base64").toString("hex");
-    if (
-      head.ContentLength !== attempt.expectedByteLength
-      || checksumHex !== attempt.checksumSha256
-      || head.ContentType !== "video/mp4"
-      || head.ServerSideEncryption !== "AES256"
-    ) {
-      throw new MediaValidationError(
-        "object_manifest_mismatch",
-        "The uploaded object does not match the frozen upload manifest.",
-      );
+    const staged = objectKey.endsWith(".mp4.parts");
+    if (staged) {
+      await assembleUpload(s3, bucketName, objectVersion, attempt, temporaryPath);
+    } else {
+      await downloadExactVersion(bucketName, objectKey, objectVersion, temporaryPath, attempt);
     }
-    await downloadExactVersion(bucketName, objectKey, objectVersion, temporaryPath);
     if (await fileSha256(temporaryPath) !== attempt.checksumSha256) {
       throw new MediaValidationError("checksum_mismatch", "The downloaded media checksum differs.");
     }
@@ -235,16 +243,31 @@ async function processRecord(
     const reelId = deterministicReelId(attempt.id);
     const publishedKey = `published/${reelId}/${attempt.checksumSha256}.mp4`;
     promotedKey = publishedKey;
-    const copy = await s3.send(new CopyObjectCommand({
-      Bucket: bucketName,
-      Key: publishedKey,
-      CopySource: copySource(bucketName, objectKey, objectVersion),
-      ChecksumAlgorithm: "SHA256",
-      ServerSideEncryption: "AES256",
-      MetadataDirective: "COPY",
-    }));
-    promotedVersionId = requirePromotedVersionId(copy.VersionId);
-    const copiedChecksum = copy.CopyObjectResult?.ChecksumSHA256;
+    let copiedChecksum: string | undefined;
+    if (staged) {
+      const uploaded = await s3.send(new PutObjectCommand({
+        Bucket: bucketName,
+        Key: publishedKey,
+        Body: createReadStream(temporaryPath),
+        ContentType: "video/mp4",
+        ContentLength: attempt.expectedByteLength,
+        ChecksumSHA256: Buffer.from(attempt.checksumSha256, "hex").toString("base64"),
+        ServerSideEncryption: "AES256",
+      }));
+      promotedVersionId = requirePromotedVersionId(uploaded.VersionId);
+      copiedChecksum = uploaded.ChecksumSHA256;
+    } else {
+      const copy = await s3.send(new CopyObjectCommand({
+        Bucket: bucketName,
+        Key: publishedKey,
+        CopySource: copySource(bucketName, objectKey, objectVersion),
+        ChecksumAlgorithm: "SHA256",
+        ServerSideEncryption: "AES256",
+        MetadataDirective: "COPY",
+      }));
+      promotedVersionId = requirePromotedVersionId(copy.VersionId);
+      copiedChecksum = copy.CopyObjectResult?.ChecksumSHA256;
+    }
     if (
       copiedChecksum !== undefined
       && Buffer.from(copiedChecksum, "base64").toString("hex") !== attempt.checksumSha256
