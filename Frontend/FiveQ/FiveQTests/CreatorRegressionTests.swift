@@ -61,9 +61,10 @@ func publishRetryReusesRenderedMovie() async throws {
     let inspection = try await MediaFileInspector().inspectMP4(at: movie)
     let duration = try await AVURLAsset(url: movie).load(.duration)
     #expect(abs(duration.seconds * 1_000 - Double(recipe.renderedDurationMilliseconds)) < 100)
+    let create = APIRequestKey(method: .post, path: "/reel-publish-attempts")
     let upload = APIRequestKey(method: .post, path: path + "/upload")
     let firstRequests = await api.recordedRequests()
-    try #require(firstRequests.last == upload)
+    try #require(firstRequests == [create, upload])
 
     // A second render is now impossible. Reopening must use the stored MP4.
     try FileManager.default.removeItem(at: source)
@@ -71,6 +72,10 @@ func publishRetryReusesRenderedMovie() async throws {
     coordinator.retry(job: job)
     try await waitForPreparation()
     let requests = await api.recordedRequestDetails()
+    // Only the retry renews the original reservation before checking the saved file.
+    let check = APIRequestKey(method: .get, path: path)
+    let renew = APIRequestKey(method: .post, path: path + "/renew")
+    #expect(requests.map(\.key) == [create, upload, check, renew, upload])
     let uploads = requests.filter { $0.key == upload }
     try #require(uploads.count == 2)
     for request in uploads {
@@ -310,6 +315,62 @@ func publishingHidesQuestionsUntilOutcome() async throws {
     #expect(another.activePublications.isEmpty)
     #expect(store.publications.results.map(\.succeeded) == [true])
     #expect(store.scoped(to: UUID()).publications.results.isEmpty)
+}
+
+@MainActor
+@Test("Upload progress is throttled per job without delaying completion, failure or retry")
+func uploadProgressThrottlesPerJob() async throws {
+    let dependencies = try AppDependencies.mock()
+    let store = dependencies.persistence
+    let lifecycle = PublishLifecycleController(dependencies: dependencies)
+    let start = ContinuousClock().now
+    func makeJob() async throws -> PublishJobRecord {
+        let recipe = EditRecipe()
+        try store.save(recipe: recipe)
+        let job = try store.createPublishJob(recipeID: recipe.id)
+        let attempt = try await dependencies.repository.createAttempt(chapters: [], idempotencyKey: job.id)
+        job.attemptID = attempt.id
+        job.stage = .uploading
+        try store.saveChanges()
+        return job
+    }
+    func progress(_ job: PublishJobRecord, _ sent: Int64, at milliseconds: Int) async {
+        await lifecycle.handle(
+            .progress(publishJobID: job.id, bytesSent: sent, bytesExpected: 100),
+            now: start.advanced(by: .milliseconds(milliseconds))
+        )
+    }
+
+    let first = try await makeJob()
+    let second = try await makeJob()
+    await progress(first, 10, at: 0)
+    let saved = first.updatedAt
+    await progress(first, 25, at: 100)
+    await progress(second, 35, at: 100)
+    #expect(first.progressFraction == 0.1)
+    #expect(first.updatedAt == saved)
+    #expect(second.progressFraction == 0.35)
+    await progress(first, 50, at: 250)
+    await progress(first, 30, at: 510)
+    #expect(first.progressFraction == 0.5)
+    await progress(first, 75, at: 520)
+    #expect(first.progressFraction == 0.75)
+    await progress(first, 100, at: 530)
+    #expect(first.progressFraction == 1)
+    await lifecycle.handle(.succeeded(publishJobID: first.id, statusCode: 200))
+    #expect(first.stage == .validating)
+    await progress(first, 20, at: 900)
+    #expect(first.stage == .validating)
+    #expect(first.progressFraction == 1)
+
+    await lifecycle.handle(.failed(publishJobID: second.id, statusCode: 503, transportErrorCode: nil))
+    #expect(second.stage == .failed)
+    #expect(second.lastErrorCode == "http_503")
+    second.stage = .uploading
+    await lifecycle.handle(.queued(publishJobID: second.id, taskIdentifier: 2))
+    #expect(second.progressFraction == 0)
+    await progress(second, 5, at: 120)
+    #expect(second.progressFraction == 0.05)
 }
 
 @MainActor

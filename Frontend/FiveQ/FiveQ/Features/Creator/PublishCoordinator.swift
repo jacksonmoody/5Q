@@ -249,8 +249,8 @@ final class PublishCoordinator {
                     } catch is CancellationError {
                         return
                     } catch {
-                        // A later explicit renewal and the durable recovery
-                        // path reconcile transient network failures.
+                        // The next heartbeat or upload request can still
+                        // extend an active lease after a transient failure.
                     }
                 }
             }
@@ -264,8 +264,8 @@ final class PublishCoordinator {
             exportLeaseRenewalTask = nil
 
             try Task.checkCancellation()
-            _ = try await repository.renewAttempt(id: attempt.id)
-            try Task.checkCancellation()
+            // Creating the upload checks the lease and extends the attempt
+            // and all its question reservations in one transaction.
             let upload = try await repository.createUpload(
                 attemptID: attempt.id,
                 byteLength: prepared.byteLength,

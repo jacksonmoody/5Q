@@ -9,6 +9,7 @@ final class PublishLifecycleController {
     private let dependencies: AppDependencies
     private var lastUploadLeaseRenewalByJob: [UUID: Date] = [:]
     private var lastOrphanedUploadRecoveryByJob: [UUID: Date] = [:]
+    private var lastProgressByJob: [UUID: ContinuousClock.Instant] = [:]
     private let uploadLeaseRenewalInterval: TimeInterval = 5 * 60
     private let orphanedUploadRecoveryInterval: TimeInterval = 60
 
@@ -61,10 +62,9 @@ final class PublishLifecycleController {
                     // A delegate completion or cancellation can arrive while
                     // renewing. Never roll a newer phase back to uploading.
                     guard job.stage == .uploading, !Task.isCancelled else { continue }
-                    let fraction = snapshot.bytesExpected > 0
-                        ? Double(snapshot.bytesSent) / Double(snapshot.bytesExpected)
-                        : job.progressFraction
-                    update(job, stage: .uploading, fraction: fraction)
+                    recordProgress(
+                        job, sent: snapshot.bytesSent, expected: snapshot.bytesExpected, now: ContinuousClock().now
+                    )
                 } else {
                     lastUploadLeaseRenewalByJob.removeValue(forKey: job.id)
                     await reconcileServerState(for: job)
@@ -163,13 +163,20 @@ final class PublishLifecycleController {
         }
     }
 
-    func handle(_ event: BackgroundUploadEvent) async {
+    func handle(_ event: BackgroundUploadEvent, now: ContinuousClock.Instant = ContinuousClock().now) async {
         let jobID: UUID
         switch event {
+        case .progress(let id, let sent, let expected):
+            // Throttle before fetching SwiftData records. Always accept the
+            // last byte and process status changes immediately.
+            guard sent > 0, expected > 0 else { return }
+            if sent < expected, let last = lastProgressByJob[id],
+               last.duration(to: now) < .milliseconds(250) { return }
+            jobID = id
         case .queued(let id, _),
-             .progress(let id, _, _),
              .succeeded(let id, _),
              .failed(let id, _, _):
+            lastProgressByJob[id] = nil
             jobID = id
         }
         guard let job = try? dependencies.persistence.publishJobs().first(where: { $0.id == jobID }) else {
@@ -180,13 +187,9 @@ final class PublishLifecycleController {
         guard job.stage == .uploading else { return }
         switch event {
         case .queued:
-            update(job, stage: .uploading, fraction: 0)
+            if job.progressFraction != 0 { update(job, stage: .uploading, fraction: 0) }
         case .progress(_, let sent, let expected):
-            update(
-                job,
-                stage: .uploading,
-                fraction: expected > 0 ? Double(sent) / Double(expected) : job.progressFraction
-            )
+            recordProgress(job, sent: sent, expected: expected, now: now)
         case .succeeded:
             lastOrphanedUploadRecoveryByJob.removeValue(forKey: job.id)
             update(job, stage: .validating, fraction: 1)
@@ -214,6 +217,15 @@ final class PublishLifecycleController {
                 ?? "upload_failed"
             try? dependencies.persistence.saveChanges()
         }
+    }
+
+    private func recordProgress(_ job: PublishJobRecord, sent: Int64, expected: Int64, now: ContinuousClock.Instant) {
+        guard expected > 0 else { return }
+        // A recovery snapshot can predate a more recent delegate callback.
+        let fraction = min(Double(sent) / Double(expected), 1)
+        guard fraction > job.progressFraction else { return }
+        lastProgressByJob[job.id] = now
+        update(job, stage: .uploading, fraction: fraction)
     }
 
     func reconcileServerState(for job: PublishJobRecord) async {
@@ -271,6 +283,7 @@ final class PublishLifecycleController {
 
     private func update(_ job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
         let previous = job.stage
+        if stage != .uploading { lastProgressByJob[job.id] = nil }
         job.stage = stage
         job.progressFraction = min(max(fraction, 0), 1)
         job.updatedAt = .now
