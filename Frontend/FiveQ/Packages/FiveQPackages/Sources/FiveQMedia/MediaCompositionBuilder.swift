@@ -106,6 +106,7 @@ public actor MediaCompositionBuilder {
     private struct AnswerTrack {
         let video: AVMutableCompositionTrack
         let transform: CGAffineTransform
+        let size: CGSize
     }
 
     public func build(recipe: EditRecipe, includeEndCard: Bool = true) async throws -> BuiltMediaComposition {
@@ -140,11 +141,12 @@ public actor MediaCompositionBuilder {
             ) else { throw MediaCompositionError.cannotCreateCompositionTrack(chapter.id) }
             // Track matrices use a downward Y axis. Convert to Core Image's
             // upward Y axis before centering the transformed extent.
-            let transform = try await sourceVideo.load(.preferredTransform)
+            let (transform, size) = try await sourceVideo.load(.preferredTransform, .naturalSize)
             let flipY = CGAffineTransform(scaleX: 1, y: -1)
             videoTracks.append(AnswerTrack(
                 video: compositionVideo,
-                transform: flipY.concatenating(transform).concatenating(flipY)
+                transform: flipY.concatenating(transform).concatenating(flipY),
+                size: size
             ))
             do {
                 try appendHeldTitleFrame(
@@ -332,7 +334,8 @@ public actor MediaCompositionBuilder {
         let overlays = try Self.makeOverlays(
             recipe: recipe, timeline: timeline, canvas: canvas, renderDuration: renderDuration
         )
-        let instructions = try tracks.indices.map { index in
+        let boundaries = Set(overlays.flatMap(\.boundaries)).sorted().map(CMTime.milliseconds)
+        let instructions = try tracks.indices.flatMap { index -> [AnswerVideoInstruction] in
             let chapter = recipe.chapters[index]
             guard let clip = chapter.clip else {
                 throw MediaTimelineValidationError.missingClip(chapter.id)
@@ -341,20 +344,34 @@ public actor MediaCompositionBuilder {
             let transform = tracks[index].transform
             let start = CMTime.milliseconds(item.titleRange.start)
             let end = index == tracks.count - 1 ? renderDuration : .milliseconds(item.transitionRange.end)
-            return AnswerVideoInstruction(
-                trackID: tracks[index].video.trackID, timeRange: CMTimeRange(start: start, end: end)
-            ) { source, milliseconds in
-                var image = source.transformed(by: transform)
-                image = Self.apply(filter: clip.filter, to: image)
-                image = Self.apply(
-                    crop: clip.crop, fitToFrame: clip.fitToFrame, backgroundColor: clip.backgroundColor,
-                    to: image, renderSize: renderSize
-                )
-                // An outgoing transition can reveal the next answer's title.
-                for overlay in overlays where overlay.range.contains(milliseconds) {
-                    image = overlay.composite(over: image, at: milliseconds)
+            let size = tracks[index].size
+            let matchesAspect = size.width > 0 && size.width * renderSize.height == size.height * renderSize.width
+            let unedited = transform.isIdentity && matchesAspect && clip.filter == .normal
+                && clip.crop == .fullFrame && clip.fitToFrame != true
+            // Separate animated intervals from held cards and unobscured video.
+            // Keep the final fractional frame at the exact composition end.
+            let changes = boundaries.filter { $0 > start && $0 < end }
+            let times = [start] + changes + [end]
+            return zip(times, times.dropFirst()).map { from, to in
+                let ms = Int(from.convertScale(1_000, method: .roundTowardZero).value)
+                let active = overlays.filter { $0.range.contains(ms) }
+                let animated = active.contains { $0.animates(at: ms) }
+                return AnswerVideoInstruction(
+                    trackID: tracks[index].video.trackID, timeRange: CMTimeRange(start: from, end: to),
+                    containsTweening: animated, passthrough: unedited && active.isEmpty
+                ) { source, milliseconds in
+                    if !animated, let card = active.last { return card.image }
+                    var image = source.transformed(by: transform)
+                    image = Self.apply(filter: clip.filter, to: image)
+                    image = Self.apply(
+                        crop: clip.crop, fitToFrame: clip.fitToFrame, backgroundColor: clip.backgroundColor,
+                        to: image, renderSize: renderSize
+                    )
+                    for overlay in active {
+                        image = overlay.composite(over: image, at: milliseconds)
+                    }
+                    return image.cropped(to: canvas)
                 }
-                return image.cropped(to: canvas)
             }
         }
         // Held titles and transitions also run at the output cadence.
@@ -736,6 +753,14 @@ private struct FrameOverlay: Sendable {
     let fadeOut: Int
     var slide = false
     var reveal: TitleLineFade? = nil
+
+    var boundaries: [Int] {
+        [range.lowerBound, range.lowerBound + fadeIn, range.upperBound - fadeOut, range.upperBound]
+    }
+
+    func animates(at milliseconds: Int) -> Bool {
+        milliseconds < range.lowerBound + fadeIn || milliseconds >= range.upperBound - fadeOut
+    }
 
     func composite(over background: CIImage, at milliseconds: Int) -> CIImage {
         let elapsed = milliseconds - range.lowerBound

@@ -71,6 +71,52 @@ private func answerFixture() throws -> URL {
     try #require(Bundle(for: MediaTestBundle.self).url(forResource: "FiveQSample", withExtension: "mp4"))
 }
 
+@Test("The MP4 budget scales down for short posts and leaves headroom at ten minutes")
+func publishByteBudget() {
+    #expect(MediaOutputContract.exportByteBudget(durationMilliseconds: 60_000) == 41_250_000)
+    let maximum = MediaOutputContract.exportByteBudget(durationMilliseconds: FiveQLimits.maximumReelDurationMilliseconds)
+    #expect(maximum == 412_500_000)
+    #expect(maximum < FiveQLimits.maximumUploadBytes)
+}
+
+@Test("Only unobscured portrait footage bypasses the compositor")
+func publishFrameIntervals() async throws {
+    let file = try answerFixture()
+    let builder = MediaCompositionBuilder(
+        mediaResolver: RootedLocalMediaResolver(rootDirectory: file.deletingLastPathComponent())
+    )
+    let edits: [ClipEdit] = [
+        ClipEdit(source: .init(relativePath: file.lastPathComponent), trimEndMilliseconds: 1_000),
+        ClipEdit(source: .init(relativePath: file.lastPathComponent), trimEndMilliseconds: 1_000, filter: .vivid),
+        ClipEdit(source: .init(relativePath: file.lastPathComponent), trimEndMilliseconds: 1_000, crop: .centeredSquare)
+    ]
+    let recipe = EditRecipe(chapters: edits.map { edit in
+        EditChapter(
+            questionID: UUID(), questionText: "Where did you go?",
+            asker: ProfileSummary(id: UUID(), handle: "alex", displayName: "Alex"),
+            clip: edit, titleEntrance: .fade, transition: .crossfade
+        )
+    })
+    let built = try await builder.build(recipe: recipe)
+    let instructions = built.videoComposition.instructions
+    for (left, right) in zip(instructions, instructions.dropFirst()) {
+        #expect(left.timeRange.end == right.timeRange.start)
+    }
+    func instruction(_ ms: Int) throws -> any AVVideoCompositionInstructionProtocol {
+        try #require(instructions.first { $0.timeRange.containsTime(milliseconds(Int64(ms))) })
+    }
+    let first = built.timeline.chapters[0]
+    #expect(try instruction(100).containsTweening)
+    #expect(try !instruction(2_000).containsTweening)
+    #expect(try instruction(first.answerRange.start - 100).containsTweening)
+    #expect(try instruction(first.answerRange.start + 100).passthroughTrackID != kCMPersistentTrackID_Invalid)
+    #expect(try instruction(first.transitionRange.start + 100).containsTweening)
+    for item in built.timeline.chapters.dropFirst() {
+        #expect(try instruction(item.answerRange.start + 100).passthroughTrackID == kCMPersistentTrackID_Invalid)
+    }
+    #expect(try instruction(built.timeline.durationMilliseconds - 150).containsTweening)
+}
+
 @Test("Import, preview and MP4 export preserve an audible answer")
 func answerAudioRoundTrip() async throws {
     let source = try answerFixture()
@@ -97,6 +143,11 @@ func answerAudioRoundTrip() async throws {
 
     try await verifyTitleFrame(asset: preview.composition, videoComposition: preview.videoComposition)
     let result = try await MediaExporter().export(preview, to: root.appendingPathComponent("answer.mp4"))
+    let budget = MediaOutputContract.exportByteBudget(durationMilliseconds: preview.timeline.durationMilliseconds)
+    // AVFoundation's target is approximate. Allow a margin for encoder differences.
+    #expect(result.container.byteCount < budget * 12 / 10)
+    #expect(result.container.isOptimizedForNetworkUse)
+    #expect(result.technical.width == 1_080 && result.technical.height == 1_920)
     #expect(abs(result.technical.nominalFramesPerSecond - 30) <= 0.05)
     #expect(result.technical.audioCodec == "aac ")
     let rendered = AVURLAsset(url: result.fileURL)

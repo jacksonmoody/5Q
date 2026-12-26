@@ -8,17 +8,21 @@ final class AnswerVideoInstruction: NSObject, AVVideoCompositionInstructionProto
     let timeRange: CMTimeRange
     let render: @Sendable (CIImage, Int) -> CIImage
     let enablePostProcessing = false
-    let containsTweening = true
-    let passthroughTrackID = kCMPersistentTrackID_Invalid
+    let containsTweening: Bool
+    let passthroughTrackID: CMPersistentTrackID
     var requiredSourceTrackIDs: [NSValue]? { [NSNumber(value: trackID)] }
 
     init(
         trackID: CMPersistentTrackID,
         timeRange: CMTimeRange,
+        containsTweening: Bool,
+        passthrough: Bool,
         render: @escaping @Sendable (CIImage, Int) -> CIImage
     ) {
         self.trackID = trackID
         self.timeRange = timeRange
+        self.containsTweening = containsTweening
+        self.passthroughTrackID = passthrough ? trackID : kCMPersistentTrackID_Invalid
         self.render = render
     }
 }
