@@ -842,13 +842,13 @@ private struct CreatorPreviewView: View {
 extension PublishJobStage {
     var displayName: String {
         switch self {
-        case .draft: "Preparing"
-        case .exporting: "Rendering Video"
-        case .readyToUpload: "Ready to Upload"
-        case .uploading: "Uploading"
-        case .validating: "Finishing Up"
+        case .draft: "Preparing video"
+        case .exporting: "Rendering video"
+        case .readyToUpload: "Ready to upload"
+        case .uploading: "Uploading video"
+        case .validating: "Finishing up"
         case .succeeded: "Published"
-        case .failed: "Needs Attention"
+        case .failed: "Needs attention"
         case .canceled: "Canceled"
         }
     }

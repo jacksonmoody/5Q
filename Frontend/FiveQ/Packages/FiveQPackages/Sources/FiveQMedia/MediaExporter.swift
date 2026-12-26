@@ -112,6 +112,7 @@ public actor MediaExporter {
 
     private let fileInspector: MediaFileInspector
     private var activeSession: AVAssetExportSession?
+    private var activeStream: Task<Void, Error>?
 
     public init(
         fileInspector: MediaFileInspector = MediaFileInspector()
@@ -123,6 +124,7 @@ public actor MediaExporter {
         _ built: BuiltMediaComposition,
         to destinationURL: URL,
         overwrite: Bool = false,
+        streaming: Bool = false,
         progressHandler: ProgressHandler? = nil
     ) async throws -> MediaExportResult {
         if FileManager.default.fileExists(atPath: destinationURL.path) {
@@ -130,6 +132,51 @@ public actor MediaExporter {
             try FileManager.default.removeItem(at: destinationURL)
         }
 
+        do {
+            try Task.checkCancellation()
+            if streaming {
+                guard #available(macOS 26, *) else { throw MediaExportError.incompatiblePreset }
+                let task = Task {
+                    try await StreamingMediaWriter.write(built, to: destinationURL, progress: progressHandler)
+                }
+                activeStream = task
+                defer { activeStream = nil }
+                try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+            } else {
+                try await exportCompleteFile(built, to: destinationURL, progressHandler: progressHandler)
+            }
+            try Task.checkCancellation()
+            let container = try await fileInspector.inspectMP4(at: destinationURL)
+            guard container.byteCount <= FiveQLimits.maximumUploadBytes else {
+                throw MediaExportError.exceedsMaximumByteCount(container.byteCount)
+            }
+            let technical = try await inspectTechnicalContract(
+                at: destinationURL,
+                expectedDurationMilliseconds: built.timeline.durationMilliseconds
+            )
+            try Task.checkCancellation()
+            await progressHandler?(1)
+            return MediaExportResult(
+                fileURL: destinationURL,
+                container: container,
+                technical: technical,
+                coverFrameMillisecondsByChapter: built.coverFrameMillisecondsByChapter
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw error
+        }
+    }
+
+    private func exportCompleteFile(
+        _ built: BuiltMediaComposition,
+        to destinationURL: URL,
+        progressHandler: ProgressHandler?
+    ) async throws {
         let preset = AVAssetExportPreset1920x1080
         let compatible = await AVAssetExportSession.compatibility(
             ofExportPreset: preset,
@@ -165,36 +212,16 @@ public actor MediaExporter {
                 }
             }
         }
-        defer { progressMonitor.cancel() }
-
-        do {
-            try await session.export(to: destinationURL, as: .mp4)
-            await progressHandler?(1)
+        defer {
+            progressMonitor.cancel()
             activeSession = nil
-
-            let container = try await fileInspector.inspectMP4(at: destinationURL)
-            guard container.byteCount <= FiveQLimits.maximumUploadBytes else {
-                throw MediaExportError.exceedsMaximumByteCount(container.byteCount)
-            }
-            let technical = try await inspectTechnicalContract(
-                at: destinationURL,
-                expectedDurationMilliseconds: built.timeline.durationMilliseconds
-            )
-            return MediaExportResult(
-                fileURL: destinationURL,
-                container: container,
-                technical: technical,
-                coverFrameMillisecondsByChapter: built.coverFrameMillisecondsByChapter
-            )
-        } catch {
-            activeSession = nil
-            try? FileManager.default.removeItem(at: destinationURL)
-            throw error
         }
+        try await session.export(to: destinationURL, as: .mp4)
     }
 
     public func cancel() {
         activeSession?.cancelExport()
+        activeStream?.cancel()
     }
 
     private func inspectTechnicalContract(
@@ -264,7 +291,7 @@ public actor MediaExporter {
         )
     }
 
-    private static func exportMetadata(for built: BuiltMediaComposition) -> [AVMetadataItem] {
+    static func exportMetadata(for built: BuiltMediaComposition) -> [AVMetadataItem] {
         let item = AVMutableMetadataItem()
         item.identifier = .commonIdentifierDescription
         let covers = built.coverFrameMillisecondsByChapter

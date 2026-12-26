@@ -54,6 +54,7 @@ final class PublishJobRecord {
     // A second editor can open the draft while the first is exporting.
     // After relaunch, interrupted preparation is safe to retry.
     @Transient var isPreparing = false
+    @Transient var stagedBytes: Int64 = 0
     var isInProgress: Bool { isPreparing || stage.isTransferring }
     var createdAt: Date
     var updatedAt: Date

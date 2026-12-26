@@ -31,8 +31,8 @@ func publishRetryReusesRenderedMovie() async throws {
         leaseExpiresAt: .now.addingTimeInterval(300), createdAt: .now, updatedAt: .now
     )
     let path = "/reel-publish-attempts/\(attempt.id.uuidString.lowercased())"
-    // Omit the upload response to simulate a failed request after export.
-    // No signed URL is supplied, so neither run can start a network transfer.
+    // Missing part signatures exercise automatic fallback to the full PUT.
+    // Withhold the latter too, to test retry after losing access to the source.
     let api = try MockAPIClient(fixtures: [
         MockAPIFixture(for: APIRequest(method: .post, path: "/reel-publish-attempts"), response: attempt),
         MockAPIFixture(for: APIRequest(method: .get, path: path), response: attempt),
@@ -63,8 +63,11 @@ func publishRetryReusesRenderedMovie() async throws {
     #expect(abs(duration.seconds * 1_000 - Double(recipe.renderedDurationMilliseconds)) < 100)
     let create = APIRequestKey(method: .post, path: "/reel-publish-attempts")
     let upload = APIRequestKey(method: .post, path: path + "/upload")
+    let part = APIRequestKey(method: .post, path: path + "/parts")
     let firstRequests = await api.recordedRequests()
-    try #require(firstRequests == [create, upload])
+    try #require(firstRequests.first == create && firstRequests.last == upload)
+    let staged = firstRequests.dropFirst().dropLast()
+    try #require(!staged.isEmpty && staged.allSatisfy { $0 == part })
 
     // A second render is now impossible. Reopening must use the stored MP4.
     try FileManager.default.removeItem(at: source)
@@ -75,7 +78,7 @@ func publishRetryReusesRenderedMovie() async throws {
     // Only the retry renews the original reservation before checking the saved file.
     let check = APIRequestKey(method: .get, path: path)
     let renew = APIRequestKey(method: .post, path: path + "/renew")
-    #expect(requests.map(\.key) == [create, upload, check, renew, upload])
+    #expect(requests.map(\.key) == firstRequests + [check, renew, upload])
     let uploads = requests.filter { $0.key == upload }
     try #require(uploads.count == 2)
     for request in uploads {
@@ -251,7 +254,7 @@ private struct PublishRecoveryFixture {
     func verifyReconciliation(expected: PublishJobStage) async throws {
         try await waitForPreparation()
         #expect(coordinator.stage == expected)
-        #expect(coordinator.progressFraction == 1)
+        #expect(coordinator.progressFraction == (expected == .succeeded ? 1 : 0.95))
         #expect(coordinator.isLocked)
         #expect(!coordinator.canRetry)
         #expect(coordinator.message == nil)

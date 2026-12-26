@@ -3,6 +3,7 @@ import FiveQDomain
 import FiveQMedia
 import Foundation
 import Observation
+import UIKit
 
 @MainActor
 @Observable
@@ -14,10 +15,24 @@ final class PublishCoordinator {
     // The background uploader updates the same SwiftData record after export
     // returns. Reading it here keeps the editor in sync with the final outcome.
     private(set) var currentJob: PublishJobRecord?
+    var persistence: LocalPersistenceController { dependencies.persistence }
     private var exportProgress = 0.0
     var stage: PublishJobStage? { currentJob?.stage }
     var progressFraction: Double {
-        stage == .exporting ? exportProgress : currentJob?.progressFraction ?? 0
+        guard let job = currentJob else { return 0 }
+        // Stored transfer progress remains a byte ratio for background recovery.
+        // Share a single scale across rendering, transfer and server validation.
+        switch job.stage {
+        case .draft: return 0.04
+        case .exporting: return 0.08 + 0.52 * min(1, max(0, exportProgress))
+        case .readyToUpload, .uploading:
+            let staged = Double(job.stagedBytes) / Double(max(1, job.byteLength ?? 1))
+            let transferred = job.stage == .uploading ? job.progressFraction : 0
+            return 0.60 + 0.34 * min(1, max(staged, transferred))
+        case .validating: return 0.95
+        case .succeeded: return 1
+        case .failed, .canceled: return 0
+        }
     }
     var isPreparing: Bool { activeTask != nil }
     var isLocked: Bool { isPreparing || currentJob?.isInProgress == true || stage == .succeeded }
@@ -31,6 +46,7 @@ final class PublishCoordinator {
     private let dependencies: AppDependencies
     private let repository: any PublishRepository
     private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var partTask: Task<[RenderPart], Error>?
     @ObservationIgnored private var activePreparation: PublishPreparation?
 
     init(dependencies: AppDependencies, repository: (any PublishRepository)? = nil, job: PublishJobRecord? = nil) {
@@ -125,8 +141,9 @@ final class PublishCoordinator {
     }
 
     func stopPreparingForSignOut() {
-        guard stage?.isTransferring != true else { return }
+        guard stage?.isTransferring != true || partTask != nil else { return }
         activeTask?.cancel()
+        partTask?.cancel()
         Task { await exporter.cancel() }
         activePreparation?.endBackgroundTime()
     }
@@ -134,6 +151,7 @@ final class PublishCoordinator {
     func cancel() {
         guard let jobID = activeJobID else { return }
         activeTask?.cancel()
+        partTask?.cancel()
         Task { await exporter.cancel() }
         Task { await dependencies.uploads.cancel(publishJobID: jobID) }
         activePreparation?.endBackgroundTime()
@@ -239,7 +257,8 @@ final class PublishCoordinator {
             }
 
             try Task.checkCancellation()
-            update(job: job, stage: .exporting, fraction: 0.1)
+            job.stagedBytes = 0
+            update(job: job, stage: .exporting, fraction: 0)
             exportLeaseRenewalTask = Task { [publishing = repository] in
                 while !Task.isCancelled {
                     do {
@@ -260,6 +279,12 @@ final class PublishCoordinator {
                 attempt: attempt,
                 preparation: preparation
             )
+            try Task.checkCancellation()
+            if let parts = prepared.parts, let remote = repository as? any RenderPartRepository {
+                try await commitParts(parts, remote: remote, job: job, attemptID: attempt.id,
+                                      byteLength: prepared.byteLength, checksum: prepared.checksum)
+                return
+            }
             exportLeaseRenewalTask?.cancel()
             exportLeaseRenewalTask = nil
 
@@ -298,7 +323,14 @@ final class PublishCoordinator {
                 if let attemptID = job.attemptID {
                     Task {
                         guard dependencies.persistence.ownerProfileID != nil else { return }
-                        _ = try? await repository.cancelAttempt(id: attemptID)
+                        let canceled = try? await repository.cancelAttempt(id: attemptID)
+                        // The server can finish validation while the response
+                        // to /complete is in flight. Honor a committed video.
+                        if canceled == nil, job.stage == .canceled,
+                           let result = try? await repository.attempt(id: attemptID),
+                           result.state == .succeeded, job.attemptID == attemptID, job.stage == .canceled {
+                            update(job: job, stage: .succeeded, fraction: 1)
+                        }
                         dependencies.persistence.publications.reservationReleased()
                     }
                 }
@@ -312,12 +344,51 @@ final class PublishCoordinator {
         }
     }
 
+    /// No part is publishable by itself. Only commit after the local movie and
+    /// all its parts are verified, and the exact render is durable for retry.
+    private func commitParts(
+        _ parts: [RenderPart], remote: any RenderPartRepository,
+        job: PublishJobRecord, attemptID: UUID, byteLength: Int64, checksum: String
+    ) async throws {
+        for retry in 0...1 {
+            try Task.checkCancellation()
+            do {
+                let result = try await remote.completeUpload(
+                    attemptID: attemptID, byteLength: byteLength, checksumSHA256: checksum, parts: parts
+                )
+                try Task.checkCancellation()
+                guard result.id == attemptID, result.expectedByteLength == byteLength,
+                      result.checksumSHA256 == checksum,
+                      [.waitingForUpload, .validating, .succeeded].contains(result.state) else {
+                    throw PublishCoordinatorError.frozenRenderMismatch
+                }
+                update(job: job, stage: result.state == .succeeded ? .succeeded : .validating, fraction: 1)
+                return
+            } catch {
+                try Task.checkCancellation()
+                if case APITransportError.api(let status, _) = error, (400..<500).contains(status) {
+                    throw error
+                }
+                if error is PublishCoordinatorError { throw error }
+                if retry == 0 {
+                    try await Task.sleep(for: .milliseconds(400))
+                    continue
+                }
+                // A lost response might already have started validation. Reuse
+                // the background uploader's grace period before offering retry.
+                update(job: job, stage: .validating, fraction: 1)
+                job.lastErrorCode = "unconfirmed_transfer"
+                try dependencies.persistence.saveChanges()
+            }
+        }
+    }
+
     private func prepareExactRender(
         job: PublishJobRecord,
         recipe: EditRecipe,
         attempt: PublishAttempt,
         preparation: PublishPreparation
-    ) async throws -> (url: URL, byteLength: Int64, checksum: String) {
+    ) async throws -> (url: URL, byteLength: Int64, checksum: String, parts: [RenderPart]?) {
         if let relativePath = job.renderedRelativePath,
            let storedBytes = job.byteLength,
            let storedChecksum = job.checksumSHA256
@@ -337,8 +408,8 @@ final class PublishCoordinator {
             else {
                 throw PublishCoordinatorError.frozenRenderMismatch
             }
-            update(job: job, stage: .readyToUpload, fraction: 0.8)
-            return (existingURL, storedBytes, storedChecksum)
+            update(job: job, stage: .readyToUpload, fraction: 0)
+            return (existingURL, storedBytes, storedChecksum, nil)
         }
 
         guard attempt.expectedByteLength == nil, attempt.checksumSHA256 == nil else {
@@ -348,26 +419,72 @@ final class PublishCoordinator {
         let built = try await dependencies.compositionBuilder.build(
             recipe: recipe, includeEndCard: attempt.endCardDurationMilliseconds != nil
         )
-        exportProgress = 0.3
+        exportProgress = 0
         let destination = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
-        let export = try await exporter.export(
-            built,
-            to: destination,
-            overwrite: true,
-            progressHandler: { [weak self] fraction in
-                await self?.recordExportProgress(fraction, preparation: preparation)
+        let progress: MediaExporter.ProgressHandler = { [weak self] fraction in
+            await self?.recordExportProgress(fraction, preparation: preparation)
+        }
+        var pipeline: RenderPartUpload?
+        // Fragmented AAC carries priming samples. Use the regular export
+        // at the exact limit so rounding cannot push it past ten minutes.
+        if built.timeline.durationMilliseconds <= FiveQLimits.maximumReelDurationMilliseconds - 100,
+           let remote = repository as? any RenderPartRepository {
+            // Never tail a stale file left by an interrupted preparation.
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
             }
-        )
+            let upload = RenderPartUpload(repository: remote, attemptID: attempt.id) { [weak self] bytes in
+                await self?.recordPartProgress(bytes, preparation: preparation)
+            }
+            pipeline = upload
+            partTask = Task { try await upload.stage(file: destination) }
+        }
+        defer {
+            partTask?.cancel()
+            partTask = nil
+        }
+        let export: MediaExportResult
+        do {
+            export = try await exporter.export(
+                built, to: destination, overwrite: true, streaming: pipeline != nil, progressHandler: progress
+            )
+        } catch {
+            guard pipeline != nil, !Task.isCancelled, !(error is CancellationError) else { throw error }
+            // The system exporter still covers sources unsupported by the
+            // fragment writer. Stop reading before replacing its output.
+            partTask?.cancel()
+            _ = await partTask?.result
+            partTask = nil
+            pipeline = nil
+            job.stagedBytes = 0
+            export = try await exporter.export(built, to: destination, overwrite: true, progressHandler: progress)
+        }
         try Task.checkCancellation()
-        update(job: job, stage: .readyToUpload, fraction: 0.8)
         job.renderedRelativePath = destination.path.replacingOccurrences(
             of: dependencies.persistence.mediaRoot.path + "/",
             with: ""
         )
         job.byteLength = export.container.byteCount
         job.checksumSHA256 = export.container.sha256
+        // Persist the transfer handoff before committing anything remotely.
+        // A relaunch can reconcile the attempt or recover via the full PUT.
+        job.stage = pipeline == nil ? .readyToUpload : .uploading
+        job.progressFraction = 0
         try dependencies.persistence.saveChanges()
-        return (destination, export.container.byteCount, export.container.sha256)
+        var parts: [RenderPart]?
+        if let pipeline, let partTask {
+            await pipeline.finish(byteLength: export.container.byteCount, checksumSHA256: export.container.sha256)
+            // In the background prefer the existing durable URLSession, which
+            // can continue transferring after the finite preparation grant.
+            let background = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { _ in partTask.cancel() }
+            defer { NotificationCenter.default.removeObserver(background) }
+            if UIApplication.shared.applicationState == .background { partTask.cancel() }
+            parts = try? await partTask.value
+            try Task.checkCancellation()
+        }
+        return (destination, export.container.byteCount, export.container.sha256, parts)
     }
 
     private func update(job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
@@ -385,7 +502,18 @@ final class PublishCoordinator {
         // Retrying reuses the job ID, so identify the export by its preparation.
         guard activePreparation === preparation, stage == .exporting, exportFraction.isFinite else { return }
         let clamped = min(max(exportFraction, 0), 1)
-        exportProgress = 0.3 + clamped * 0.5
+        exportProgress = max(exportProgress, clamped)
+    }
+
+    private func recordPartProgress(_ bytes: Int64, preparation: PublishPreparation) {
+        guard activePreparation === preparation, partTask != nil, let job = currentJob else { return }
+        job.stagedBytes = max(job.stagedBytes, bytes)
+        // Transient SwiftData properties don't invalidate a SwiftUI view.
+        // Once the total is known, update the observable transfer ratio
+        // without saving the model on every URLSession callback.
+        if job.stage == .uploading, let total = job.byteLength, total > 0 {
+            job.progressFraction = min(1, Double(job.stagedBytes) / Double(total))
+        }
     }
 
 }

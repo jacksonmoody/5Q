@@ -439,3 +439,93 @@ private struct UploadInput: Encodable, Sendable {
         case checksumSHA256 = "checksumSha256"
     }
 }
+
+private struct SignedPart: Decodable, Sendable {
+    let upload: UploadInstruction
+}
+
+private struct CompletedUpload: Decodable, Sendable {
+    let attempt: PublishAttempt
+}
+
+private struct CompletionInput: Encodable, Sendable {
+    let byteLength: Int64
+    let checksumSha256: String
+    let parts: [RenderPart]
+}
+
+private final class PartTransferDelegate: NSObject, URLSessionTaskDelegate {
+    let progress: @Sendable (Int64) -> Void
+
+    init(progress: @escaping @Sendable (Int64) -> Void) {
+        self.progress = progress
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+    ) {
+        progress(totalBytesSent)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
+    ) async -> URLRequest? { nil }
+}
+
+extension RESTRepository: RenderPartRepository {
+    public func uploadPart(
+        attemptID: UUID,
+        part: RenderPart,
+        data: Data,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws {
+        let signed: SignedPart = try await api.send(try APIRequest(
+            method: .post, path: "/reel-publish-attempts/\(attemptID.apiString)/parts",
+            headers: mutationHeaders(), body: part
+        ))
+        try Task.checkCancellation()
+        let instruction = signed.upload
+        let headers = instruction.requiredHeaders
+        let checksum = Data(SHA256.hash(data: data)).base64EncodedString()
+        guard instruction.url.scheme?.lowercased() == "https", instruction.method == "PUT",
+              instruction.expiresAt > .now, data.count == part.byteLength,
+              header(named: "content-length", in: headers) == String(data.count),
+              header(named: "content-type", in: headers) == "video/mp4",
+              header(named: "x-amz-checksum-sha256", in: headers) == checksum,
+              header(named: "x-amz-server-side-encryption", in: headers) == "AES256",
+              header(named: "if-none-match", in: headers) == "*" else {
+            throw RenderPartError.invalidInstruction
+        }
+        var request = URLRequest(url: instruction.url)
+        request.httpMethod = "PUT"
+        request.httpShouldHandleCookies = false
+        request.timeoutInterval = 60
+        for (name, value) in headers {
+            guard !name.isEmpty, !name.contains(where: \.isNewline), !value.contains(where: \.isNewline)
+            else { throw RenderPartError.invalidInstruction }
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        let (_, response) = try await uploadSession.upload(
+            for: request, from: data, delegate: PartTransferDelegate(progress: progress)
+        )
+        guard let http = response as? HTTPURLResponse else { throw RenderPartError.invalidInstruction }
+        // The key includes attempt, index and SHA-256. A lost PUT response
+        // can be retried safely. The validator independently checks every part.
+        guard (200..<300).contains(http.statusCode) || http.statusCode == 412 else {
+            throw RenderPartError.rejected(http.statusCode)
+        }
+    }
+
+    public func completeUpload(
+        attemptID: UUID, byteLength: Int64, checksumSHA256: String, parts: [RenderPart]
+    ) async throws -> PublishAttempt {
+        let response: CompletedUpload = try await api.send(try APIRequest(
+            method: .post, path: "/reel-publish-attempts/\(attemptID.apiString)/complete",
+            headers: mutationHeaders(),
+            body: CompletionInput(byteLength: byteLength, checksumSha256: checksumSHA256, parts: parts)
+        ))
+        return response.attempt
+    }
+}

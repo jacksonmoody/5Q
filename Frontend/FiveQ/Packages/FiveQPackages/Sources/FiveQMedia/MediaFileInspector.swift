@@ -72,18 +72,19 @@ public actor MediaFileInspector {
     }
 
     public func inspectMP4(at fileURL: URL) throws -> MediaContainerInspection {
-        let resourceValues = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard resourceValues.isRegularFile == true else {
+        // A progress observer can cache pre-finalization resource values on
+        // the URL. Always inspect the size of the completed, open file.
+        let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
             throw MediaContainerInspectionError.notARegularFile
-        }
-
-        let byteCount = Int64(resourceValues.fileSize ?? 0)
-        guard byteCount > 0 else {
-            throw MediaContainerInspectionError.emptyFile
         }
 
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
+        let byteCount = Int64(try handle.seekToEnd())
+        guard byteCount > 0 else {
+            throw MediaContainerInspectionError.emptyFile
+        }
 
         let checksum = try sha256(handle: handle)
         try handle.seek(toOffset: 0)
