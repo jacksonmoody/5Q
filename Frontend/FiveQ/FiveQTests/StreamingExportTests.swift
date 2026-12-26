@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import FiveQData
 import FiveQDomain
 import FiveQMedia
 import UniformTypeIdentifiers
@@ -30,10 +31,20 @@ nonisolated final class StreamingExportTests: XCTestCase {
             if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
         }
         let probe = FragmentProbe()
-        let result = try await MediaExporter().export(built, to: url, streaming: true) { progress in
-            await probe.observe(url, progress: progress)
-        }
+        let sink = PartSink()
+        let upload = RenderPartUpload(repository: sink, attemptID: UUID()) { _ in }
+        async let staged = upload.stage(file: url)
+        let result = try await MediaExporter().export(
+            built, to: url, streaming: true,
+            progressHandler: { await probe.observe(url, progress: $0) },
+            segmentHandler: { upload.didWrite(byteLength: $0, closed: $1) }
+        )
+        await upload.finish(byteLength: result.container.byteCount, checksumSHA256: result.container.sha256)
+        let parts = try await staged
+        let received = await sink.received
         let bytes = try Data(contentsOf: url)
+        XCTAssertGreaterThan(parts.count, 1)
+        XCTAssertEqual(parts.reduce(into: Data()) { $0.append(received[$1.index] ?? Data()) }, bytes)
         let prefix = await probe.prefix
         XCTAssertFalse(prefix.isEmpty)
         XCTAssertTrue(bytes.starts(with: prefix))

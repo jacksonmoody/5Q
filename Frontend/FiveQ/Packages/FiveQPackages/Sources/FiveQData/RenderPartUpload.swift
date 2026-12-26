@@ -49,6 +49,11 @@ public actor RenderPartUpload {
     private static let partSize: Int64 = 4 * initialSize
     private let repository: any RenderPartRepository
     private let attemptID: UUID
+    // Keep only the newest length. The file itself holds the backlog, even
+    // when the network falls minutes behind the encoder.
+    private let writes = AsyncStream<(length: Int64, closed: Bool)>.makeStream(
+        bufferingPolicy: .bufferingNewest(1)
+    )
     private var finalSize: Int64?
     private var finalChecksum: String?
     private var sent: [Int: Int64] = [:]
@@ -64,10 +69,17 @@ public actor RenderPartUpload {
         self.onProgress = onProgress
     }
 
+    /// The segment writer calls this after each append and once on close.
+    /// Closing permits a short final part, but never authorizes a commit.
+    public nonisolated func didWrite(byteLength: Int64, closed: Bool) {
+        writes.continuation.yield((byteLength, closed))
+    }
+
     /// The caller has inspected the closed file and persisted it for retries.
     public func finish(byteLength: Int64, checksumSHA256: String) {
         finalSize = byteLength
         finalChecksum = checksumSHA256
+        writes.continuation.finish()
     }
 
     public func stage(file: URL) async throws -> [RenderPart] {
@@ -75,48 +87,38 @@ public actor RenderPartUpload {
         var parts: [RenderPart] = []
         var hasher = SHA256()
         let maximum = FiveQLimits.maximumUploadBytes
-        // Two requests can overlap signing and transfer without queuing the
-        // entire movie in memory on a slow connection.
+        // Overlap signing with PUTs. Keep at most three parts (12 MiB of
+        // payload) in flight, regardless of the length of the video.
         try await withThrowingTaskGroup(of: Void.self) { group in
             var inFlight = 0
-            while true {
+            for await (length, closed) in writes.stream {
                 try Task.checkCancellation()
-                if let finalSize {
-                    guard (1...maximum).contains(finalSize), offset <= finalSize else {
-                        throw RenderPartError.invalidRender
+                guard (offset...maximum).contains(length) else { throw RenderPartError.invalidRender }
+                while offset < length {
+                    let limit = parts.isEmpty ? Self.initialSize : Self.partSize
+                    let count = min(limit, length - offset)
+                    guard count == limit || closed else { break }
+                    if inFlight == 3 {
+                        try await group.next()
+                        inFlight -= 1
                     }
-                    if offset == finalSize { break }
+                    try Task.checkCancellation()
+                    let data = try Self.read(file, at: offset, count: Int(count))
+                    let part = RenderPart(index: parts.count, data: data)
+                    hasher.update(data: data)
+                    parts.append(part)
+                    offset += count
+                    inFlight += 1
+                    group.addTask { try await self.send(part, data: data) }
                 }
-                if inFlight == 2 {
-                    try await group.next()
-                    inFlight -= 1
-                }
-                let limit = parts.isEmpty ? Self.initialSize : Self.partSize
-                let count = min(limit, finalSize.map { $0 - offset } ?? limit)
-                // A short read while the writer is open is never a final part.
-                if finalSize == nil {
-                    // URL resource values can cache a zero length and even leave
-                    // that stale value on the URL used for final inspection.
-                    let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
-                    let length = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-                    guard length >= offset + count else {
-                        try await Task.sleep(for: .milliseconds(100))
-                        continue
-                    }
-                }
-                guard offset + count <= maximum else { throw RenderPartError.invalidRender }
-                let data = try Self.read(file, at: offset, count: Int(count))
-                let part = RenderPart(index: parts.count, data: data)
-                hasher.update(data: data)
-                parts.append(part)
-                offset += count
-                inFlight += 1
-                group.addTask { try await self.send(part, data: data) }
             }
+            try Task.checkCancellation()
             try await group.waitForAll()
         }
         try Task.checkCancellation()
-        guard hasher.finalize().hexString == finalChecksum else { throw RenderPartError.invalidRender }
+        guard offset > 0, offset == finalSize, hasher.finalize().hexString == finalChecksum else {
+            throw RenderPartError.invalidRender
+        }
         return parts
     }
 

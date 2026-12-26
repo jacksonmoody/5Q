@@ -14,6 +14,7 @@ enum StreamingMediaWriter {
     static func write(
         _ built: BuiltMediaComposition,
         to url: URL,
+        segmentHandler: MediaExporter.SegmentHandler?,
         progress: MediaExporter.ProgressHandler?
     ) async throws {
         let reader = try AVAssetReader(asset: built.composition)
@@ -31,7 +32,7 @@ enum StreamingMediaWriter {
         sound.audioMix = built.audioMix
         sound.alwaysCopiesSampleData = false
 
-        let file = try SegmentFile(url: url)
+        let file = try SegmentFile(url: url, segmentHandler: segmentHandler)
         let writer = AVAssetWriter(contentType: .mpeg4Movie)
         writer.outputFileTypeProfile = .mpeg4AppleHLS
         writer.initialSegmentStartTime = .zero
@@ -145,7 +146,10 @@ private final class SegmentFile: NSObject, AVAssetWriterDelegate, Sendable {
     private let handle: FileHandle
     private let failure = Mutex<(any Error)?>(nil)
 
-    init(url: URL) throws {
+    private let segmentHandler: MediaExporter.SegmentHandler?
+
+    init(url: URL, segmentHandler: MediaExporter.SegmentHandler?) throws {
+        self.segmentHandler = segmentHandler
         try Data().write(to: url, options: .withoutOverwriting)
         self.handle = try FileHandle(forWritingTo: url)
     }
@@ -155,8 +159,12 @@ private final class SegmentFile: NSObject, AVAssetWriterDelegate, Sendable {
     ) {
         failure.withLock { problem in
             guard problem == nil else { return }
-            do { try handle.write(contentsOf: segmentData) }
-            catch { problem = error }
+            do {
+                try handle.write(contentsOf: segmentData)
+                try segmentHandler?(Int64(handle.offset()), false)
+            } catch {
+                problem = error
+            }
         }
     }
 
@@ -166,6 +174,8 @@ private final class SegmentFile: NSObject, AVAssetWriterDelegate, Sendable {
 
     func finish() throws {
         try checkWrite()
+        let byteCount = try handle.offset()
         try handle.close()
+        segmentHandler?(Int64(byteCount), true)
     }
 }

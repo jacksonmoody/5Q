@@ -5,7 +5,7 @@ import Foundation
 import Testing
 @testable import FiveQ
 
-private actor PartSink: RenderPartRepository {
+actor PartSink: RenderPartRepository {
     private(set) var received: [Int: Data] = [:]
     private(set) var requests: [Int: Int] = [:]
 
@@ -41,11 +41,9 @@ struct RenderPartUploadTests {
         let tail = Data([1, 2, 3])
         try Data().write(to: url)
         async let staged = upload.stage(file: url)
-        // Exercise the initially empty URL that AVAssetWriter opens before
-        // delivery of its first segment. A cached file size stays zero here.
-        try await Task.sleep(for: .milliseconds(250))
         let file = try FileHandle(forWritingTo: url)
         try file.write(contentsOf: first)
+        upload.didWrite(byteLength: Int64(first.count), closed: false)
         let deadline = ContinuousClock.now.advanced(by: .seconds(6))
         while await sink.received.isEmpty && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(30))
@@ -53,13 +51,48 @@ struct RenderPartUploadTests {
         #expect(await sink.received == [0: first])
         try file.write(contentsOf: second)
         try file.write(contentsOf: tail)
-        try file.close()
         let bytes = first + second + tail
+        upload.didWrite(byteLength: Int64(bytes.count), closed: false)
+        while await sink.received[1] == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await sink.received == [0: first, 1: second])
+        try file.close()
+        upload.didWrite(byteLength: Int64(bytes.count), closed: true)
+        // The last short PUT need not wait for the independent inspection.
+        while await sink.received[2] == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await sink.received[2] == tail)
         let checksum = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         await upload.finish(byteLength: Int64(bytes.count), checksumSHA256: checksum)
         let parts = try await staged
         #expect(parts.map(\.index) == [0, 1, 2])
         #expect(await sink.received == [0: first, 1: second, 2: tail])
+        #expect(await sink.requests == [0: 2, 1: 1, 2: 1])
+    }
+
+    @Test("Closing on a part boundary never creates an extra empty upload")
+    func exactBoundary() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let sink = PartSink()
+        let upload = RenderPartUpload(repository: sink, attemptID: UUID()) { _ in }
+        let block = 1_024 * 1_024
+        let bytes = Data(repeating: 0x11, count: 9 * block)
+        try bytes.write(to: url)
+        let checksum = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let length = Int64(bytes.count)
+        async let staged = upload.stage(file: url)
+        upload.didWrite(byteLength: length, closed: false)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while await sink.requests.count < 3 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        upload.didWrite(byteLength: length, closed: true)
+        await upload.finish(byteLength: length, checksumSHA256: checksum)
+        let parts = try await staged
+        #expect(parts.map(\.byteLength) == [1_048_576, 4_194_304, 4_194_304])
         #expect(await sink.requests == [0: 2, 1: 1, 2: 1])
     }
 
@@ -69,6 +102,7 @@ struct RenderPartUploadTests {
         defer { try? FileManager.default.removeItem(at: url) }
         try Data([5, 6, 7]).write(to: url)
         let upload = RenderPartUpload(repository: PartSink(), attemptID: UUID()) { _ in }
+        upload.didWrite(byteLength: 3, closed: true)
         await upload.finish(byteLength: 3, checksumSHA256: String(repeating: "0", count: 64))
         await #expect(throws: RenderPartError.invalidRender) { try await upload.stage(file: url) }
     }

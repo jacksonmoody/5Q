@@ -1,20 +1,23 @@
 import FiveQDomain
 import FiveQMedia
 import Foundation
+import Observation
 
 /// Owns upload reconciliation for the lifetime of the app, independently of
 /// whether the creator UI is currently visible.
 @MainActor
 final class PublishLifecycleController {
     private let dependencies: AppDependencies
+    private let repository: any PublishRepository
     private var lastUploadLeaseRenewalByJob: [UUID: Date] = [:]
     private var lastOrphanedUploadRecoveryByJob: [UUID: Date] = [:]
     private var lastProgressByJob: [UUID: ContinuousClock.Instant] = [:]
     private let uploadLeaseRenewalInterval: TimeInterval = 5 * 60
     private let orphanedUploadRecoveryInterval: TimeInterval = 60
 
-    init(dependencies: AppDependencies) {
+    init(dependencies: AppDependencies, repository: (any PublishRepository)? = nil) {
         self.dependencies = dependencies
+        self.repository = repository ?? dependencies.repository
     }
 
     /// Consumes transient URLSession delegate events. This is run as a
@@ -33,27 +36,37 @@ final class PublishLifecycleController {
     /// observing a particular in-memory event.
     func monitorRecovery() async {
         while !Task.isCancelled {
-            await reconcileOnce()
-            do {
-                try await Task.sleep(for: .seconds(5))
-            } catch {
-                return
+            let revision = dependencies.persistence.publications.revision
+            let delay = await reconcileOnce()
+            // A staged upload can finish between polls without a URLSession
+            // callback. Wake at the handoff without restarting the delegate.
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { try? await Task.sleep(for: delay) }
+                group.addTask { await self.waitForPublicationChange(since: revision) }
+                _ = await group.next()
+                group.cancelAll()
             }
         }
     }
 
-    private func reconcileOnce() async {
+    private func waitForPublicationChange(since revision: Int) async {
+        let changes = Observations { self.dependencies.persistence.publications.revision }
+        for await current in changes where current != revision { return }
+    }
+
+    func reconcileOnce() async -> Duration {
         guard let jobs = try? dependencies.persistence.publishJobs(needingRecoveryOnly: true) else {
-            return
+            return .seconds(5)
         }
-        let snapshots = await dependencies.uploads.reconcile()
+        let needsSnapshots = jobs.contains { !$0.isPreparing && $0.stage == .uploading }
+        let snapshots = needsSnapshots ? await dependencies.uploads.reconcile() : []
         let snapshotsByJob = Dictionary(
             snapshots.map { ($0.publishJobID, $0) },
             uniquingKeysWith: { _, newest in newest }
         )
 
         for job in jobs {
-            guard !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
+            guard !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return .seconds(5) }
             guard !job.isPreparing else { continue }
             switch job.stage {
             case .uploading:
@@ -85,6 +98,13 @@ final class PublishLifecycleController {
                 break
             }
         }
+        // The usual validation completes in a few seconds. Back off if the
+        // server takes longer, or if an interrupted upload needs recovery.
+        let now = Date.now
+        let justUploaded = jobs.contains { job in
+            !job.isPreparing && job.stage == .validating && (0..<10).contains(now.timeIntervalSince(job.updatedAt))
+        }
+        return justUploaded ? .seconds(1) : .seconds(5)
     }
 
     /// A force-quit cancels iOS background URLSession tasks. On the next
@@ -121,7 +141,7 @@ final class PublishLifecycleController {
         }
 
         do {
-            let response = try await dependencies.repository.createUpload(
+            let response = try await repository.createUpload(
                 attemptID: attemptID,
                 byteLength: byteLength,
                 checksumSHA256: checksum
@@ -155,7 +175,7 @@ final class PublishLifecycleController {
             return
         }
         do {
-            _ = try await dependencies.repository.renewAttempt(id: attemptID)
+            _ = try await repository.renewAttempt(id: attemptID)
             lastUploadLeaseRenewalByJob[job.id] = .now
         } catch {
             // Network and authentication failures are reconciled by the next
@@ -237,7 +257,7 @@ final class PublishLifecycleController {
         }
 
         let originalStage = job.stage
-        let attempt = try? await dependencies.repository.attempt(id: attemptID)
+        let attempt = try? await repository.attempt(id: attemptID)
         guard job.stage == originalStage, job.attemptID == attemptID, !job.isPreparing,
               !Task.isCancelled, dependencies.persistence.ownerProfileID != nil else { return }
         if job.lastErrorCode == "unconfirmed_transfer",
@@ -264,6 +284,8 @@ final class PublishLifecycleController {
                 try? dependencies.persistence.saveChanges()
             }
         case .validating:
+            // Keep the original validation timestamp for bounded fast polling.
+            if job.stage == .validating, job.progressFraction == 1, job.lastErrorCode == nil { return }
             job.lastErrorCode = nil
             update(job, stage: .validating, fraction: 1)
         case .succeeded:

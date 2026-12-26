@@ -446,7 +446,11 @@ final class PublishCoordinator {
         let export: MediaExportResult
         do {
             export = try await exporter.export(
-                built, to: destination, overwrite: true, streaming: pipeline != nil, progressHandler: progress
+                built, to: destination, overwrite: true, streaming: pipeline != nil,
+                progressHandler: progress,
+                segmentHandler: { [pipeline] length, closed in
+                    pipeline?.didWrite(byteLength: length, closed: closed)
+                }
             )
         } catch {
             guard pipeline != nil, !Task.isCancelled, !(error is CancellationError) else { throw error }

@@ -108,6 +108,9 @@ private final class ExportProgressSource: @unchecked Sendable {
 /// Exports the exact composition used for preview and then independently
 /// verifies the upload contract before returning a checksum to the caller.
 public actor MediaExporter {
+    /// The streaming writer reports the immutable prefix after every fragment.
+    /// On close the uploader can start the tail while local checks run.
+    public typealias SegmentHandler = @Sendable (_ byteCount: Int64, _ closed: Bool) -> Void
     public typealias ProgressHandler = @Sendable (Double) async -> Void
 
     private let fileInspector: MediaFileInspector
@@ -125,7 +128,8 @@ public actor MediaExporter {
         to destinationURL: URL,
         overwrite: Bool = false,
         streaming: Bool = false,
-        progressHandler: ProgressHandler? = nil
+        progressHandler: ProgressHandler? = nil,
+        segmentHandler: SegmentHandler? = nil
     ) async throws -> MediaExportResult {
         if FileManager.default.fileExists(atPath: destinationURL.path) {
             guard overwrite else { throw MediaExportError.destinationExists }
@@ -137,7 +141,9 @@ public actor MediaExporter {
             if streaming {
                 guard #available(macOS 26, *) else { throw MediaExportError.incompatiblePreset }
                 let task = Task {
-                    try await StreamingMediaWriter.write(built, to: destinationURL, progress: progressHandler)
+                    try await StreamingMediaWriter.write(
+                        built, to: destinationURL, segmentHandler: segmentHandler, progress: progressHandler
+                    )
                 }
                 activeStream = task
                 defer { activeStream = nil }
@@ -150,14 +156,15 @@ public actor MediaExporter {
                 try await exportCompleteFile(built, to: destinationURL, progressHandler: progressHandler)
             }
             try Task.checkCancellation()
-            let container = try await fileInspector.inspectMP4(at: destinationURL)
-            guard container.byteCount <= FiveQLimits.maximumUploadBytes else {
-                throw MediaExportError.exceedsMaximumByteCount(container.byteCount)
-            }
+            async let inspection = fileInspector.inspectMP4(at: destinationURL)
             let technical = try await inspectTechnicalContract(
                 at: destinationURL,
                 expectedDurationMilliseconds: built.timeline.durationMilliseconds
             )
+            let container = try await inspection
+            guard container.byteCount <= FiveQLimits.maximumUploadBytes else {
+                throw MediaExportError.exceedsMaximumByteCount(container.byteCount)
+            }
             try Task.checkCancellation()
             await progressHandler?(1)
             return MediaExportResult(
