@@ -141,6 +141,16 @@ final class DuoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["answer.record"].firstMatch.exists)
     }
 
+    func testJumpBetweenQuestionsOnUnfoldedHome() async throws {
+        guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        let initialAngle = hinge.angle
+        defer { hinge.angle = initialAngle }
+        hinge.angle = .pi
+        try await verifyQuestionJumps(unfolded: true)
+    }
+
     func testHomePagesThroughDetailsAcrossDisplays() throws {
         guard #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge else {
             throw XCTSkip("Requires an iPhone Duo simulator")
@@ -162,15 +172,16 @@ final class DuoUITests: XCTestCase {
         let counts = app.buttons["video.details"].firstMatch
         func verifyCompact() {
             XCTAssertTrue(counts.wait(for: \.isHittable, toEqual: true, timeout: 10))
-            XCTAssertTrue(app.staticTexts[first].firstMatch.isHittable)
+            XCTAssertTrue(app.openingQuestionOverlay.isHittable)
             XCTAssertFalse(app.staticTexts["Questions"].firstMatch.exists)
             XCTAssertTrue(surface.wait(for: \.isHittable, toEqual: true, timeout: 8))
             XCTAssertGreaterThan(surface.frame.width, app.frame.width * 0.9)
         }
         func verifyPage(_ reelID: String, question: String, author: String) {
             let panel = app.descendants(matching: .any).matching(identifier: "feed.detail.\(reelID)").firstMatch
-            let title = panel.staticTexts[question].firstMatch
+            let title = panel.buttons["video.question.1"].firstMatch
             XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(title.label.contains(question))
             XCTAssertTrue(panel.staticTexts["Questions"].firstMatch.isHittable)
             XCTAssertTrue(app.buttons["Open \(author)'s profile"].firstMatch.isHittable)
             XCTAssertFalse(counts.exists)

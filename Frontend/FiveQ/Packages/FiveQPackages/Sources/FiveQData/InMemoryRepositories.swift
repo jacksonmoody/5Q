@@ -100,7 +100,8 @@ public actor InMemoryFiveQRepository: FiveQRepository {
         if ProcessInfo.processInfo.arguments.contains("-fiveq-multiple-questions") {
             chapters.append(ReelChapter(
                 id: UUID(), position: 2, questionID: UUID(),
-                questionText: "Where did you film this?", asker: friend.summary,
+                questionText: "Where did you film this?",
+                asker: ProfileSummary(id: UUID(), handle: "noah", displayName: "Noah"),
                 timelineStartMilliseconds: chapter.totalDurationMilliseconds,
                 titleDurationMilliseconds: 3_000, answerDurationMilliseconds: 6_000,
                 transitionDurationMilliseconds: 0, totalDurationMilliseconds: 9_000,

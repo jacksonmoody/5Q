@@ -310,8 +310,10 @@ private actor EngagementResponses: APIClient {
 func currentQuestionFollowsPlayback() {
     let chapters = [0, 2_575, 8_321, 12_000, 17_450].enumerated().map { index, start in
         ReelChapter(
-            id: UUID(), position: index + 1, questionID: UUID(), questionText: "Question \(index + 1)",
-            asker: ProfileSummary(id: UUID(), handle: "alex", displayName: "Alex"),
+            id: UUID(), position: index + 1, questionID: UUID(),
+            // Identical text from different askers must still change the overlay.
+            questionText: index < 2 ? "Where are you?" : "Question \(index + 1)",
+            asker: ProfileSummary(id: UUID(), handle: "asker\(index)", displayName: "Asker \(index)"),
             timelineStartMilliseconds: start, titleDurationMilliseconds: 1_000, answerDurationMilliseconds: 1_275,
             transitionDurationMilliseconds: 300, totalDurationMilliseconds: 2_575,
             theme: .light, transition: .crossfade, transitionAccentColor: .fiveQBlue
@@ -319,9 +321,9 @@ func currentQuestionFollowsPlayback() {
     }
     for (time, number) in [(0, 1), (2_574, 1), (2_575, 2), (7_500, 2), (8_321, 3), (12_000, 4),
                            (17_450, 5), (22_000, 5), (9_100, 3), (0, 1)] {
-        let current = PlayingQuestionTitle.text(in: chapters, at: .init(value: Int64(time), timescale: 1_000))
-        #expect(current == "Question \(number)")
+        let current = PlayingQuestionTitle.chapter(in: chapters, at: .init(value: Int64(time), timescale: 1_000))
+        #expect(current == chapters[number - 1])
     }
-    #expect(PlayingQuestionTitle.text(in: chapters, at: .indefinite) == "Question 1")
-    #expect(PlayingQuestionTitle.text(in: [], at: .zero) == nil)
+    #expect(PlayingQuestionTitle.chapter(in: chapters, at: .indefinite) == chapters.first)
+    #expect(PlayingQuestionTitle.chapter(in: [], at: .zero) == nil)
 }

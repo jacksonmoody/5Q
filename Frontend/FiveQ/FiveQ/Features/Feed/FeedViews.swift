@@ -723,6 +723,7 @@ private struct ReelPage: View {
             reel: reel,
             viewerProfileID: viewerProfileID,
             wide: true,
+            player: player,
             openProfile: openProfile,
             startFollowUp: { chapterID in
                 // The Home endpoint only returns authors the viewer follows.
@@ -1254,6 +1255,8 @@ struct ReelDetailView: View {
     @State private var model: ReelDetailModel
     @State private var presentedSheet: EngagementSheetDestination?
     @State private var questionsAtTop = false
+    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(TabRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
 
@@ -1301,6 +1304,7 @@ struct ReelDetailView: View {
                             details(reel, wide: false)
                         }
                     }
+                    .scrollPosition($scrollPosition)
                     .onScrollGeometryChange(for: Bool.self) { scroll in
                         !sideTabs && scroll.contentOffset.y + scroll.contentInsets.top > playerHeight - headerTop
                     } action: { _, atTop in
@@ -1398,6 +1402,13 @@ struct ReelDetailView: View {
     private func details(_ reel: Reel, wide: Bool) -> some View {
         ReelQuestions(
             reel: reel, viewerProfileID: viewerProfileID, wide: wide,
+            player: model.player,
+            didSeek: {
+                guard !wide else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                    scrollPosition.scrollTo(edge: .top)
+                }
+            },
             questionsAtTop: questionsAtTop, message: model.message,
             checkingFollowUpID: model.checkingFollowUpID,
             openProfile: { router.navigate(to: .profile(reel.author.id)) },
@@ -1438,7 +1449,7 @@ private struct ReelDetailPlayer: View {
                     ProgressView().tint(.white)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if !wide || reel.chapters.count > 1 {
+                if !wide || !reel.chapters.isEmpty {
                     LinearGradient(
                         colors: [.clear, .black.opacity(0.13), .black.opacity(0.72)],
                         startPoint: UnitPoint(x: 0.5, y: 0.59), endPoint: .bottom
@@ -1448,7 +1459,7 @@ private struct ReelDetailPlayer: View {
                 HStack(alignment: .bottom, spacing: FiveQSpacing.small) {
                     VStack(alignment: .leading, spacing: FiveQSpacing.small) {
                         if !wide { authorOverlay(reel) }
-                        if reel.chapters.count > 1 {
+                        if !reel.chapters.isEmpty {
                             PlayingQuestionTitle(chapters: reel.chapters, player: player)
                                 .font(.headline)
                                 .foregroundStyle(.white)
@@ -1503,6 +1514,8 @@ private struct ReelQuestions: View {
     let reel: Reel
     let viewerProfileID: UUID?
     let wide: Bool
+    let player: AVPlayer?
+    var didSeek: () -> Void = {}
     var questionsAtTop = false
     var message: String?
     var checkingFollowUpID: UUID?
@@ -1539,19 +1552,7 @@ private struct ReelQuestions: View {
             VStack(alignment: .leading, spacing: inlineFollowUp ? FiveQSpacing.small : 14) {
                 ForEach(Array(reel.chapters.enumerated()), id: \.element.id) { index, chapter in
                     if index > 0 { Divider() }
-                    HStack(alignment: .top, spacing: 12) {
-                        Text("\(index + 1)")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(FiveQColor.action)
-                            .frame(minWidth: 30, minHeight: 30)
-                            .background(FiveQColor.wash, in: .circle)
-                        VStack(alignment: .leading, spacing: inlineFollowUp ? 0 : FiveQSpacing.small) {
-                            Text(chapter.questionText)
-                                .font(.headline)
-                                .fixedSize(horizontal: false, vertical: true)
-                            attribution(for: chapter)
-                        }
-                    }
+                    questionRow(chapter, number: index + 1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1561,16 +1562,39 @@ private struct ReelQuestions: View {
         .foregroundStyle(FiveQColor.ink)
     }
 
-    private func attribution(for chapter: ReelChapter) -> some View {
+    private func questionRow(_ chapter: ReelChapter, number: Int) -> some View {
         let layout = inlineFollowUp
             ? AnyLayout(HStackLayout(spacing: FiveQSpacing.small))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: FiveQSpacing.small))
         return layout {
-            Text("Asked by @\(chapter.asker.handle) · \(Double(chapter.timelineStartMilliseconds) / 1_000, format: .number.precision(.fractionLength(1)))s")
-                .font(.caption)
-                .foregroundStyle(FiveQColor.secondary)
+            Button {
+                chapter.seek(on: player)
+                didSeek()
+            } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Text("\(number)")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(FiveQColor.action)
+                        .frame(minWidth: 30, minHeight: 30)
+                        .background(FiveQColor.wash, in: .circle)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(chapter.questionText)
+                            .font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Asked by @\(chapter.asker.handle) · \(chapter.startTime.seconds, format: .number.precision(.fractionLength(1)))s")
+                            .font(.caption)
+                            .foregroundStyle(FiveQColor.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(player == nil)
+            .accessibilityIdentifier("video.question.\(number)")
+            .accessibilityHint("Jumps to this question in the video")
+
             if let viewerProfileID, viewerProfileID != reel.author.id {
-                if inlineFollowUp { Spacer(minLength: 0) }
                 Button {
                     startFollowUp(chapter.id)
                 } label: {
@@ -1588,6 +1612,8 @@ private struct ReelQuestions: View {
                 .buttonStyle(.borderless)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(FiveQColor.action)
+                .fixedSize(horizontal: inlineFollowUp, vertical: true)
+                .padding(.leading, inlineFollowUp ? 0 : 42)
             }
         }
     }

@@ -3,6 +3,75 @@ import UIKit
 
 #if DEBUG && targetEnvironment(simulator)
 @MainActor
+extension XCUIApplication {
+    var openingQuestionOverlay: XCUIElement {
+        questionOverlay("What makes a question worth answering?", from: "@camera_friend")
+    }
+
+    var secondQuestionOverlay: XCUIElement {
+        questionOverlay("Where did you film this?", from: "@noah")
+    }
+
+    private func questionOverlay(_ text: String, from handle: String) -> XCUIElement {
+        descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "video.currentQuestion", text, handle
+        )).firstMatch
+    }
+}
+
+@MainActor
+extension XCTestCase {
+    func verifyQuestionJumps(unfolded: Bool) async throws {
+        continueAfterFailure = false
+        let movie = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: movie) }
+        try await VideoFixture.makeLoopedVideo(at: movie, seconds: 24)
+        let app = XCUIApplication()
+        app.launchArguments = ["-fiveq-social-tests", "-fiveq-multiple-questions"]
+        app.launchEnvironment["FIVEQ_TEST_VIDEO"] = movie.path
+        app.launch()
+
+        let stats = app.buttons["video.details"].firstMatch
+        if !unfolded {
+            XCTAssertTrue(stats.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            stats.tap()
+        }
+        XCTAssertTrue(app.staticTexts["Questions"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(stats.waitForNonExistence(timeout: 4))
+        let surface = app.descendants(matching: .any).matching(identifier: "video.playback").firstMatch
+        XCTAssertTrue(surface.wait(for: \.label, toEqual: "Pause video", timeout: 8))
+        XCTAssertTrue(app.openingQuestionOverlay.waitForExistence(timeout: 3))
+        surface.tap()
+        XCTAssertTrue(surface.wait(for: \.label, toEqual: "Play video", timeout: 4))
+        let originalTop = surface.frame.minY
+
+        func jump(to number: Int, expecting overlay: XCUIElement, playback: String) {
+            let question = app.buttons["video.question.\(number)"].firstMatch
+            if !unfolded && (!question.exists || !question.isHittable) { app.swipeUp() }
+            XCTAssertTrue(question.wait(for: \.isHittable, toEqual: true, timeout: 4))
+            question.tap()
+            XCTAssertTrue(overlay.waitForExistence(timeout: 4), "The on-video question and asker should both change")
+            let previous = number == 2 ? app.openingQuestionOverlay : app.secondQuestionOverlay
+            XCTAssertTrue(previous.waitForNonExistence(timeout: 2))
+            XCTAssertEqual(surface.label, playback)
+            XCTAssertTrue(surface.frame.intersects(overlay.frame))
+            XCTAssertEqual(surface.frame.minY, originalTop, accuracy: 4, "The player should be back in view")
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = "Playback after tapping question \(number)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        // Pausing rules out a natural advance to the second question at 15s.
+        jump(to: 2, expecting: app.secondQuestionOverlay, playback: "Play video")
+        surface.tap()
+        XCTAssertTrue(surface.wait(for: \.label, toEqual: "Pause video", timeout: 4))
+        jump(to: 1, expecting: app.openingQuestionOverlay, playback: "Pause video")
+    }
+}
+
+@MainActor
 final class SocialUITests: XCTestCase {
     private func launch(discoveryAttempted: Bool = false, movie: URL? = nil) -> XCUIApplication {
         continueAfterFailure = false
@@ -20,6 +89,17 @@ final class SocialUITests: XCTestCase {
         XCTAssertTrue(element.exists || element.waitForExistence(timeout: 6), file: file, line: line)
         XCTAssertTrue(element.isEnabled || element.wait(for: \.isEnabled, toEqual: true, timeout: 5), file: file, line: line)
         element.tap()
+    }
+
+    func testJumpBetweenQuestionsInVideoDetails() async throws {
+        if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
+            let initialAngle = hinge.angle
+            defer { hinge.angle = initialAngle }
+            hinge.angle = 0
+            try await verifyQuestionJumps(unfolded: false)
+        } else {
+            try await verifyQuestionJumps(unfolded: false)
+        }
     }
 
     func testPlaybackAndDetailsFromFeedAndProfile() async throws {
@@ -59,9 +139,9 @@ final class SocialUITests: XCTestCase {
         }
 
         verifyTap("Home paused")
-        XCTAssertTrue(app.staticTexts["Where did you film this?"].waitForExistence(timeout: 22))
+        XCTAssertTrue(app.secondQuestionOverlay.waitForExistence(timeout: 22))
         captureLayout("Home second question", app)
-        let opening = app.staticTexts["What makes a question worth answering?"].firstMatch
+        let opening = app.openingQuestionOverlay
         XCTAssertTrue(opening.waitForExistence(timeout: 20), "The video must loop back to the first question")
         XCTAssertEqual(surface.label, "Pause video")
         XCTAssertTrue(app.buttons["Unmute Video"].firstMatch.isHittable)
@@ -107,7 +187,9 @@ final class SocialUITests: XCTestCase {
         }
         captureLayout("Video", app)
         app.swipeUp()
-        XCTAssertTrue(app.staticTexts["What makes a question worth answering?"].firstMatch.waitForExistence(timeout: 6))
+        let questionButton = app.buttons["video.question.1"].firstMatch
+        XCTAssertTrue(questionButton.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(questionButton.label.contains("What makes a question worth answering?"))
 
         let question = try XCTUnwrap(URL(string: "fiveq://questions/6ad606d3-f175-4ce1-84dc-c3ad8f0348c1"))
         app.open(question)
