@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { Readable } from "node:stream";
+import test, { type TestContext } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { GetObjectCommand, PutObjectCommand, S3ServiceException, type S3Client } from "@aws-sdk/client-s3";
 import { ChecksumBoundUploadSigner } from "../src/aws-services.js";
 import {
@@ -11,7 +13,7 @@ import {
   uploadPartKey,
   uploadPartSchema,
 } from "../src/contracts.js";
-import { assembleUpload } from "../src/staged-upload.js";
+import { assembleUpload, writeVerifiedUpload } from "../src/staged-upload.js";
 
 const MiB = 1_024 * 1_024;
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest();
@@ -33,10 +35,18 @@ test("upload parts cover the 500 MiB limit exactly and only the final one may be
   }
 });
 
-test("an immutable completion reconstructs exactly the signed bytes and rejects substitutions", async (t) => {
+async function fixture(
+  t: TestContext,
+  partCount = 3,
+  beforeRead?: (index: number, signal: AbortSignal) => Promise<void>,
+) {
   const directory = await mkdtemp(join(tmpdir(), "fiveq-parts-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const chunks = [Buffer.alloc(MiB, 1), Buffer.alloc(4 * MiB, 2), Buffer.alloc(145, 3)];
+  const chunks: Buffer[] = [
+    Buffer.alloc(MiB, 1),
+    ...Array.from({ length: partCount - 2 }, (_, i) => Buffer.alloc(4 * MiB, i + 2)),
+    Buffer.alloc(145, partCount),
+  ];
   const bytes = Buffer.concat(chunks);
   const id = "ad1ce717-c996-4cd7-bc05-5061f625da4c";
   const incomingKey = `incoming/${id}/frozen.mp4`;
@@ -50,7 +60,7 @@ test("an immutable completion reconstructs exactly the signed bytes and rejects 
   const manifest = { parts, checksumSha256: attempt.checksumSha256, byteLength: bytes.length };
   const mediaBucketName = "fiveq-test-media";
   const client = {
-    async send(command: PutObjectCommand | GetObjectCommand) {
+    async send(command: PutObjectCommand | GetObjectCommand, options: { abortSignal: AbortSignal }) {
       assert.equal(command.input.Bucket, mediaBucketName);
       const key = command.input.Key!;
       if (command instanceof PutObjectCommand) {
@@ -71,6 +81,7 @@ test("an immutable completion reconstructs exactly the signed bytes and rejects 
       assert.equal(command.input.VersionId, isManifest ? "pinned-version" : undefined);
       const data = keys.get(key);
       if (!data) throw new S3ServiceException({ name: "AccessDenied", $fault: "client", $metadata: { httpStatusCode: 403 } });
+      if (!isManifest && beforeRead) await beforeRead(chunks.indexOf(data), options.abortSignal);
       return {
         ContentLength: data.length,
         ServerSideEncryption: "AES256",
@@ -85,12 +96,92 @@ test("an immutable completion reconstructs exactly the signed bytes and rejects 
   await store.complete(incomingKey, manifest);
   const assemble = (file: string, source = attempt) =>
     assembleUpload(client, mediaBucketName, "pinned-version", source, join(directory, file));
+  return { assemble, attempt, directory, bytes, keys, parts, manifest };
+}
+
+test("an immutable completion reconstructs exactly the signed bytes and rejects substitutions", async (t) => {
+  const { assemble, attempt, directory, bytes, keys, parts } = await fixture(t);
   await assemble("render.mp4");
   assert.deepEqual(await readFile(join(directory, "render.mp4")), bytes);
   await assert.rejects(assemble("wrong.mp4", { ...attempt, expectedByteLength: 1 }), { code: "object_manifest_mismatch" });
-  const last = uploadPartKey(id, parts[2]!);
+  const last = uploadPartKey(attempt.id, parts[2]!);
   keys.set(last, Buffer.alloc(145, 4));
   await assert.rejects(assemble("tampered.mp4"), { code: "upload_part_mismatch" });
   keys.delete(last);
   await assert.rejects(assemble("missing.mp4"), { code: "upload_part_missing" });
+});
+
+test("the download window refills before the slowest part finishes, preserving byte order", async (t) => {
+  const fourth = Promise.withResolvers<void>();
+  const started: number[] = [];
+  let active = 0;
+  let peak = 0;
+  const { directory, assemble, bytes } = await fixture(t, 6, async (index) => {
+    started.push(index);
+    peak = Math.max(peak, ++active);
+    if (index === 4) fourth.resolve();
+    if (index === 3) await fourth.promise;
+    await Promise.resolve();
+    active--;
+  });
+  await assemble("ordered.mp4");
+  assert.equal(peak, 4);
+  assert.deepEqual(started, [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(await readFile(join(directory, "ordered.mp4")), bytes);
+});
+
+test("a failed later part cancels earlier downloads and preserves the original error", async (t) => {
+  const failure = new Error("lost connection");
+  const started: number[] = [];
+  const stopped: number[] = [];
+  const { assemble } = await fixture(t, 6, async (index, signal) => {
+    started.push(index);
+    if (index === 2) throw failure;
+    try {
+      await wait(2_000, undefined, { signal });
+    } finally {
+      if (signal.aborted) stopped.push(index);
+    }
+  });
+  await assert.rejects(assemble("interrupted.mp4"), (error) => error === failure);
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  assert.deepEqual(stopped.sort(), [0, 1, 3]);
+});
+
+test("a local write error also stops any outstanding downloads", async (t) => {
+  let started = 0;
+  let stopped = 0;
+  const { assemble } = await fixture(t, 6, async (_, signal) => {
+    started++;
+    try {
+      await wait(2_000, undefined, { signal });
+    } finally {
+      if (signal.aborted) stopped++;
+    }
+  });
+  await assert.rejects(assemble("missing/destination.mp4"), { code: "ENOENT" });
+  assert.equal(stopped, started);
+});
+
+test("valid individual parts still require the frozen whole-file digest", async (t) => {
+  const { assemble, attempt, keys, manifest } = await fixture(t);
+  const checksumSha256 = "0".repeat(64);
+  keys.set(attempt.incomingKey + ".parts", Buffer.from(JSON.stringify({ ...manifest, checksumSha256 })));
+  await assert.rejects(assemble("mismatch.mp4", { ...attempt, checksumSha256 }), { code: "checksum_mismatch" });
+});
+
+test("single PUT streams enforce length and digest and cannot overwrite a file", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "fiveq-put-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bytes = Buffer.from("the complete video");
+  const attempt = { expectedByteLength: bytes.length, checksumSha256: digest(bytes).toString("hex") };
+  const write = (file: string, data: Buffer) => writeVerifiedUpload(
+    Readable.from([data.subarray(0, 3), data.subarray(3)]), join(directory, file), attempt,
+  );
+  await write("video.mp4", bytes);
+  await assert.rejects(write("video.mp4", bytes), { code: "EEXIST" });
+  assert.deepEqual(await readFile(join(directory, "video.mp4")), bytes);
+  await assert.rejects(write("changed.mp4", Buffer.alloc(bytes.length)), { code: "checksum_mismatch" });
+  await assert.rejects(write("short.mp4", bytes.subarray(1)), { code: "checksum_mismatch" });
+  await assert.rejects(write("extra.mp4", Buffer.alloc(bytes.length + 1)), { code: "object_manifest_mismatch" });
 });

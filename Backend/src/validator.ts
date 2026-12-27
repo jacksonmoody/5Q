@@ -1,8 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -24,7 +23,7 @@ import {
   reelCoverFrameMs,
 } from "./media-validation.js";
 import { runtimeConfig } from "./runtime-config.js";
-import { assembleUpload } from "./staged-upload.js";
+import { assembleUpload, writeVerifiedUpload } from "./staged-upload.js";
 
 const s3 = new S3Client({});
 
@@ -130,14 +129,6 @@ function validationHeartbeat(
   };
 }
 
-async function fileSha256(filePath: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(filePath)) {
-    hash.update(chunk as Buffer);
-  }
-  return hash.digest("hex");
-}
-
 function decodedObjectKey(record: S3EventRecord): string {
   return decodeURIComponent(record.s3.object.key.replace(/\+/gu, " "));
 }
@@ -178,7 +169,7 @@ async function downloadExactVersion(
   if (!(output.Body instanceof Readable)) {
     throw new MediaValidationError("object_stream_unavailable", "S3 did not return a readable object.");
   }
-  await pipeline(output.Body, createWriteStream(filePath, { flags: "wx" }));
+  await writeVerifiedUpload(output.Body, filePath, attempt);
 }
 
 function copySource(bucketName: string, objectKey: string, objectVersion: string): string {
@@ -227,9 +218,6 @@ async function processRecord(
       await assembleUpload(s3, bucketName, objectVersion, attempt, temporaryPath);
     } else {
       await downloadExactVersion(bucketName, objectKey, objectVersion, temporaryPath, attempt);
-    }
-    if (await fileSha256(temporaryPath) !== attempt.checksumSha256) {
-      throw new MediaValidationError("checksum_mismatch", "The downloaded media checksum differs.");
     }
     const probe = await probeMedia(temporaryPath, attempt.manifest);
     const coverFrameMs = reelCoverFrameMs(attempt.manifest);
