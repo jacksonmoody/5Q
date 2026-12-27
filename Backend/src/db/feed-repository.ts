@@ -275,7 +275,7 @@ export class FeedRepository {
     subject: string,
     reelId: string,
     liked: boolean,
-  ): Promise<LikeResponse & { pushRecipientId: string | null }> {
+  ): Promise<LikeResponse & { pushRecipientId: string | null; pushActorId: string }> {
     const viewerId = await this.viewerId(subject);
     const response = await this.database.transaction(async (transaction) => {
       const reel = await this.publishedReelForUpdate(transaction, reelId);
@@ -328,6 +328,7 @@ export class FeedRepository {
       return {
         ...likeResponseSchema.parse({ reelId, liked, likeCount }),
         pushRecipientId,
+        pushActorId: viewerId,
       };
     });
     return response;

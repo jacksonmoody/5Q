@@ -160,6 +160,44 @@ test("new SNS endpoints are reconciled before being persisted", async () => {
   assert.ok(calls[1] instanceof GetEndpointAttributesCommand);
 });
 
+test("lock screen alerts use the actor's first name and only the intended push metadata", async () => {
+  const calls: PublishCommand[] = [];
+  const client = {
+    send: async (command: PublishCommand) => { calls.push(command); },
+  } as unknown as SNSClient;
+  const notifier = new PushNotifier({
+    production: "arn:aws:sns:us-east-1:111111111111:app/APNS/fiveq",
+  }, client);
+  const endpoint = "arn:aws:sns:us-east-1:111111111111:endpoint/APNS/fiveq/device";
+  const otherApp = "arn:aws:sns:us-east-1:111111111111:endpoint/APNS/other/device";
+  for (const [type, destination, name, body] of [
+    ["questionReceived", "questions", " \tJackson\nMoody ", "Jackson asked you a new question!"],
+    ["follow", "profiles", "Zoë-Anne\u00a0Doe", "Zoë-Anne started following you!"],
+    ["reelPublished", "reels", "李明", "李明 answered your question!"],
+    ["like", "reels", "D’Andre Smith", "D’Andre liked your video!"],
+    ["comment", "reels", "علي أحمد", "علي commented on your video!"],
+    ["like", "reels", null, "Someone liked your video!"],
+    ["comment", "reels", "   ", "Someone commented on your video!"],
+    ["follow", "profiles", "name@example.org", "Someone started following you!"],
+    ["questionReceived", "questions", "X\u202Ealert", "Someone asked you a new question!"],
+    ["reelPublished", "reels", "a".repeat(80), "Someone answered your question!"],
+  ] as const) {
+    const link = `fiveq://${destination}/11111111-1111-4111-8111-111111111111`;
+    await notifier.publish([endpoint, endpoint, otherApp], type, link, name);
+    assert.equal(calls.length, 1);
+    const published = calls.pop()!.input;
+    assert.equal(published.TargetArn, endpoint);
+    const message = JSON.parse(published.Message ?? "{}");
+    assert.equal(message.default, body);
+    assert.equal(message.APNS_SANDBOX, message.APNS);
+    assert.deepEqual(JSON.parse(message.APNS), {
+      aps: { alert: { title: "5Q", body }, sound: "default" },
+      fiveq: { type },
+      deepLink: link,
+    });
+  }
+});
+
 test("push payloads carry a validated top-level deep link", async () => {
   const calls: unknown[] = [];
   const client = {

@@ -121,6 +121,7 @@ test("like set semantics keep counters stable across replays and relikes", async
     liked: true,
     likeCount: 1,
     pushRecipientId: authorId,
+    pushActorId: viewerId,
   });
   assert.equal(replayedLike.likeCount, 1);
   assert.equal(replayedLike.pushRecipientId, null);

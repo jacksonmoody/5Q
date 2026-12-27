@@ -833,23 +833,30 @@ export class FiveQRepository {
 
   public async pushEndpointsForProfiles(
     profileIds: readonly string[],
-  ): Promise<string[]> {
+    actorId: string,
+  ): Promise<{ endpointArns: string[]; actorDisplayName: string | null }> {
     const ids = [...new Set(profileIds)];
     if (ids.length === 0) {
-      return [];
+      return { endpointArns: [], actorDisplayName: null };
     }
     const placeholders = ids.map((_, index) => `CAST(:profile${index} AS uuid)`);
-    const parameters: Record<string, string> = {};
+    const parameters: Record<string, string> = { actorId };
     ids.forEach((id, index) => {
       parameters[`profile${index}`] = id;
     });
     const rows = await this.database.query<Row>(`
-      SELECT DISTINCT platform_endpoint_arn AS "endpointArn"
+      SELECT DISTINCT platform_endpoint_arn AS "endpointArn",
+        (SELECT display_name FROM app.profiles
+          WHERE id = CAST(:actorId AS uuid) AND account_state = 'active'
+        ) AS "actorDisplayName"
       FROM app.device_installations
       WHERE profile_id IN (${placeholders.join(", ")})
         AND enabled = true AND platform_endpoint_arn IS NOT NULL
     `, parameters, { retryTransient: true });
-    return rows.map((row) => requiredString(row, "endpointArn"));
+    return {
+      endpointArns: rows.map((row) => requiredString(row, "endpointArn")),
+      actorDisplayName: rows[0] ? nullableString(rows[0], "actorDisplayName") : null,
+    };
   }
 
   public async answerableQuestions(

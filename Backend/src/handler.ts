@@ -128,12 +128,14 @@ function defaultDependencies(): HandlerDependencies {
 async function publishPushBestEffort(
   dependencies: HandlerDependencies,
   profileIds: readonly string[],
+  actorId: string,
   eventType: PushEventType,
   deepLink: string,
 ): Promise<void> {
   try {
-    const endpoints = await dependencies.repository.pushEndpointsForProfiles(profileIds);
-    await dependencies.pushNotifier.publish(endpoints, eventType, deepLink);
+    const { endpointArns, actorDisplayName } =
+      await dependencies.repository.pushEndpointsForProfiles(profileIds, actorId);
+    await dependencies.pushNotifier.publish(endpointArns, eventType, deepLink, actorDisplayName);
   } catch {
     // Push is an optional wake-up and must never roll back or fail the
     // originating API mutation.
@@ -364,6 +366,7 @@ async function dispatch(
       await publishPushBestEffort(
         dependencies,
         [result.profileId],
+        result.pushActorId,
         "follow",
         `fiveq://profiles/${result.pushActorId}`,
       );
@@ -441,6 +444,7 @@ async function dispatch(
       await publishPushBestEffort(
         dependencies,
         [result.question.recipient.id],
+        result.question.asker.id,
         "questionReceived",
         `fiveq://questions/${result.question.id}`,
       );
@@ -563,6 +567,7 @@ async function dispatch(
       await publishPushBestEffort(
         dependencies,
         [result.pushRecipientId],
+        result.pushActorId,
         "like",
         `fiveq://reels/${reelId}`,
       );
@@ -600,6 +605,7 @@ async function dispatch(
       await publishPushBestEffort(
         dependencies,
         [result.pushRecipientId],
+        result.comment.author.id,
         "comment",
         `fiveq://reels/${reelId}`,
       );

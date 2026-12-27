@@ -420,6 +420,25 @@ test("explicit profile-picture removal clears storage after saving the profile",
   assert.deepEqual(removals, [["cognito-subject", previous]]);
 });
 
+function pushFixture(recipientId: string, actorId: string) {
+  const pushed: string[] = [];
+  return {
+    pushed,
+    pushEndpointsForProfiles: async (ids: readonly string[], actor: string) => {
+      assert.deepEqual(ids, [recipientId]);
+      assert.equal(actor, actorId);
+      return { endpointArns: ["endpoint"], actorDisplayName: "Jackson Moody" };
+    },
+    pushNotifier: {
+      publish: async (endpoints: string[], type: string, link: string, name: string) => {
+        assert.deepEqual(endpoints, ["endpoint"]);
+        assert.equal(name, "Jackson Moody");
+        pushed.push(`${type}:${link}`);
+      },
+    },
+  };
+}
+
 test("new questions retain their targeted push while idempotent replays do not", async () => {
   const question = {
     id: "11111111-1111-4111-8111-111111111111",
@@ -443,17 +462,14 @@ test("new questions retain their targeted push while idempotent replays do not",
     updatedAt: "2026-07-15T12:00:00.000Z",
   } as const;
   let isReplay = false;
-  const pushed: string[] = [];
+  const { pushed, pushNotifier, pushEndpointsForProfiles } =
+    pushFixture(question.recipient.id, question.asker.id);
   const dependencies = {
     repository: {
       createQuestion: async () => ({ question, pushRequired: !isReplay }),
-      pushEndpointsForProfiles: async () => ["endpoint"],
+      pushEndpointsForProfiles,
     },
-    pushNotifier: {
-      publish: async (_endpoints: readonly string[], type: string, deepLink: string) => {
-        pushed.push(`${type}:${deepLink}`);
-      },
-    },
+    pushNotifier,
   } as unknown as HandlerDependencies;
   const request = authenticatedEvent("POST /v1/questions", {
     recipientId: question.recipient.id,
@@ -507,7 +523,7 @@ test("a new follow pushes the follower profile while a replay does not", async (
   const followedId = "11111111-1111-4111-8111-111111111111";
   const followerId = "22222222-2222-4222-8222-222222222222";
   let isReplay = false;
-  const pushed: string[] = [];
+  const { pushed, pushNotifier, pushEndpointsForProfiles } = pushFixture(followedId, followerId);
   const dependencies = {
     repository: {
       setFollowing: async () => ({
@@ -515,13 +531,9 @@ test("a new follow pushes the follower profile while a replay does not", async (
         following: true,
         pushActorId: isReplay ? null : followerId,
       }),
-      pushEndpointsForProfiles: async () => ["endpoint"],
+      pushEndpointsForProfiles,
     },
-    pushNotifier: {
-      publish: async (_endpoints: readonly string[], type: string, deepLink: string) => {
-        pushed.push(`${type}:${deepLink}`);
-      },
-    },
+    pushNotifier,
   } as unknown as HandlerDependencies;
   const request = engagementEvent("PUT /v1/profiles/{id}/follow", followedId);
 
@@ -602,24 +614,20 @@ test("profile relationship routes are profile-scoped and paginated", async () =>
 test("a newly created like pushes the reel author and keeps metadata private", async () => {
   const reelId = "11111111-1111-4111-8111-111111111111";
   const recipientId = "22222222-2222-4222-8222-222222222222";
-  const pushed: string[] = [];
+  const actorId = "33333333-3333-4333-8333-333333333333";
+  const { pushed, pushNotifier, pushEndpointsForProfiles } = pushFixture(recipientId, actorId);
   const dependencies = {
-    repository: {
-      pushEndpointsForProfiles: async () => ["endpoint"],
-    },
+    repository: { pushEndpointsForProfiles },
     feed: {
       setLiked: async () => ({
         reelId,
         liked: true,
         likeCount: 4,
         pushRecipientId: recipientId,
+        pushActorId: actorId,
       }),
     },
-    pushNotifier: {
-      publish: async (_endpoints: readonly string[], type: string, deepLink: string) => {
-        pushed.push(`${type}:${deepLink}`);
-      },
-    },
+    pushNotifier,
   } as unknown as HandlerDependencies;
 
   const response = await handleRequest(
@@ -628,11 +636,11 @@ test("a newly created like pushes the reel author and keeps metadata private", a
   );
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(likeResponseSchema.parse(JSON.parse(response.body ?? "{}")), {
+  assert.deepEqual(JSON.parse(response.body ?? "{}"), likeResponseSchema.parse({
     reelId,
     liked: true,
     likeCount: 4,
-  });
+  }));
   assert.deepEqual(pushed, [`like:fiveq://reels/${reelId}`]);
 });
 
@@ -642,7 +650,6 @@ test("new comment creation forwards its idempotency key and pushes the reel auth
   const recipientId = "33333333-3333-4333-8333-333333333333";
   let capturedKey: string | undefined;
   let capturedText: string | undefined;
-  const pushed: string[] = [];
   const comment = {
     id: commentId,
     reelId,
@@ -655,10 +662,10 @@ test("new comment creation forwards its idempotency key and pushes the reel auth
     text: "A comment",
     createdAt: "2026-07-14T00:00:00.000Z",
   };
+  const { pushed, pushNotifier, pushEndpointsForProfiles } =
+    pushFixture(recipientId, comment.author.id);
   const dependencies = {
-    repository: {
-      pushEndpointsForProfiles: async () => ["endpoint"],
-    },
+    repository: { pushEndpointsForProfiles },
     feed: {
       createComment: async (
         _subject: string,
@@ -671,11 +678,7 @@ test("new comment creation forwards its idempotency key and pushes the reel auth
         return { comment, pushRecipientId: recipientId };
       },
     },
-    pushNotifier: {
-      publish: async (_endpoints: readonly string[], type: string, deepLink: string) => {
-        pushed.push(`${type}:${deepLink}`);
-      },
-    },
+    pushNotifier,
   } as unknown as HandlerDependencies;
 
   const response = await handleRequest(

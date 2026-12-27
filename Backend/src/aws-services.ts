@@ -335,6 +335,17 @@ export class DeviceEndpointRegistrar {
   }
 }
 
+// Only the first part of a public display name belongs on the lock screen.
+// Skip contact details, control characters and excessively long unbroken names.
+function pushActorName(displayName: string | null): string {
+  const first = displayName?.trim().split(/[\s\u200B]+/u, 1)[0];
+  if (!first || !/\p{L}/u.test(first) || /[\p{Cc}\p{Bidi_Control}@:/]|\.\p{L}/u.test(first)
+    || Array.from(first).length > 40) {
+    return "Someone";
+  }
+  return first;
+}
+
 export class PushNotifier {
   private readonly allowedEndpointPrefixes: readonly string[];
 
@@ -351,16 +362,18 @@ export class PushNotifier {
     endpointArns: readonly string[],
     eventType: PushEventType,
     deepLink: string,
+    actorDisplayName: string | null = null,
   ): Promise<void> {
     if (this.allowedEndpointPrefixes.length === 0) {
       return;
     }
+    const actor = pushActorName(actorDisplayName);
     const bodyByType: Record<PushEventType, string> = {
-      follow: "Someone followed you on 5Q.",
-      questionReceived: "You received a new question on 5Q.",
-      reelPublished: "A question you asked was answered on 5Q.",
-      like: "Someone liked your video on 5Q.",
-      comment: "Someone commented on your video on 5Q.",
+      follow: `${actor} started following you!`,
+      questionReceived: `${actor} asked you a new question!`,
+      reelPublished: `${actor} answered your question!`,
+      like: `${actor} liked your video!`,
+      comment: `${actor} commented on your video!`,
     };
     const body = bodyByType[eventType];
     if (!/^fiveq:\/\/(?:profiles\/[0-9a-f-]+|questions\/[0-9a-f-]+|reels\/[0-9a-f-]+)$/iu.test(deepLink)) {

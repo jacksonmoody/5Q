@@ -275,13 +275,13 @@ async function processRecord(
       coverFrameMs,
     });
     try {
-      const endpoints = await profileRepository.pushEndpointsForProfiles(
-        published.pushRecipientIds,
-      );
+      const { endpointArns, actorDisplayName } =
+        await profileRepository.pushEndpointsForProfiles(published.pushRecipientIds, attempt.creatorId);
       await pushNotifier.publish(
-        endpoints,
+        endpointArns,
         "reelPublished",
         `fiveq://reels/${published.reelId}`,
+        actorDisplayName,
       );
     } catch {
       // The reel is committed. APNs remains an optional best-effort wake-up and

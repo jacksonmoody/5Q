@@ -177,6 +177,34 @@ test("the first answerable page casts nullable Data API cursor parameters", asyn
   }
 });
 
+test("push lookup resolves the active actor separately from enabled recipient devices in one query", async () => {
+  const actorId = "11111111-1111-4111-8111-111111111111";
+  const recipientId = "22222222-2222-4222-8222-222222222222";
+  const database = new class extends RecordingDatabase {
+    public override async query<T extends Row>(sql: string, parameters: SqlParameters = {}) {
+      this.calls.push({ sql, parameters });
+      return ["one", "two"].map((endpointArn) => ({
+        endpointArn, actorDisplayName: "Jackson Moody",
+      })) as unknown as T[];
+    }
+  }();
+  const repository = new FiveQRepository(database, repositoryConfig);
+
+  assert.deepEqual(await repository.pushEndpointsForProfiles([], actorId), {
+    endpointArns: [], actorDisplayName: null,
+  });
+  const targets = await repository.pushEndpointsForProfiles([recipientId, recipientId], actorId);
+  assert.deepEqual(targets, {
+    endpointArns: ["one", "two"], actorDisplayName: "Jackson Moody",
+  });
+  assert.equal(database.calls.length, 1);
+  const { sql, parameters } = database.calls[0]!;
+  assert.deepEqual(parameters, { actorId, profile0: recipientId });
+  assert.match(sql, /id = CAST\(:actorId AS uuid\) AND account_state = 'active'/u);
+  assert.match(sql, /profile_id IN \(CAST\(:profile0 AS uuid\)\)/u);
+  assert.match(sql, /enabled = true AND platform_endpoint_arn IS NOT NULL/u);
+});
+
 test("device ownership reconciliation casts its nullable endpoint parameter", async () => {
   const database = new RecordingDatabase();
   const repository = new FiveQRepository(database, repositoryConfig);
