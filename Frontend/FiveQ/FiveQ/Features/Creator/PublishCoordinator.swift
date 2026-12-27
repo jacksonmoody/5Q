@@ -12,6 +12,8 @@ final class PublishCoordinator {
     private(set) var activeJobID: UUID?
     // Cancellation must target only this publication, even if another editor opens.
     private let exporter = MediaExporter()
+    let compositions: DraftCompositionCache
+    @ObservationIgnored private var waitingPreviews: [CheckedContinuation<Void, Never>] = []
     // The background uploader updates the same SwiftData record after export
     // returns. Reading it here keeps the editor in sync with the final outcome.
     private(set) var currentJob: PublishJobRecord?
@@ -53,6 +55,34 @@ final class PublishCoordinator {
         currentJob = job
         self.dependencies = dependencies
         self.repository = repository ?? dependencies.repository
+        compositions = DraftCompositionCache(
+            builder: dependencies.compositionBuilder, persistence: dependencies.persistence
+        )
+    }
+
+    func localPreview(for recipe: EditRecipe) async throws -> BuiltMediaComposition {
+        guard let job = currentJob, job.recipeID == recipe.id
+        else { throw LocalPersistenceController.AccessError.unavailableDraft }
+        try await waitForPreview(of: job)
+        return try await compositions.build(recipe: recipe, includeEndCard: job.includesEndCard ?? true)
+    }
+
+    func waitForPreview(of job: PublishJobRecord) async throws {
+        guard currentJob === job, let ownerID = persistence.ownerProfileID, job.ownerProfileID == ownerID
+        else { throw CancellationError() }
+        // Only retries can have a legacy manifest with no ending. Wait for
+        // that decision before opening a file that might be replaced.
+        if activeJobID == job.id, job.stage == .draft, job.attemptID != nil {
+            await withCheckedContinuation { waitingPreviews.append($0) }
+        }
+        try Task.checkCancellation()
+        guard currentJob === job, job.stage != .failed, job.stage != .canceled,
+              ownerID == persistence.ownerProfileID else { throw CancellationError() }
+    }
+
+    private func resumeWaitingPreviews() {
+        for request in waitingPreviews { request.resume() }
+        waitingPreviews.removeAll()
     }
 
     func displayJob(for recipeID: UUID) {
@@ -106,15 +136,22 @@ final class PublishCoordinator {
         guard dependencies.persistence.ownerProfileID != nil else { return false }
         switch prior.state {
         case .succeeded:
+            job.includesEndCard = prior.endCardDurationMilliseconds != nil
             acceptedJobID = job.id
-            update(job: job, stage: .succeeded, fraction: 1)
+            update(job: job, stage: .succeeded, fraction: 1, reelID: prior.reelID)
             return false
         case .validating:
+            job.includesEndCard = prior.endCardDurationMilliseconds != nil
             acceptedJobID = job.id
             update(job: job, stage: .validating, fraction: 1)
             return false
         case .waitingForUpload:
             let result = try await repository.cancelAttempt(id: id)
+            if result.state == .succeeded {
+                acceptedJobID = job.id
+                update(job: job, stage: .succeeded, fraction: 1, reelID: result.reelID)
+                return false
+            }
             guard result.state == .canceled else {
                 message = "The previous upload is still finishing. Please try again."
                 return false
@@ -141,6 +178,8 @@ final class PublishCoordinator {
     }
 
     func stopPreparingForSignOut() {
+        compositions.cancel()
+        resumeWaitingPreviews()
         guard stage?.isTransferring != true || partTask != nil else { return }
         activeTask?.cancel()
         partTask?.cancel()
@@ -151,6 +190,8 @@ final class PublishCoordinator {
     func cancel() {
         guard let jobID = activeJobID else { return }
         activeTask?.cancel()
+        compositions.cancel()
+        resumeWaitingPreviews()
         partTask?.cancel()
         Task { await exporter.cancel() }
         Task { await dependencies.uploads.cancel(publishJobID: jobID) }
@@ -168,7 +209,7 @@ final class PublishCoordinator {
                 do {
                     let attempt = try await repository.cancelAttempt(id: attemptID)
                     if attempt.state == .succeeded {
-                        update(job: job, stage: .succeeded, fraction: 1)
+                        update(job: job, stage: .succeeded, fraction: 1, reelID: attempt.reelID)
                     } else {
                         update(job: job, stage: .canceled, fraction: job.progressFraction)
                     }
@@ -176,7 +217,7 @@ final class PublishCoordinator {
                     let attempt = try? await repository.attempt(id: attemptID)
                     switch attempt?.state {
                     case .succeeded:
-                        update(job: job, stage: .succeeded, fraction: 1)
+                        update(job: job, stage: .succeeded, fraction: 1, reelID: attempt?.reelID)
                     case .canceled:
                         update(job: job, stage: .canceled, fraction: job.progressFraction)
                     default:
@@ -205,6 +246,9 @@ final class PublishCoordinator {
         defer {
             preparation.endBackgroundTime()
             activePreparation = nil
+            resumeWaitingPreviews()
+            compositions.finishPublishing()
+            if job.stage == .canceled || job.stage == .failed { compositions.cancel() }
             job.isPreparing = false
             activeJobID = nil
             if dependencies.persistence.ownerProfileID != nil {
@@ -221,7 +265,7 @@ final class PublishCoordinator {
             let attempt: PublishAttempt
             if let existingAttemptID {
                 let existing = try await repository.attempt(id: existingAttemptID)
-                try Task.checkCancellation()
+                if existing.state != .succeeded { try Task.checkCancellation() }
                 switch existing.state {
                 case .failed, .expired:
                     attempt = try await repository.retryAttempt(id: existingAttemptID)
@@ -243,11 +287,14 @@ final class PublishCoordinator {
                     job.attemptID = attempt.id
                     try dependencies.persistence.saveChanges()
                 case .validating, .succeeded:
-                    // Persist the authoritative response before another request can fail.
-                    update(job: job, stage: existing.state == .succeeded ? .succeeded : .validating, fraction: 1)
-                    return
+                    attempt = existing
                 }
             } else {
+                // Prepare only the composition while authorization is in flight.
+                // A retry can already have an exact MP4 and must not need its sources.
+                if job.renderedRelativePath == nil {
+                    try compositions.prepare(recipe: recipe, forPublish: true)
+                }
                 attempt = try await repository.createAttempt(
                     chapters: manifests,
                     idempotencyKey: job.id
@@ -256,6 +303,13 @@ final class PublishCoordinator {
                 try dependencies.persistence.saveChanges()
             }
 
+            job.includesEndCard = attempt.endCardDurationMilliseconds != nil
+            resumeWaitingPreviews()
+            if attempt.state == .validating || attempt.state == .succeeded {
+                update(job: job, stage: attempt.state == .succeeded ? .succeeded : .validating,
+                       fraction: 1, reelID: attempt.reelID)
+                return
+            }
             try Task.checkCancellation()
             job.stagedBytes = 0
             update(job: job, stage: .exporting, fraction: 0)
@@ -323,13 +377,14 @@ final class PublishCoordinator {
                 if let attemptID = job.attemptID {
                     Task {
                         guard dependencies.persistence.ownerProfileID != nil else { return }
-                        let canceled = try? await repository.cancelAttempt(id: attemptID)
+                        var result = try? await repository.cancelAttempt(id: attemptID)
                         // The server can finish validation while the response
                         // to /complete is in flight. Honor a committed video.
-                        if canceled == nil, job.stage == .canceled,
-                           let result = try? await repository.attempt(id: attemptID),
-                           result.state == .succeeded, job.attemptID == attemptID, job.stage == .canceled {
-                            update(job: job, stage: .succeeded, fraction: 1)
+                        if result == nil, job.stage == .canceled {
+                            result = try? await repository.attempt(id: attemptID)
+                        }
+                        if result?.state == .succeeded, job.attemptID == attemptID, job.stage == .canceled {
+                            update(job: job, stage: .succeeded, fraction: 1, reelID: result?.reelID)
                         }
                         dependencies.persistence.publications.reservationReleased()
                     }
@@ -356,13 +411,14 @@ final class PublishCoordinator {
                 let result = try await remote.completeUpload(
                     attemptID: attemptID, byteLength: byteLength, checksumSHA256: checksum, parts: parts
                 )
-                try Task.checkCancellation()
+                if result.state != .succeeded { try Task.checkCancellation() }
                 guard result.id == attemptID, result.expectedByteLength == byteLength,
                       result.checksumSHA256 == checksum,
                       [.waitingForUpload, .validating, .succeeded].contains(result.state) else {
                     throw PublishCoordinatorError.frozenRenderMismatch
                 }
-                update(job: job, stage: result.state == .succeeded ? .succeeded : .validating, fraction: 1)
+                update(job: job, stage: result.state == .succeeded ? .succeeded : .validating,
+                       fraction: 1, reelID: result.reelID)
                 return
             } catch {
                 try Task.checkCancellation()
@@ -416,8 +472,8 @@ final class PublishCoordinator {
             throw PublishCoordinatorError.missingFrozenRender
         }
         // Retried pre-update attempts must still match their frozen chapter-only manifest.
-        let built = try await dependencies.compositionBuilder.build(
-            recipe: recipe, includeEndCard: attempt.endCardDurationMilliseconds != nil
+        let built = try await compositions.build(
+            recipe: recipe, includeEndCard: job.includesEndCard ?? true, forPublish: true
         )
         exportProgress = 0
         let destination = try await dependencies.mediaFiles.renderedURL(jobID: job.id)
@@ -491,8 +547,9 @@ final class PublishCoordinator {
         return (destination, export.container.byteCount, export.container.sha256, parts)
     }
 
-    private func update(job: PublishJobRecord, stage: PublishJobStage, fraction: Double) {
+    private func update(job: PublishJobRecord, stage: PublishJobStage, fraction: Double, reelID: UUID? = nil) {
         guard dependencies.persistence.ownerProfileID != nil else { return }
+        if stage == .succeeded { job.publishedReelID = reelID }
         job.stage = stage
         if stage != .failed { job.lastErrorCode = nil }
         job.progressFraction = fraction

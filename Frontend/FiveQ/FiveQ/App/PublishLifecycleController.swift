@@ -270,6 +270,7 @@ final class PublishLifecycleController {
             return
         }
         guard let attempt else { return }
+        if job.includesEndCard == nil { job.includesEndCard = attempt.endCardDurationMilliseconds != nil }
         switch attempt.state {
         case .waitingForUpload:
             // The S3 event and backend transition may lag the URLSession
@@ -289,6 +290,7 @@ final class PublishLifecycleController {
             job.lastErrorCode = nil
             update(job, stage: .validating, fraction: 1)
         case .succeeded:
+            job.publishedReelID = attempt.reelID
             update(job, stage: .succeeded, fraction: 1)
             job.lastErrorCode = nil
             try? dependencies.persistence.saveChanges()

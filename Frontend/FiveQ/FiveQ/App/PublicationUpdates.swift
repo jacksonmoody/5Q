@@ -13,6 +13,15 @@ final class PublicationUpdates {
         let succeeded: Bool
     }
 
+    let covers = PublicationCovers()
+    // Keep the local tile until the profile response actually includes the post.
+    // Only this session's new successes are eligible, never historical jobs.
+    @ObservationIgnored private(set) var awaitingProfile: Set<UUID> = []
+
+    func receivedProfileVideo(for jobID: UUID) {
+        awaitingProfile.remove(jobID)
+    }
+
     private(set) var revision = 0
     private(set) var lastSuccess: UUID?
     private(set) var inboxRefresh = 0
@@ -40,7 +49,10 @@ final class PublicationUpdates {
         if job.stage == .failed || job.stage == .canceled { reservationReleased() }
         dismissResults(for: job.recipeID)
         guard job.stage == .succeeded || job.stage == .failed else { return }
-        if job.stage == .succeeded { lastSuccess = job.id }
+        if job.stage == .succeeded {
+            if job.publishedReelID != nil { awaitingProfile.insert(job.id) }
+            lastSuccess = job.id
+        }
         results.append(Result(jobID: job.id, recipeID: job.recipeID, succeeded: job.stage == .succeeded))
     }
 
@@ -51,6 +63,8 @@ final class PublicationUpdates {
     func endSession() {
         for publisher in preparing.values { publisher.stopPreparingForSignOut() }
         preparing.removeAll()
+        covers.removeAll()
+        awaitingProfile.removeAll()
         results.removeAll()
     }
 

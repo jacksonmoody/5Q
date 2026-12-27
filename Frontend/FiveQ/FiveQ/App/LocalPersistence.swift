@@ -45,6 +45,10 @@ final class PublishJobRecord {
     fileprivate(set) var ownerProfileID: UUID?
     var recipeID: UUID
     var attemptID: UUID?
+    // Match the confirmed post to its local cover even after relaunch.
+    var publishedReelID: UUID?
+    // Older attempts can predate the branded ending.
+    var includesEndCard: Bool?
     var stageRawValue: String
     var renderedRelativePath: String?
     var byteLength: Int64?
@@ -203,6 +207,14 @@ final class LocalPersistenceController {
 
     func recipe(id: UUID) throws -> EditRecipe? {
         guard let record = try draftRecord(id: id) else { return nil }
+        return try FiveQJSON.decoder().decode(EditRecipe.self, from: record.recipeData)
+    }
+
+    // A timed-out transfer may succeed after its draft was edited again.
+    // Only the original edit can supply a local preview or cover for that job.
+    func recipe(forPublication job: PublishJobRecord) throws -> EditRecipe? {
+        guard job.ownerProfileID == ownerProfileID, let record = try draftRecord(id: job.recipeID),
+              record.updatedAt <= job.createdAt else { return nil }
         return try FiveQJSON.decoder().decode(EditRecipe.self, from: record.recipeData)
     }
 

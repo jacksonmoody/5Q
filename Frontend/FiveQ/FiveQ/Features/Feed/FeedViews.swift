@@ -614,10 +614,11 @@ private struct PlaybackRetryView: View {
     }
 }
 
-private struct PublishedVideo: View {
+struct PublishedVideo: View {
     let player: AVPlayer
     let togglePlayback: () -> Void
     var gravity: AVLayerVideoGravity = .resizeAspectFill
+    var identifier = "video.playback"
 
     var body: some View {
         let paused = player.timeControlStatus == .paused
@@ -636,7 +637,7 @@ private struct PublishedVideo: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(paused ? "Play video" : "Pause video")
-            .accessibilityIdentifier("video.playback")
+            .accessibilityIdentifier(identifier)
             .accessibilityAction { togglePlayback() }
     }
 }

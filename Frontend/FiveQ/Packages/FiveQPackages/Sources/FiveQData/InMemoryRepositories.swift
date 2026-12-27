@@ -127,6 +127,11 @@ public actor InMemoryFiveQRepository: FiveQRepository {
         )
         reelsByID = includeCurrentProfile ? [reelID: reel] : [:]
         #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish") {
+            // The fixture is the answer to the inbox question. It must not be
+            // visible through either the feed or the profile before validation.
+            testPublication = reelsByID.removeValue(forKey: reelID)
+        }
         if includeCurrentProfile, ProcessInfo.processInfo.arguments.contains("-fiveq-paged-feed") {
             let nextID = UUID(uuidString: "8E55BE01-82D2-4F01-8259-21DE66B0D87F")!
             let prompts = [
@@ -450,6 +455,12 @@ public actor InMemoryFiveQRepository: FiveQRepository {
 
     public func attempt(id: UUID) async throws -> PublishAttempt {
         guard let attempt = attempts[id] else { throw PreviewRepositoryError.notFound }
+        #if DEBUG && targetEnvironment(simulator)
+        if attempt.state == .validating, let gate = testPublicationGate,
+           FileManager.default.fileExists(atPath: gate) {
+            return finishTestUpload(attempt)
+        }
+        #endif
         return attempt
     }
 
@@ -467,20 +478,30 @@ public actor InMemoryFiveQRepository: FiveQRepository {
 
     #if DEBUG && targetEnvironment(simulator)
     private var failNextTestUpload = ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish-failure")
+    private var testPublication: Reel?
+    private let testPublicationGate = ProcessInfo.processInfo.environment["FIVEQ_TEST_PUBLISH_GATE"]
 
     /// Expose the test result through the same attempt polling used after a real upload.
     public func completeTestUpload(attemptID: UUID) {
         guard ProcessInfo.processInfo.arguments.contains("-fiveq-test-publish"),
               let attempt = attempts[attemptID], attempt.state == .waitingForUpload else { return }
+        if testPublicationGate != nil {
+            _ = setTestState(.validating, for: attempt)
+        } else {
+            _ = finishTestUpload(attempt)
+        }
+    }
+
+    private func finishTestUpload(_ attempt: PublishAttempt) -> PublishAttempt {
         if failNextTestUpload {
             failNextTestUpload = false
-            _ = setTestState(.failed, for: attempt)
-            return
+            return setTestState(.failed, for: attempt)
         }
-        _ = setTestState(.succeeded, for: attempt)
+        if let reel = testPublication { reelsByID[reel.id] = reel }
         for chapter in attempt.chapters where questions[chapter.questionID]?.state == .pending {
             _ = try? transitionQuestion(id: chapter.questionID, state: .answered)
         }
+        return setTestState(.succeeded, for: attempt)
     }
 
     private func setTestState(_ state: PublishAttemptState, for attempt: PublishAttempt) -> PublishAttempt {
@@ -489,6 +510,7 @@ public actor InMemoryFiveQRepository: FiveQRepository {
             endCardDurationMilliseconds: attempt.endCardDurationMilliseconds,
             leaseExpiresAt: attempt.leaseExpiresAt,
             expectedByteLength: attempt.expectedByteLength, checksumSHA256: attempt.checksumSHA256,
+            reelID: state == .succeeded ? testPublication?.id : nil,
             errorCode: state == .failed ? "validation_failed" : nil,
             createdAt: attempt.createdAt, updatedAt: .now
         )

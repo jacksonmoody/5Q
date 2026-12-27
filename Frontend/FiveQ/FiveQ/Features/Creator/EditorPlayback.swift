@@ -23,7 +23,7 @@ final class EditorPlayback: Identifiable {
     @ObservationIgnored private var seeking = false
     @ObservationIgnored private var observations = Set<AnyCancellable>()
 
-    func rebuild(recipe: EditRecipe, builder: MediaCompositionBuilder, at milliseconds: Int) async {
+    func rebuild(recipe: EditRecipe, builder: DraftCompositionCache, at milliseconds: Int) async {
         guard !Task.isCancelled else { return }
         // Keep the paused frame on screen while the next composition is built.
         invalidate()

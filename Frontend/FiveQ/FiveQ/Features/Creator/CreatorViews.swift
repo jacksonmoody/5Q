@@ -425,7 +425,7 @@ struct CreatorView: View {
         .fullScreenCover(item: $previewPlayback) { playback in
             CreatorPreviewView(
                 recipe: model.recipe,
-                builder: dependencies.compositionBuilder,
+                builder: model.publisher.compositions,
                 playback: playback
             )
         }
@@ -757,7 +757,7 @@ private struct PreviewPlayer: UIViewControllerRepresentable {
 @MainActor
 private struct CreatorPreviewView: View {
     let recipe: EditRecipe
-    let builder: MediaCompositionBuilder
+    let builder: DraftCompositionCache
     let playback: EditorPlayback
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase

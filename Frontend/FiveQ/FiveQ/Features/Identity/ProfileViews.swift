@@ -196,6 +196,7 @@ private final class ProfileDetailModel {
     private let reelRepository: any ReelRepository
     private var nextReelCursor: String?
     private var loadedProfileID: UUID?
+    private var loadGeneration = 0
 
     init(profiles: any ProfileRepository, reels: any ReelRepository) {
         self.profiles = profiles
@@ -221,17 +222,20 @@ private final class ProfileDetailModel {
     }
 
     func loadReels(id: UUID) async {
+        // A refresh started before publication can finish after the new post.
+        loadGeneration += 1
+        let generation = loadGeneration
         loadedProfileID = id
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
         do {
             let page = try await reelRepository.reels(profileID: id, cursor: nil, limit: 20)
-            guard loadedProfileID == id else { return }
+            guard generation == loadGeneration, loadedProfileID == id else { return }
             reels = page.items
             nextReelCursor = page.nextCursor
             message = nil
         } catch {
-            guard loadedProfileID == id else { return }
+            guard generation == loadGeneration, loadedProfileID == id else { return }
             message = "Your videos could not be loaded."
         }
     }
@@ -242,6 +246,7 @@ private final class ProfileDetailModel {
               let cursor = nextReelCursor,
               !isLoadingMore
         else { return }
+        let generation = loadGeneration
         isLoadingMore = true
         defer { isLoadingMore = false }
         do {
@@ -250,13 +255,13 @@ private final class ProfileDetailModel {
                 cursor: cursor,
                 limit: 20
             )
-            guard loadedProfileID == profileID else { return }
+            guard generation == loadGeneration, loadedProfileID == profileID else { return }
             let knownIDs = Set(reels.map(\.id))
             reels.append(contentsOf: page.items.filter { !knownIDs.contains($0.id) })
             nextReelCursor = page.nextCursor
             message = nil
         } catch {
-            guard loadedProfileID == profileID else { return }
+            guard generation == loadGeneration, loadedProfileID == profileID else { return }
             message = "Additional videos could not be loaded."
         }
     }
@@ -435,6 +440,8 @@ struct MeView: View {
     @Environment(TabRouter.self) private var router
     @State private var model: ProfileDetailModel
     @State private var selectedReel: Reel?
+    @State private var uploads = ProfileUploads()
+    @State private var selectedUpload: PendingProfileVideo?
 
     init(session: SessionController, dependencies: AppDependencies) {
         self.session = session
@@ -446,6 +453,7 @@ struct MeView: View {
     }
 
     var body: some View {
+        let pending = uploads.visible(excluding: model.reels)
         List {
             if let profile = session.authenticatedProfile {
                 VStack(alignment: .leading, spacing: FiveQSpacing.medium) {
@@ -467,13 +475,13 @@ struct MeView: View {
                 }
                 .profileSection()
 
-                if model.isLoading && model.reels.isEmpty {
+                if model.isLoading && model.reels.isEmpty && pending.isEmpty {
                     ProgressView("Loading videos…")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, FiveQSpacing.xLarge)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                } else if model.reels.isEmpty {
+                } else if model.reels.isEmpty && pending.isEmpty {
                     FiveQEmptyStateView(
                         title: "No Videos Yet",
                         message: "Published answers will appear here.",
@@ -482,13 +490,16 @@ struct MeView: View {
                     .profileSection()
                 }
 
-                if !model.reels.isEmpty {
+                if !model.reels.isEmpty || !pending.isEmpty {
                     ProfileVideoGrid(
                         reels: model.reels,
                         repository: dependencies.repository,
                         playback: dependencies.playback,
                         select: { selectedReel = $0 },
-                        loadMore: { await model.loadMoreIfNeeded(after: $0) }
+                        loadMore: { await model.loadMoreIfNeeded(after: $0) },
+                        pending: pending, localSources: uploads.published,
+                        ownerStore: dependencies.persistence,
+                        selectPending: { selectedUpload = $0 }
                     )
                     .profileSection()
                 }
@@ -520,6 +531,10 @@ struct MeView: View {
                     .accessibilityLabel("My Profile")
             }
         }
+        .onChange(of: dependencies.persistence.publications.revision, initial: true) { _, _ in
+            refreshUploads()
+        }
+        .onChange(of: model.reels.map(\.id)) { _, _ in refreshUploads() }
         .task(id: session.authenticatedProfile?.id) { await refresh() }
         .onChange(of: dependencies.persistence.publications.lastSuccess) { _, _ in
             if let id = session.authenticatedProfile?.id {
@@ -527,12 +542,20 @@ struct MeView: View {
             }
         }
         .refreshable { await refresh() }
+        .fullScreenCover(item: $selectedUpload) { upload in
+            PendingProfilePlayer(video: upload, sound: dependencies.soundPreference)
+        }
         .fullScreenCover(item: $selectedReel) { reel in
             ProfileReelPlayerView(reelID: reel.id, dependencies: dependencies)
         }
     }
 
+    private func refreshUploads() {
+        uploads.refresh(owner: session.authenticatedProfile?.id, dependencies: dependencies, reels: model.reels)
+    }
+
     private func refresh() async {
+        refreshUploads()
         guard let profileID = session.authenticatedProfile?.id else { return }
         async let counts: Void = session.refreshCurrentProfile()
         await model.loadReels(id: profileID)
@@ -930,6 +953,11 @@ private struct ProfileVideoGrid: View {
     let select: (Reel) -> Void
     let loadMore: (Reel) async -> Void
 
+    var pending: [PendingProfileVideo] = []
+    var localSources: [UUID: PublishJobRecord] = [:]
+    var ownerStore: LocalPersistenceController?
+    var selectPending: ((PendingProfileVideo) -> Void)?
+
     @State private var thumbnails: [UUID: CGImage] = [:]
     @State private var loadingReelIDs: Set<UUID> = []
     @State private var failedReelIDs: Set<UUID> = []
@@ -937,7 +965,7 @@ private struct ProfileVideoGrid: View {
     var body: some View {
         // Give a single video the full width. Larger libraries keep a
         // consistent portrait grid, including a partially filled last row.
-        let single = reels.count == 1
+        let single = reels.count + pending.count == 1
         let columns = [GridItem(single ? .flexible() : .adaptive(minimum: 145), spacing: 10)]
         VStack(alignment: .leading, spacing: 12) {
             Text("Videos")
@@ -946,13 +974,36 @@ private struct ProfileVideoGrid: View {
                 .accessibilityAddTraits(.isHeader)
 
             LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(pending) { upload in
+                    Button { selectPending?(upload) } label: {
+                        ProfileVideoGridCell(
+                            question: upload.recipe.chapters.first?.questionText,
+                            views: nil, thumbnail: thumbnails[upload.id],
+                            failedToLoad: failedReelIDs.contains(upload.id),
+                            isSingle: single, publisher: upload.publisher
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(upload.recipe.chapters.first?.questionText ?? "Q&A Video")
+                    .accessibilityValue(upload.job.isInProgress ? "Publishing, only you can preview" : "Published")
+                    .accessibilityHint("Plays a local preview")
+                    .accessibilityIdentifier("me.pendingVideo")
+                    .task(id: upload.id) {
+                        guard let ownerStore else { return }
+                        let cover = await ownerStore.publications.covers.image(for: upload.job, in: ownerStore)
+                        guard !Task.isCancelled else { return }
+                        thumbnails[upload.id] = cover
+                        if cover == nil { failedReelIDs.insert(upload.id) }
+                    }
+                }
                 ForEach(reels) { reel in
                     Button {
                         select(reel)
                     } label: {
                         ProfileVideoGridCell(
-                            reel: reel,
-                            thumbnail: thumbnails[reel.id],
+                            question: reel.chapters.first?.questionText,
+                            views: reel.uniqueViewCount,
+                            thumbnail: thumbnails[reel.id] ?? localSources[reel.id].flatMap { thumbnails[$0.id] },
                             failedToLoad: failedReelIDs.contains(reel.id),
                             isSingle: single
                         )
@@ -963,6 +1014,7 @@ private struct ProfileVideoGrid: View {
                         "\(reel.uniqueViewCount) view\(reel.uniqueViewCount == 1 ? "" : "s")"
                     )
                     .accessibilityHint("Plays the video full screen")
+                    .accessibilityIdentifier(ownerStore == nil ? "profile.video" : "me.video")
                     .task(id: reel.id) {
                         await loadThumbnail(for: reel)
                     }
@@ -981,6 +1033,12 @@ private struct ProfileVideoGrid: View {
         else { return }
         defer { loadingReelIDs.remove(reel.id) }
 
+        if let ownerStore, let job = localSources[reel.id],
+           let image = await ownerStore.publications.covers.image(for: job, in: ownerStore) {
+            thumbnails[reel.id] = image
+            return
+        }
+        guard !Task.isCancelled else { return }
         do {
             let session = try await repository.playbackSession(reelID: reel.id)
             let asset = try playback.asset(for: session)
@@ -1007,10 +1065,12 @@ private struct ProfileVideoGrid: View {
 }
 
 private struct ProfileVideoGridCell: View {
-    let reel: Reel
+    let question: String?
+    let views: Int?
     let thumbnail: CGImage?
     let failedToLoad: Bool
     let isSingle: Bool
+    var publisher: PublishCoordinator?
 
     var body: some View {
         // Let the poster define the layout so a portrait cover cannot
@@ -1039,21 +1099,33 @@ private struct ProfileVideoGridCell: View {
             }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: FiveQSpacing.small) {
-                    if let question = reel.chapters.first?.questionText {
+                    if let question {
                         Text(question)
                             .font(.system(isSingle ? .title2 : .subheadline, design: .rounded, weight: .bold))
                             .lineLimit(3)
                             .multilineTextAlignment(.leading)
                     }
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                        Text(reel.uniqueViewCount, format: .number.notation(.compactName))
+                    if let views {
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.fill")
+                            Text(views, format: .number.notation(.compactName))
+                        }
+                        .font(.caption.weight(.semibold))
+                    } else if let publisher, publisher.stage != .succeeded {
+                        ProgressView(value: publisher.progressFraction)
+                            .tint(Color(red: 0.54, green: 0.83, blue: 1))
+                            .background(.white.opacity(0.25), in: .capsule)
                     }
-                    .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                 .padding(isSingle ? 20 : 12)
+            }
+            .overlay(alignment: .topLeading) {
+                if let publisher, publisher.stage != .succeeded {
+                    PrivatePublicationLabel()
+                        .padding(isSingle ? 14 : 9)
+                }
             }
             .clipShape(.rect(cornerRadius: isSingle ? FiveQRadius.large : FiveQRadius.medium))
             .contentShape(.rect)

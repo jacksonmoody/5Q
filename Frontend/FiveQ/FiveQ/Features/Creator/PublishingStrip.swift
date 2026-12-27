@@ -69,20 +69,11 @@ struct PublishingStrip: View {
             .accessibilityHidden(true)
             .task(id: publisher.currentJob?.id) {
                 cover = nil
+                guard let job = publisher.currentJob else { return }
                 let store = publisher.persistence
-                guard let job = publisher.currentJob,
-                      let chapter = try? store.recipe(id: job.recipeID)?.chapters.first,
-                      let clip = chapter.clip,
-                      (0 ..< clip.durationMilliseconds).contains(chapter.coverFrameMilliseconds)
-                else { return }
-                // Use the selected frame and edits, even before the export exists.
-                let frames = await EditorFrames.images(
-                    clip: clip, root: store.mediaRoot,
-                    at: clip.trimStartMilliseconds + chapter.coverFrameMilliseconds,
-                    filters: [clip.filter], width: 108
-                )
+                let frame = await store.publications.covers.image(for: job, in: store)
                 guard !Task.isCancelled else { return }
-                cover = frames[clip.filter]
+                cover = frame
             }
     }
 

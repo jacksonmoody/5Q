@@ -124,11 +124,13 @@ final class CreatorUITests: XCTestCase {
     }
 
     private func openEditor(
-        appearance: String? = nil, fullSource: URL? = nil, extraArguments: [String] = []
+        appearance: String? = nil, fullSource: URL? = nil, extraArguments: [String] = [],
+        publicationGate: URL? = nil
     ) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["FIVEQ_TEST_APPEARANCE"] = appearance
+        app.launchEnvironment["FIVEQ_TEST_PUBLISH_GATE"] = publicationGate?.path
         app.launchArguments = ["-fiveq-social-tests", "-fiveq-creator-draft"] + extraArguments
         if fullSource != nil { app.launchArguments.append("-fiveq-full-source-draft") }
         app.launchEnvironment["FIVEQ_TEST_VIDEO"] = try XCTUnwrap(
@@ -214,6 +216,97 @@ final class CreatorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["answer.shareProfile"].waitForExistence(timeout: 8))
         XCTAssertFalse(question.exists)
         XCTAssertFalse(app.buttons["creator.publish"].exists)
+    }
+
+    // Release validation explicitly. The same tests can inspect the pending
+    // video even when rendering finishes before the first tab switch.
+    private func openPendingVideo(gate: URL, failFirstUpload: Bool = false) throws -> XCUIApplication {
+        var arguments = ["-fiveq-test-publish", "-fiveq-full-source-draft"]
+        if failFirstUpload { arguments.append("-fiveq-test-publish-failure") }
+        let app = try openEditor(extraArguments: arguments, publicationGate: gate)
+        confirmPublishAndReturnToAnswer(in: app)
+        XCTAssertFalse(app.buttons[publishQuestionID].exists)
+        tap(app.buttons["Me"].firstMatch)
+        assertPendingTile(in: app)
+        return app
+    }
+
+    private func assertPendingTile(in app: XCUIApplication) {
+        let pending = app.buttons["me.pendingVideo"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 8))
+        if !pending.isHittable { app.swipeUp() }
+        XCTAssertTrue(pending.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(pending.label, "What makes a question worth answering?")
+        XCTAssertEqual(app.buttons.matching(identifier: "me.pendingVideo").count, 1)
+        XCTAssertFalse(app.buttons["me.video"].exists)
+        XCTAssertFalse(app.staticTexts["No Videos Yet"].exists)
+        XCTAssertFalse(app.staticTexts["Video published"].exists)
+    }
+
+    private func assertPublishedTile(in app: XCUIApplication) {
+        let live = app.buttons["me.video"]
+        XCTAssertTrue(live.waitForExistence(timeout: 90))
+        XCTAssertTrue(app.buttons["me.pendingVideo"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "me.video").count, 1)
+        XCTAssertEqual(live.label, "What makes a question worth answering?")
+        XCTAssertFalse(app.buttons["publish.retry"].exists)
+        captureScreen("One live video on Me", in: app)
+    }
+
+    func testPendingProfileVideoPreviewsThenPublishes() throws {
+        if #available(iOS 27.1, *), let hinge = XCUIDevice.shared.hinge {
+            let angle = hinge.angle
+            defer { hinge.angle = angle }
+            hinge.angle = .pi
+            try previewAndPublish()
+        } else {
+            try previewAndPublish()
+        }
+    }
+
+    private func previewAndPublish() throws {
+        let gate = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: gate) }
+        let app = try openPendingVideo(gate: gate)
+        captureScreen("Publishing privately on Me", in: app)
+        tap(app.buttons["me.pendingVideo"])
+        let player = app.buttons["me.pendingPreview"]
+        XCTAssertTrue(player.wait(for: \.label, toEqual: "Pause video", timeout: 15))
+        tap(player)
+        XCTAssertTrue(player.wait(for: \.label, toEqual: "Play video", timeout: 5))
+        for label in ["Share Video", "Comments", "Like Video", "Unlike Video", "video.details"] {
+            XCTAssertFalse(app.buttons[label].exists)
+        }
+        captureScreen("Private playback before publishing", in: app)
+        tap(player)
+        XCTAssertTrue(player.wait(for: \.label, toEqual: "Pause video", timeout: 5))
+        tap(app.buttons["me.closePendingPreview"])
+        assertPendingTile(in: app)
+        try Data().write(to: gate)
+        assertPublishedTile(in: app)
+        tap(app.buttons["me.video"])
+        XCTAssertTrue(app.buttons["Share Video"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Like Video"].exists)
+        XCTAssertTrue(app.buttons["Comments"].exists)
+        XCTAssertFalse(app.buttons["me.pendingPreview"].exists)
+    }
+
+    func testFailedProfileVideoCanRetry() throws {
+        let gate = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: gate) }
+        let app = try openPendingVideo(gate: gate, failFirstUpload: true)
+        try Data().write(to: gate)
+        let retry = app.buttons["publish.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 90))
+        try FileManager.default.removeItem(at: gate)
+        XCTAssertTrue(app.buttons["me.pendingVideo"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["me.video"].exists)
+        XCTAssertTrue(app.staticTexts["No Videos Yet"].waitForExistence(timeout: 5))
+        captureScreen("Failure removes the private video", in: app)
+        tap(retry)
+        assertPendingTile(in: app)
+        try Data().write(to: gate)
+        assertPublishedTile(in: app)
     }
 
     func testFailedPublishRestoresDraftAndRetryPublishes() throws {

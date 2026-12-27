@@ -750,7 +750,7 @@ struct VideoEditorView: View {
         let at = request ?? playhead
         request = nil
         initialized = true
-        await playback.rebuild(recipe: recipe, builder: model.dependencies.compositionBuilder, at: at)
+        await playback.rebuild(recipe: recipe, builder: model.publisher.compositions, at: at)
     }
 
     private func importMovie(_ item: PhotosPickerItem, into id: UUID) {
