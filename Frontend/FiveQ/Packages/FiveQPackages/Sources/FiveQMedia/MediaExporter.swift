@@ -114,8 +114,7 @@ public actor MediaExporter {
     public typealias ProgressHandler = @Sendable (Double) async -> Void
 
     private let fileInspector: MediaFileInspector
-    private var activeSession: AVAssetExportSession?
-    private var activeStream: Task<Void, Error>?
+    private var activeExport: Task<Void, Error>?
 
     public init(
         fileInspector: MediaFileInspector = MediaFileInspector()
@@ -138,22 +137,25 @@ public actor MediaExporter {
 
         do {
             try Task.checkCancellation()
-            if streaming {
-                guard #available(macOS 26, *) else { throw MediaExportError.incompatiblePreset }
-                let task = Task {
+            let task = Task {
+                try Task.checkCancellation()
+                if streaming {
+                    guard #available(macOS 26, *) else { throw MediaExportError.incompatiblePreset }
                     try await StreamingMediaWriter.write(
                         built, to: destinationURL, segmentHandler: segmentHandler, progress: progressHandler
                     )
+                } else {
+                    try await exportCompleteFile(built, to: destinationURL, progressHandler: progressHandler)
                 }
-                activeStream = task
-                defer { activeStream = nil }
-                try await withTaskCancellationHandler {
-                    try await task.value
-                } onCancel: {
-                    task.cancel()
-                }
-            } else {
-                try await exportCompleteFile(built, to: destinationURL, progressHandler: progressHandler)
+            }
+            activeExport = task
+            defer { if activeExport == task { activeExport = nil } }
+            try await withTaskCancellationHandler {
+                let outcome = await task.result
+                if task.isCancelled { throw CancellationError() }
+                try outcome.get()
+            } onCancel: {
+                DispatchQueue.global(qos: .utility).async { task.cancel() }
             }
             try Task.checkCancellation()
             async let inspection = fileInspector.inspectMP4(at: destinationURL)
@@ -206,7 +208,6 @@ public actor MediaExporter {
             MediaOutputContract.exportByteBudget(durationMilliseconds: built.timeline.durationMilliseconds)
         )
         try Task.checkCancellation()
-        activeSession = session
         let progressSource = ExportProgressSource(session: session)
 
         let progressMonitor = Task { [progressSource] in
@@ -219,16 +220,22 @@ public actor MediaExporter {
                 }
             }
         }
-        defer {
-            progressMonitor.cancel()
-            activeSession = nil
-        }
+        defer { progressMonitor.cancel() }
         try await session.export(to: destinationURL, as: .mp4)
     }
 
-    public func cancel() {
-        activeSession?.cancelExport()
-        activeStream?.cancel()
+    // Cancelling an export invokes AVFoundation's cancellation handler
+    // synchronously on the caller's thread, including a tap on Cancel.
+    // Suspend until the request is delivered. The export waits for teardown
+    // before deleting its file, even when called from a progress callback.
+    public func cancel() async {
+        guard let task = activeExport else { return }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                task.cancel()
+                continuation.resume()
+            }
+        }
     }
 
     private func inspectTechnicalContract(

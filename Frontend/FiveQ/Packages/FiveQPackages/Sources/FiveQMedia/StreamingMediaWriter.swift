@@ -87,8 +87,17 @@ enum StreamingMediaWriter {
             guard writer.status == .completed else { throw writer.error ?? MediaExportError.cannotCreateExportSession }
             try file.finish()
         } catch {
-            if reader.status == .reading { reader.cancelReading() }
-            if writer.status == .writing { writer.cancelWriting() }
+            // Both sample tasks have exited. AVFoundation's synchronous
+            // cancellation waits on utility work, so let the caller suspend
+            // until teardown finishes and it is safe to remove the MP4.
+            await withCheckedContinuation { continuation in
+                let teardown = DispatchWorkItem(qos: .utility) {
+                    if reader.status == .reading { reader.cancelReading() }
+                    if writer.status == .writing { writer.cancelWriting() }
+                    continuation.resume()
+                }
+                DispatchQueue.global(qos: .utility).async(execute: teardown)
+            }
             throw error
         }
     }

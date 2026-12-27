@@ -117,11 +117,20 @@ nonisolated final class StreamingExportTests: XCTestCase {
     }
 
     func testCancelRemovesThePartialMovie() async throws {
+        try await verifyCancellation(streaming: true)
+    }
+
+    func testCancelRemovesTheFallbackMovie() async throws {
+        try await verifyCancellation(streaming: false)
+    }
+
+    private func verifyCancellation(streaming: Bool) async throws {
         let built = try await composition()
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
         let exporter = MediaExporter()
         do {
-            _ = try await exporter.export(built, to: url, streaming: true) { progress in
+            _ = try await exporter.export(built, to: url, streaming: streaming) { progress in
                 if progress > 0.25 { await exporter.cancel() }
             }
             XCTFail("Canceled export completed")

@@ -370,21 +370,21 @@ final class CreatorUITests: XCTestCase {
     private func dismissPreview(in app: XCUIApplication) {
         XCTAssertFalse(app.buttons["preview.close"].exists)
         XCTAssertTrue(app.buttons["preview.cancel"].waitForNonExistence(timeout: 8))
-        let close = app.buttons["Close Button"]
+        let close = app.buttons["Close Button"].firstMatch
         let editor = app.buttons["creator.preview"]
-        // A tap can reveal controls instead of closing if AVKit hides them
-        // before the event arrives. Reuse the measured center in that case.
+        // Pause with AVKit's center control so the controls stay on screen
+        // while XCTest takes a screenshot and resolves the native close button.
         let reveal = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-        if !close.exists { reveal.tap() }
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        let target = close.frame
-        let closePoint = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: target.midX, dy: target.midY))
-        captureScreen("Preview controls", in: app)
-        for _ in 0..<3 {
-            closePoint.tap()
-            if editor.wait(for: \.isHittable, toEqual: true, timeout: 1.5) { return }
+        let pause = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        if !close.isHittable { reveal.tap() }
+        pause.tap()
+        if !close.isHittable { reveal.tap() }
+        guard close.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            XCTFail("Native preview controls did not appear")
+            return
         }
+        captureScreen("Preview controls", in: app)
+        close.tap()
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
